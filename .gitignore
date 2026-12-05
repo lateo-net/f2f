@@ -1,0 +1,11 @@
+*.db
+*.db.metrics
+f2f-config.json
+f2f-index.json
+downloads/
+*.part
+*.exe
+.grok/
+.artifacts/
+*.tar.gz
+

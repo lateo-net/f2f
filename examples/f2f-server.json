@@ -1,0 +1,17 @@
+{
+  "listen": ":8080",
+  "db": "/var/lib/f2f/f2f.db",
+  "ollama_url": "",
+  "ollama_model": "llama3.2",
+  "mod_level": "off",
+  "mod_prompt": "Cette communauté est familiale. Pas de contenu sexuel, violent ou haineux. On peut plaisanter mais sans blesser. Réponds uniquement YES ou NO.",
+  "index_ttl_hours": 48,
+  "allow_create": true,
+  "allow_private": true,
+  "persist_indexes": false,
+  "blocklist": "/etc/f2f/blocklist.txt",
+  "auto_bluetack_level1": false,
+  "blocklists": [
+    "http://list.iblocklist.com/?list=ydxerpxkpcfqjaybcssw&fileformat=p2p&archiveformat=gz"
+  ]
+}

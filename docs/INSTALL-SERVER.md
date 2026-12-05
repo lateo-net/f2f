@@ -1,0 +1,97 @@
+# Installation du serveur f2f
+
+Serveur de découverte, signaling, rôles, bot optionnel et blocklist.
+
+## Prérequis
+
+- Linux + systemd (recommandé)
+- Go 1.21+ pour compiler
+- Optionnel / **expérimental** : Ollama (bot LLM)
+
+## Compilation
+
+```bash
+go build -o f2f-server ./cmd/server
+sudo cp f2f-server /usr/local/bin/
+```
+
+## Utilisateur et répertoires
+
+```bash
+sudo useradd -r -s /usr/sbin/nologin f2f
+sudo mkdir -p /etc/f2f /var/lib/f2f
+sudo chown f2f:f2f /var/lib/f2f
+```
+
+## Configuration
+
+```bash
+sudo cp examples/f2f-server.json /etc/f2f/server.json
+sudo nano /etc/f2f/server.json
+```
+
+Principaux champs :
+- `listen` : adresse d’écoute (défaut `:8080`)
+- `db` : chemin SQLite
+- `ollama_url` : vide = bot sans LLM (intégration expérimentale)
+- `mod_level` : `off` | `warn` | `censor` | `ban`
+- `blocklist` : fichier local (format PeerGuardian ou texte)
+- `auto_bluetack_level1` : `false` par défaut (air-gap friendly)
+- `blocklists` : URLs supplémentaires (optionnel)
+
+Les variables d’environnement (surchargent le fichier) :
+- `F2F_CONFIG` — chemin du fichier JSON
+- `F2F_LISTEN`
+- `F2F_DB`
+- `F2F_MOD` (off|warn|censor|ban)
+- `F2F_MOD_PROMPT` — prompt de politique personnalisé
+- `F2F_BLOCKLIST`
+- `F2F_AUTO_BLUETACK=1`
+- `OLLAMA_URL`, `OLLAMA_MODEL`
+
+Aucune option en ligne de commande n’est nécessaire (sauf `-config`).
+
+## Service systemd (Linux)
+
+```bash
+sudo cp examples/f2f-server.service.example.txt /etc/systemd/system/f2f-server.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now f2f-server
+```
+
+## Service rc.d (FreeBSD)
+
+```bash
+sudo cp examples/f2f-server.rc.example.txt /usr/local/etc/rc.d/f2f
+sudo chmod +x /usr/local/etc/rc.d/f2f
+sudo pw useradd f2f -s /usr/sbin/nologin -d /nonexistent
+sudo mkdir -p /usr/local/etc/f2f /var/lib/f2f
+sudo chown f2f:f2f /var/lib/f2f
+sudo sysrc f2f_enable=YES
+sudo service f2f start
+```
+
+Vérification :
+
+```bash
+sudo service f2f status
+curl http://127.0.0.1:8080/health
+```
+
+## Sécurité
+
+- Blocklist : bogons embarqués + fichier local + listes optionnelles
+- Anti-bruteforce sur les signatures
+- Index de fichiers stockés chiffrés
+- Aucune donnée applicative en clair
+
+## Mise à jour
+
+```bash
+go build -o f2f-server ./cmd/server
+sudo systemctl stop f2f-server
+sudo cp f2f-server /usr/local/bin/
+sudo systemctl start f2f-server
+```
+
+La base SQLite conserve créateurs et bans.

@@ -1,0 +1,2 @@
+- à chaque modification significative du code, tu mettras à jour la documentation du projet.
+- chaque fonction doit avoir sa docstring.

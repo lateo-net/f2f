@@ -1,0 +1,30 @@
+#!/bin/sh
+#
+# f2f server rc.d script for FreeBSD
+# Install: cp examples/f2f-server.rc.example.txt /usr/local/etc/rc.d/f2f
+#          chmod +x /usr/local/etc/rc.d/f2f
+# Enable:  sysrc f2f_enable=YES
+# Start:   service f2f start
+
+# PROVIDE: f2f
+# REQUIRE: NETWORKING
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name="f2f"
+rcvar="f2f_enable"
+
+load_rc_config $name
+
+: ${f2f_enable:="NO"}
+: ${f2f_user:="f2f"}
+: ${f2f_group:="f2f"}
+: ${f2f_config:="/usr/local/etc/f2f/server.json"}
+: ${f2f_bin:="/usr/local/bin/f2f-server"}
+
+pidfile="/var/run/${name}.pid"
+command="/usr/sbin/daemon"
+command_args="-f -p ${pidfile} -u ${f2f_user} ${f2f_bin} -config ${f2f_config}"
+
+run_rc_command "$1"

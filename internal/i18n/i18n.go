@@ -1,0 +1,57 @@
+package i18n
+
+import (
+	"embed"
+	"encoding/json"
+	"sync"
+)
+
+//go:embed locales/*.json
+var localeFS embed.FS
+
+var (
+	mu       sync.RWMutex
+	locales  = map[string]map[string]string{}
+	fallback = "fr_FR"
+)
+
+func init() {
+	load("fr_FR")
+	load("en_US")
+}
+
+func load(lang string) {
+	b, err := localeFS.ReadFile("locales/" + lang + ".json")
+	if err != nil {
+		return
+	}
+	var m map[string]string
+	if json.Unmarshal(b, &m) == nil {
+		mu.Lock()
+		locales[lang] = m
+		mu.Unlock()
+	}
+}
+
+// T returns the translation for key in the given language.
+// Falls back to French, then to the key itself.
+func T(lang, key string) string {
+	mu.RLock()
+	defer mu.RUnlock()
+	if m, ok := locales[lang]; ok {
+		if v, ok := m[key]; ok {
+			return v
+		}
+	}
+	if m, ok := locales[fallback]; ok {
+		if v, ok := m[key]; ok {
+			return v
+		}
+	}
+	return key
+}
+
+// Available returns the list of supported languages.
+func Available() []string {
+	return []string{"fr_FR", "en_US"}
+}

@@ -1,0 +1,45 @@
+[Unit]
+Description=f2f discovery and signaling server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=f2f
+Group=f2f
+ExecStart=/usr/local/bin/f2f-server -config /etc/f2f/server.json
+Restart=on-failure
+RestartSec=5s
+
+# Optional overrides (take precedence over the config file)
+# Environment=F2F_MOD=warn
+# Environment=OLLAMA_URL=http://127.0.0.1:11434
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# Writable paths
+ReadWritePaths=/var/lib/f2f
+StateDirectory=f2f
+
+[Install]
+WantedBy=multi-user.target

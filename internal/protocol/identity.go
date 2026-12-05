@@ -1,0 +1,68 @@
+package protocol
+
+// CommunityID = SHA-256(name || "\0" || secret).
+// All server operations are strictly scoped by CommunityID.
+// Peers authenticate with Ed25519 signatures; the server never sees the secret.
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// CommunityID returns the opaque community identifier.
+// Same name+secret always produces the same ID. Different secrets → different IDs.
+func CommunityID(name, secret string) string {
+	h := sha256.New()
+	h.Write([]byte(name))
+	h.Write([]byte{0})
+	h.Write([]byte(secret))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// PeerIdentity holds a peer's long-term key.
+type PeerIdentity struct {
+	PublicKey  ed25519.PublicKey
+	PrivateKey ed25519.PrivateKey
+	ID         string // hex(sha256(public))
+}
+
+// NewPeerIdentity generates a new Ed25519 key pair and peer ID.
+func NewPeerIdentity() (*PeerIdentity, error) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		return nil, err
+	}
+	id := sha256.Sum256(pub)
+	return &PeerIdentity{
+		PublicKey:  pub,
+		PrivateKey: priv,
+		ID:         hex.EncodeToString(id[:]),
+	}, nil
+}
+
+// Sign creates a signature over communityID||peerID||timestamp||payload.
+// Sign creates an Ed25519 signature over the canonical message.
+func (p *PeerIdentity) Sign(communityID, peerID string, ts int64, payload []byte) []byte {
+	msg := signatureMessage(communityID, peerID, ts, payload)
+	return ed25519.Sign(p.PrivateKey, msg)
+}
+
+// Verify checks a signature.
+// Verify checks an Ed25519 signature and timestamp freshness.
+func Verify(pub ed25519.PublicKey, communityID, peerID string, ts int64, payload, sig []byte) bool {
+	if time.Now().Unix()-ts > 300 || ts-time.Now().Unix() > 60 {
+		return false // ±5 min, small clock skew
+	}
+	msg := signatureMessage(communityID, peerID, ts, payload)
+	return ed25519.Verify(pub, msg, sig)
+}
+
+func signatureMessage(communityID, peerID string, ts int64, payload []byte) []byte {
+	return []byte(fmt.Sprintf("%s|%s|%d|%s", communityID, peerID, ts, payload))
+}
+
+var ErrBadSignature = errors.New("invalid signature or timestamp")

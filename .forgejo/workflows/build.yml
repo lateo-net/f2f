@@ -1,0 +1,58 @@
+name: Build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: self-hosted
+    strategy:
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+            name: linux-amd64
+          - goos: linux
+            goarch: arm64
+            name: linux-arm64
+          - goos: windows
+            goarch: amd64
+            name: windows-amd64
+            ext: .exe
+          - goos: freebsd
+            goarch: amd64
+            name: freebsd-amd64
+          - goos: freebsd
+            goarch: arm64
+            name: freebsd-arm64
+      fail-fast: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Build
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p dist
+          EXT="${{ matrix.ext }}"
+          go build -ldflags="-s -w" -o "dist/f2f-server-${{ matrix.name }}${EXT}" ./cmd/server
+          go build -ldflags="-s -w" -o "dist/f2f-client-${{ matrix.name }}${EXT}" ./cmd/client
+          ls -lh dist/
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: f2f-${{ matrix.name }}
+          path: dist/
+          retention-days: 90

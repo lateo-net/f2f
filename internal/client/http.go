@@ -1,0 +1,46 @@
+package client
+
+import (
+	"io"
+	"net/http"
+	"time"
+)
+
+// httpClient is a shared client with reasonable timeouts.
+var httpClient = &http.Client{
+	Timeout: 10 * time.Second,
+	Transport: &http.Transport{
+		MaxIdleConns:        10,
+		IdleConnTimeout:     30 * time.Second,
+		TLSHandshakeTimeout: 5 * time.Second,
+	},
+}
+
+// DoWithRetry performs an HTTP request with simple exponential backoff.
+// maxAttempts includes the first try.
+func DoWithRetry(req *http.Request, maxAttempts int) (*http.Response, error) {
+	var lastErr error
+	delay := 500 * time.Millisecond
+	for i := 0; i < maxAttempts; i++ {
+		resp, err := httpClient.Do(req)
+		if err == nil && resp.StatusCode < 500 {
+			return resp, nil
+		}
+		if resp != nil {
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}
+		lastErr = err
+		if i < maxAttempts-1 {
+			time.Sleep(delay)
+			delay *= 2
+			if delay > 8*time.Second {
+				delay = 8 * time.Second
+			}
+		}
+	}
+	if lastErr == nil {
+		lastErr = io.ErrUnexpectedEOF
+	}
+	return nil, lastErr
+}
