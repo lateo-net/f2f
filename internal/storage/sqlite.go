@@ -1,10 +1,14 @@
 package storage
 
-// Persists creator identity and bans in SQLite.
-// No secrets or file content are stored.
+// Persists creator identity, bans, the encrypted wall, and workflow-hook
+// notices in SQLite. No community secret or file content is stored.
+// The wall blob is ciphertext. A hook notice is short plaintext until the
+// moderator's client copies it onto the encrypted wall. Only the SHA-256
+// of the hook token is stored, never the token itself.
 
 import (
 	"database/sql"
+	"fmt"
 	"log"
 
 	_ "modernc.org/sqlite"
@@ -28,31 +32,151 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
+// schemaVersion is the newest migration. Each step runs once and is recorded.
+const schemaVersion = 4
+
+// baseSchema is migration 1: the tables that existed before numbered upgrades.
+const baseSchema = `
+CREATE TABLE IF NOT EXISTS communities (
+	id TEXT PRIMARY KEY,
+	creator TEXT,
+	created_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS bans (
+	community_id TEXT,
+	peer_id TEXT,
+	banned_at INTEGER,
+	PRIMARY KEY (community_id, peer_id)
+);
+CREATE TABLE IF NOT EXISTS settings (
+	key TEXT PRIMARY KEY,
+	value TEXT
+);
+CREATE TABLE IF NOT EXISTS file_indexes (
+	community_id TEXT,
+	peer_id TEXT,
+	blob BLOB,
+	updated_at INTEGER,
+	PRIMARY KEY (community_id, peer_id)
+);
+`
+
+// templatesSchema is migration 2. Older databases never created this table,
+// so builtin appearances failed with "no such table: templates".
+const templatesSchema = `
+CREATE TABLE IF NOT EXISTS templates (
+	id TEXT PRIMARY KEY,
+	name TEXT,
+	html TEXT,
+	css TEXT,
+	author TEXT,
+	preferred_lang TEXT,
+	created_at INTEGER
+);
+`
+
+// wallsSchema is migration 3. The encrypted wall used to live only in process
+// memory, so a server restart wiped it.
+const wallsSchema = `
+CREATE TABLE IF NOT EXISTS walls (
+	community_id TEXT PRIMARY KEY,
+	blob BLOB,
+	updated_at INTEGER
+);
+`
+
+// hooksSchema is migration 4. hooks keeps the SHA-256 of the public ingest
+// token. hook_events is the short queue the moderator's client drains.
+const hooksSchema = `
+CREATE TABLE IF NOT EXISTS hooks (
+	community_id TEXT PRIMARY KEY,
+	token_hash TEXT NOT NULL,
+	updated_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS hook_events (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	community_id TEXT NOT NULL,
+	body TEXT NOT NULL,
+	created_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS hook_events_by_community ON hook_events (community_id, id);
+`
+
+// hookQueueCap is how many notices one community keeps. Older ones are dropped.
+const hookQueueCap = 20
+
+// hookBodyCap refuses a notice that is already far past the clipped text.
+const hookBodyCap = 4000
+
+// migrate applies any missing schema steps. A database created before
+// schema_migrations is at version 0 and walks every step; CREATE IF NOT EXISTS
+// keeps the existing rows.
 func (s *Store) migrate() error {
-	_, err := s.db.Exec(`
-		CREATE TABLE IF NOT EXISTS communities (
-			id TEXT PRIMARY KEY,
-			creator TEXT,
-			created_at INTEGER
-		);
-		CREATE TABLE IF NOT EXISTS bans (
-			community_id TEXT,
-			peer_id TEXT,
-			banned_at INTEGER,
-			PRIMARY KEY (community_id, peer_id)
-		);
-		CREATE TABLE IF NOT EXISTS settings (
-			key TEXT PRIMARY KEY,
-			value TEXT
-		);
-		CREATE TABLE IF NOT EXISTS file_indexes (
-			community_id TEXT,
-			peer_id TEXT,
-			blob BLOB,
-			updated_at INTEGER,
-			PRIMARY KEY (community_id, peer_id)
-		);
-	`)
+	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+		version INTEGER PRIMARY KEY
+	)`); err != nil {
+		return err
+	}
+	v, err := s.schemaVersion()
+	if err != nil {
+		return err
+	}
+	if v < 1 {
+		if _, err := s.db.Exec(baseSchema); err != nil {
+			return fmt.Errorf("migration 1: %w", err)
+		}
+		if err := s.markSchema(1); err != nil {
+			return err
+		}
+		log.Printf("database migration 1 applied (base)")
+		v = 1
+	}
+	if v < 2 {
+		if _, err := s.db.Exec(templatesSchema); err != nil {
+			return fmt.Errorf("migration 2: %w", err)
+		}
+		if err := s.markSchema(2); err != nil {
+			return err
+		}
+		log.Printf("database migration 2 applied (templates)")
+		v = 2
+	}
+	if v < 3 {
+		if _, err := s.db.Exec(wallsSchema); err != nil {
+			return fmt.Errorf("migration 3: %w", err)
+		}
+		if err := s.markSchema(3); err != nil {
+			return err
+		}
+		log.Printf("database migration 3 applied (walls)")
+		v = 3
+	}
+	if v < 4 {
+		if _, err := s.db.Exec(hooksSchema); err != nil {
+			return fmt.Errorf("migration 4: %w", err)
+		}
+		if err := s.markSchema(4); err != nil {
+			return err
+		}
+		log.Printf("database migration 4 applied (hooks)")
+		v = 4
+	}
+	if v != schemaVersion {
+		return fmt.Errorf("database schema %d, this server expects %d", v, schemaVersion)
+	}
+	return nil
+}
+
+// schemaVersion returns the highest applied migration, or 0 when none is recorded.
+func (s *Store) schemaVersion() (int, error) {
+	var v int
+	err := s.db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&v)
+	return v, err
+}
+
+// markSchema records that a migration finished.
+func (s *Store) markSchema(version int) error {
+	_, err := s.db.Exec(`INSERT INTO schema_migrations (version) VALUES (?)`, version)
 	return err
 }
 
@@ -111,6 +235,43 @@ func (s *Store) SaveFileIndex(cid, peerID string, blob []byte) error {
 	return err
 }
 
+// CountFileIndexes returns how many encrypted indexes are stored for a community.
+func (s *Store) CountFileIndexes(cid string) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM file_indexes WHERE community_id = ?`, cid).Scan(&n)
+	return n, err
+}
+
+// SaveWall stores the encrypted wall blob for one community.
+func (s *Store) SaveWall(cid string, blob []byte) error {
+	_, err := s.db.Exec(`INSERT INTO walls (community_id, blob, updated_at) VALUES (?, ?, strftime('%s','now'))
+		ON CONFLICT(community_id) DO UPDATE SET blob = excluded.blob, updated_at = excluded.updated_at`, cid, blob)
+	return err
+}
+
+// LoadWall returns the encrypted wall, or nil when this community has none yet.
+func (s *Store) LoadWall(cid string) ([]byte, error) {
+	var blob []byte
+	err := s.db.QueryRow(`SELECT blob FROM walls WHERE community_id = ?`, cid).Scan(&blob)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return blob, err
+}
+
+// DeleteFileIndex removes one peer's encrypted index for a community.
+func (s *Store) DeleteFileIndex(cid, peerID string) error {
+	_, err := s.db.Exec(`DELETE FROM file_indexes WHERE community_id = ? AND peer_id = ?`, cid, peerID)
+	return err
+}
+
+// HasFileIndex reports whether this peer already has a stored index.
+func (s *Store) HasFileIndex(cid, peerID string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM file_indexes WHERE community_id = ? AND peer_id = ?`, cid, peerID).Scan(&n)
+	return n > 0, err
+}
+
 // LoadFileIndexes returns persisted encrypted indexes for a community.
 func (s *Store) LoadFileIndexes(cid string) (map[string][]byte, error) {
 	rows, err := s.db.Query(`SELECT peer_id, blob FROM file_indexes WHERE community_id = ?`, cid)
@@ -162,8 +323,137 @@ func (s *Store) GetTemplate(id string) (name, html, css, lang string, err error)
 	return
 }
 
+// Ping checks that the database still answers.
+func (s *Store) Ping() error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("base fermée")
+	}
+	return s.db.Ping()
+}
+
+// Close closes the database.
 func (s *Store) Close() error {
 	return s.db.Close()
+}
+
+// SetHook stores the SHA-256 hex digest of a workflow token.
+// A new digest replaces the previous one. Notices already queued stay.
+func (s *Store) SetHook(cid, tokenHash string) error {
+	_, err := s.db.Exec(`INSERT INTO hooks (community_id, token_hash, updated_at) VALUES (?, ?, strftime('%s','now'))
+		ON CONFLICT(community_id) DO UPDATE SET token_hash = excluded.token_hash, updated_at = excluded.updated_at`,
+		cid, tokenHash)
+	return err
+}
+
+// ClearHook removes the token digest and every notice still waiting.
+func (s *Store) ClearHook(cid string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM hooks WHERE community_id = ?`, cid); err != nil {
+		tx.Rollback()
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM hook_events WHERE community_id = ?`, cid); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+// HookEnabled reports whether this community has a workflow token.
+func (s *Store) HookEnabled(cid string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM hooks WHERE community_id = ?`, cid).Scan(&n)
+	return n > 0, err
+}
+
+// HookCommunity returns the community that owns this token digest.
+// An unknown digest returns an empty id and no error.
+func (s *Store) HookCommunity(tokenHash string) (string, error) {
+	var cid string
+	err := s.db.QueryRow(`SELECT community_id FROM hooks WHERE token_hash = ?`, tokenHash).Scan(&cid)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return cid, err
+}
+
+// QueueHookEvent appends a notice for the community that owns tokenHash.
+// queued is false when the digest is unknown. The queue keeps the newest notices.
+func (s *Store) QueueHookEvent(tokenHash, body string) (cid string, queued bool, err error) {
+	if len(body) == 0 || len(body) > hookBodyCap {
+		return "", false, fmt.Errorf("hook body refused")
+	}
+	cid, err = s.HookCommunity(tokenHash)
+	if cid == "" || err != nil {
+		return "", false, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", false, err
+	}
+	if _, err := tx.Exec(`INSERT INTO hook_events (community_id, body, created_at) VALUES (?, ?, strftime('%s','now'))`, cid, body); err != nil {
+		tx.Rollback()
+		return "", false, err
+	}
+	// OFFSET skips the newest rows, so this deletes only the overflow.
+	if _, err := tx.Exec(`DELETE FROM hook_events WHERE id IN (
+		SELECT id FROM hook_events WHERE community_id = ? ORDER BY id DESC LIMIT -1 OFFSET ?
+	)`, cid, hookQueueCap); err != nil {
+		tx.Rollback()
+		return "", false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", false, err
+	}
+	return cid, true, nil
+}
+
+// TakeHooks returns the oldest waiting notices and deletes them.
+// A crash after the commit and before the client publishes drops those notices.
+func (s *Store) TakeHooks(cid string, limit int) ([]string, error) {
+	if limit <= 0 || limit > hookQueueCap {
+		limit = hookQueueCap
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(`SELECT id, body FROM hook_events WHERE community_id = ? ORDER BY id ASC LIMIT ?`, cid, limit)
+	if err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+	var ids []int64
+	out := []string{}
+	for rows.Next() {
+		var id int64
+		var body string
+		if err := rows.Scan(&id, &body); err != nil {
+			rows.Close()
+			tx.Rollback()
+			return nil, err
+		}
+		ids = append(ids, id)
+		out = append(out, body)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+	for _, id := range ids {
+		if _, err := tx.Exec(`DELETE FROM hook_events WHERE id = ?`, id); err != nil {
+			tx.Rollback()
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *Store) LoadBans(cid string) (map[string]bool, error) {

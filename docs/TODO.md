@@ -1,6 +1,6 @@
 # TODO f2f
 
-Légende : **S** = serveur, **C** = client, **S+C** = les deux.
+Légende : [x] = fait. [~] = partiellement fait. [ ] = non fait.
 
 ## Fait
 
@@ -11,33 +11,41 @@ Légende : **S** = serveur, **C** = client, **S+C** = les deux.
 - [x] Blocklist (bogons + fichier + listes optionnelles)
 - [x] `allow_private` (défaut true, air-gap friendly)
 - [x] Anti-bruteforce progressif + rate-limit par IP
-- [x] PoW à la création de communauté (difficulté 18)
-- [x] Limite de créations par IP (10/jour)
+- [x] Index de recherche : un par client autorisé (`max_clients`, défaut 32), mémoire = moitié de la RAM disponible, 2 req/s par adresse sur `/v1/index`
+- [x] PoW à la création de communauté (26 bits, défi serveur à usage unique, expire en 3 min)
+- [x] Limite de créations par IP (5/jour)
 - [x] `allow_create` (admin peut interdire les créations)
 - [x] Index chiffrés + compressés, TTL 48 h (paramétrable)
 - [x] Persistance optionnelle des index (`persist_indexes`, défaut false)
 - [x] Signature obligatoire sur `GET /v1/index`
 - [x] Mur permanent chiffré
-- [~] Bot Ollama (**expérimental**) — assistance, modération, analyse d’anomalies. Optionnel, non requis.
 - [x] Purge automatique des métriques (> 30 jours)
-- [~] Templates UI globaux (**expérimental**) — sanitization, validation ZIP, CSS appliqué. Optionnel.
 - [x] Reverse proxy documenté (Nginx air-gap / Caddy Internet)
 - [x] Service systemd (Linux) + rc.d (FreeBSD) + config JSON/env
+- [x] Logs à la réception d’un index, à la connexion d’un client et aux changements de présence
+- [x] Modifications de statut des pairs poussées aux clients
+- [x] Migration de la base SQLite
 
 ### Client
 - [x] Daemon + tray + UI localhost:1337 (token)
 - [x] Multi-communautés, config, invitations (.f2finvite)
 - [x] Live chat + mur + messages privés
-- [x] Recherche (trigrammes > 20k, priorité pairs rapides)
+- [x] Recherche (trigrammes > 20k, priorité pairs rapides, requête 2–64 caractères, 100 réponses, 5 s entre deux demandes)
 - [x] Téléchargement multi-sources, reprise, score de pairs, bascule
 - [x] Indexation parallèle, poll 5 min, push au démarrage / ajout
-- [x] Persistance locale de l’index (`f2f-index.json`)
+- [x] Persistance locale de l’index (`f2f-index.json`, dossier de configuration du compte)
 - [x] Index incrémental (mtime + taille)
 - [x] i18n (fr_FR défaut, en_US)
-- [~] Sélection + upload de templates (CSS appliqué) — **expérimental**
 - [x] Notifications (notify-send Linux/FreeBSD, toasts Windows)
 - [x] Avatars (SVG défaut + upload)
 - [x] Rate-limit effectif (global + par pair)
+- [x] Quitter une communauté
+- [x] Transfert du rôle de modérateur à un pair en ligne
+- [x] Départ du modérateur : avis sur le mur, rôle repris avec `/claim`. La communauté n’est pas orpheline
+- [x] Pause de l’indexation
+- [x] Filtres de recherche par type de fichier
+- [x] Recherche : fichiers locaux et fichiers proposés par les pairs séparés
+- [x] Pseudonyme
 
 ### Commun
 - [x] Protocole Ed25519 + AES-GCM
@@ -49,17 +57,22 @@ Légende : **S** = serveur, **C** = client, **S+C** = les deux.
 
 ## À faire — Serveur
 
-- [ ] Quotas mémoire par communauté (taille max du mur, nombre de signals)
+- [ ] Quotas mémoire hors recherche (taille max du mur, nombre de signals)
 - [ ] Endpoint admin pour recharger la blocklist à chaud
+- [ ] En complément de la logique de blocklist, ajouter une logique de whitelist
+- [~] Bot Ollama (**expérimental**) — assistance, modération, analyse d’anomalies. Optionnel, non requis.
+- [~] Templates UI globaux (**expérimental**) — sanitization, validation ZIP, CSS appliqué. Optionnel.
 
 ## À faire — Client
 
 - [ ] Support IPv6 complet dans les connexions P2P (actuellement blocklist seulement)
 - [ ] Packaging (deb, Homebrew, Windows installer, pkg FreeBSD)
+- [~] Sélection + upload de templates (CSS appliqué) — **expérimental**
 
 ## À faire — Commun / futur
 
-- [~] Backup distribué chiffré (**expérimental**)  
-      Offres et demandes en place. Synchronisation et chiffrement à faire.
+- [~] Mécanisme de mise à jour depuis un dépôt git (optionnel, source paramétrable, **expérimental**). Avance rapide et reconstruction du client sont en place. Le bouton des paramètres reste désactivé. La vérification automatique est une case décochée par défaut : elle compare seulement.
+- [ ] Internationaliser les messages d’erreur. Les textes de l’interface sont dans `fr_FR` / `en_US` ; les erreurs renvoyées par le client et le serveur restent en français en dur.
+- [~] Backup distribué chiffré (**expérimental**). Offres et demandes en place. Synchronisation et chiffrement à faire.
 - [ ] Notifications tray plus riches (nouveau message, etc.)
 - [ ] Autres langues (après fr_FR / en_US)

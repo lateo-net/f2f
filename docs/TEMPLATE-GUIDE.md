@@ -17,10 +17,11 @@ Ils sont **globaux** sur le serveur (non liés à une communauté).
 ### Depuis l’interface client (recommandé)
 
 1. Section **Apparence** (distincte de la section Langue)
-2. Sélectionne éventuellement le template actif dans la liste
+2. La liste est remplie depuis le serveur. **light** est l’apparence d’origine du client (aucun CSS ajouté). **dark** est un thème sombre inclus pour essayer la fonction. Choisis une entrée, puis applique.
 3. À côté : indique un nom et sélectionne une archive `.zip` contenant :
    - `index.html` (optionnel)
    - `style.css` (optionnel)
+   - des images `png`, `jpeg` ou `gif` (optionnel), référencées par leur nom de fichier
 4. Clique sur **Uploader une archive**
 
 Le client envoie l’archive au serveur, qui l’extrait et la vérifie.
@@ -49,7 +50,9 @@ Le client et le serveur vérifient :
 | Taille compressée | ≤ 200 Ko |
 | Taille décompressée totale | ≤ 500 Ko |
 | Nombre de fichiers | ≤ 10 |
-| Noms autorisés | uniquement `index.html`, `style.css`, `template.json` |
+| Noms autorisés | `index.html`, `style.css`, `template.json`, et des images `png` / `jpeg` / `gif` |
+| Une image | ≤ 400 Ko, 4096 pixels de côté au plus |
+| HTML + CSS stockés | ≤ 700 Ko, images incluses |
 | Path traversal | `..` et noms cachés rejetés |
 | Zip bomb | taille non compressée plafonnée |
 
@@ -71,13 +74,24 @@ Le serveur **rejette** tout template contenant :
 | URLs actives | `javascript:`, `vbscript:`, `data:text/html` |
 | CSS dangereux | `expression()`, `behavior:`, `@import` |
 | Balises hors whitelist | Tout ce qui n’est pas dans la liste ci-dessous |
-| Taille > 100 Ko | — |
+| Taille > 700 Ko | HTML et CSS une fois les images intégrées |
+| Image distante | `url(https://…)`, SVG, `data:` autre qu’un PNG, JPEG ou GIF |
 
 ### Balises autorisées
 
-`div`, `span`, `p`, `h1`, `h2`, `h3`, `ul`, `ol`, `li`, `a`, `button`, `input`, `label`, `section`, `header`, `footer`, `nav`, `br`, `hr`, `strong`, `em`, `small`, `code`, `pre`
+`div`, `span`, `p`, `h1`, `h2`, `h3`, `ul`, `ol`, `li`, `a`, `button`, `input`, `label`, `section`, `header`, `footer`, `nav`, `br`, `hr`, `strong`, `em`, `small`, `code`, `pre`, `img`
 
 Les liens `<a>` doivent rester relatifs ou des ancres (`#`).
+
+## Images
+
+Le client applique la feuille de style. Pour un fond ou une puce, place le fichier dans l’archive et écris dans `style.css` :
+
+```css
+body { background: url(fond.png) center / cover; }
+```
+
+Au moment de l’envoi, `fond.png` est remplacé par une adresse `data:`. Le navigateur ne va donc rien chercher ailleurs. Un SVG, une adresse `https://`, ou un fichier absent sont refusés. Une balise `<img src="fond.png">` dans `index.html` est intégrée de la même façon ; l’interface n’injecte aujourd’hui que le CSS.
 
 ## Bonnes pratiques
 

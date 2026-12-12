@@ -15,8 +15,9 @@ const (
 	MaxFiles        = 10
 )
 
-// ExtractTemplate validates a zip and extracts index.html / style.css.
-// Rejects path traversal, zip bombs, and unexpected files.
+// ExtractTemplate validates a zip and extracts index.html, style.css, and
+// picture files. Pictures are inlined as data URLs. Path traversal, zip
+// bombs, and unexpected files are rejected.
 func ExtractTemplate(data []byte) (html, css string, err error) {
 	if len(data) > MaxZipSize {
 		return "", "", fmt.Errorf("archive too large")
@@ -34,6 +35,7 @@ func ExtractTemplate(data []byte) (html, css string, err error) {
 	}
 
 	var total int64
+	images := map[string][]byte{}
 	for _, f := range r.File {
 		// reject directories and suspicious names
 		name := path.Clean("/" + f.Name)
@@ -44,8 +46,8 @@ func ExtractTemplate(data []byte) (html, css string, err error) {
 		if base == "." || base == ".." || strings.HasPrefix(base, ".") {
 			return "", "", fmt.Errorf("hidden or invalid name: %s", f.Name)
 		}
-		// only allow expected files
-		if base != "index.html" && base != "style.css" && base != "template.json" {
+		// only allow the page, the stylesheet, the manifest, and pictures
+		if base != "index.html" && base != "style.css" && base != "template.json" && !isImageFile(base) {
 			return "", "", fmt.Errorf("unexpected file: %s", base)
 		}
 		if f.UncompressedSize64 > MaxUncompressed {
@@ -66,12 +68,25 @@ func ExtractTemplate(data []byte) (html, css string, err error) {
 			return "", "", err
 		}
 
-		switch base {
-		case "index.html":
+		switch {
+		case base == "index.html":
 			html = string(content)
-		case "style.css":
+		case base == "style.css":
 			css = string(content)
+		case isImageFile(base):
+			key := strings.ToLower(base)
+			if _, dup := images[key]; dup {
+				return "", "", fmt.Errorf("duplicate image: %s", base)
+			}
+			if err := validImage(imageFormat(base), content); err != nil {
+				return "", "", fmt.Errorf("%s: %v", base, err)
+			}
+			images[key] = content
 		}
+	}
+	html, css, err = embedImages(html, css, images)
+	if err != nil {
+		return "", "", err
 	}
 
 	if html == "" && css == "" {

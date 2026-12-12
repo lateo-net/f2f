@@ -7,7 +7,8 @@ import (
 	"unicode/utf8"
 )
 
-const MaxTemplateSize = 100 * 1024 // 100 KiB
+// MaxTemplateSize is the stored HTML plus CSS, after pictures are inlined.
+const MaxTemplateSize = 700 * 1024
 
 var (
 	forbiddenTags = regexp.MustCompile(`(?i)<\s*/?\s*(script|iframe|object|embed|form|meta|link|base|svg|math|video|audio|source|frame|frameset|applet)\b`)
@@ -39,6 +40,12 @@ func Sanitize(htmlContent, cssContent string) (string, string, error) {
 	if cssDanger.MatchString(cssContent) {
 		return "", "", errf("dangerous CSS construct detected")
 	}
+	if err := cssImageURLsOK(cssContent); err != nil {
+		return "", "", err
+	}
+	if err := htmlImageSrcsOK(htmlContent); err != nil {
+		return "", "", err
+	}
 
 	// Basic whitelist: only allow a small set of tags
 	allowed := map[string]bool{
@@ -47,6 +54,7 @@ func Sanitize(htmlContent, cssContent string) (string, string, error) {
 		"input": true, "label": true, "section": true, "header": true,
 		"footer": true, "nav": true, "br": true, "hr": true, "strong": true,
 		"em": true, "small": true, "code": true, "pre": true,
+		"img": true,
 	}
 	// crude tag scan
 	tagRe := regexp.MustCompile(`<\s*/?\s*([a-zA-Z0-9]+)`)

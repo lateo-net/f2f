@@ -9,10 +9,15 @@ import (
 	"github.com/getlantern/systray"
 )
 
+// runTray shows the notification-area icon until the user quits.
+// Only Windows and macOS build this file. Linux and FreeBSD keep the daemon
+// without an icon.
 func runTray(c *Client) {
 	systray.Run(c.onTrayReady, c.onTrayExit)
 }
 
+// onTrayReady fills the icon menu. A click on the icon opens that menu;
+// "Open UI" is what launches the local page.
 func (c *Client) onTrayReady() {
 	systray.SetTitle("f2f")
 	systray.SetTooltip("f2f friend-to-friend")
@@ -23,7 +28,7 @@ func (c *Client) onTrayReady() {
 		for {
 			select {
 			case <-mOpen.ClickedCh:
-				log.Println("open UI: http://127.0.0.1:8787")
+				c.openLocalUI()
 			case <-mQuit.ClickedCh:
 				systray.Quit()
 				os.Exit(0)
@@ -32,6 +37,7 @@ func (c *Client) onTrayReady() {
 	}()
 }
 
+// onTrayExit records that the notification-area icon has been removed.
 func (c *Client) onTrayExit() {
 	log.Println("tray exit")
 }

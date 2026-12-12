@@ -27,6 +27,7 @@ go run ./cmd/server -config examples/f2f-server.json
 # Client
 go run ./cmd/client -daemon
 # UI: http://127.0.0.1:1337
+# Communities and shares: ~/.config/f2f/f2f-config.json
 ```
 
 ## Documentation
@@ -38,13 +39,16 @@ go run ./cmd/client -daemon
 | docs/INSTALL-CLIENT.md | Client installation |
 | docs/ADMIN-GUIDE.md | Administrator guide |
 | docs/USER-GUIDE.md | User guide |
+| docs/MODERATOR-GUIDE.md | Community moderator guide |
+| docs/WEBHOOKS.md | GitHub and Forgejo wall notices |
 | docs/BUILD.md | Build and CI |
 | docs/TODO.md | Roadmap |
 
 ## Status
 
 Core features are ready for lab testing.\
-Distributed backup is experimental.
+Distributed backup is experimental.\
+Git update is experimental. The settings button stays disabled. Automatic checking is off by default.
 
 ## License
 

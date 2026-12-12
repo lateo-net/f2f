@@ -1,0 +1,435 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"f2f/internal/i18n"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/text"
+)
+
+// maxManualBytes caps one guide so a huge file next to the docs cannot be
+// pulled into the local page.
+const maxManualBytes = 1 << 20
+
+// errManualDenied is returned when an id is not a listed project guide.
+var errManualDenied = errors.New("manual denied")
+
+// manualDoc is one markdown file the Documentation tab can open.
+type manualDoc struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+// readmeOrder is the repository introductions included in the documentation menu.
+var readmeOrder = []string{"README-FR.md", "README.md", "README-EN.md"}
+
+// manualMD renders project markdown. The table extension matches the guides'
+// pipe tables. Raw HTML stays escaped (goldmark's default).
+var manualMD = goldmark.New(goldmark.WithExtensions(extension.Table))
+
+// isManualRoot reports whether dir contains the user guide used as the project marker.
+func isManualRoot(dir string) bool {
+	info, err := os.Stat(filepath.Join(dir, "docs", "USER-GUIDE.md"))
+	return err == nil && !info.IsDir()
+}
+
+// findManualRoot walks dir and up to five parents looking for the project marker.
+func findManualRoot(dir string) (string, bool) {
+	for i := 0; i < 6; i++ {
+		if isManualRoot(dir) {
+			return dir, true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return "", false
+}
+
+// manualRoot finds the repository from the working directory, then from the
+// executable. A go run binary lives under a temporary go-build directory and
+// is ignored so that walk cannot escape the temp tree.
+func manualRoot() (string, bool) {
+	if wd, err := os.Getwd(); err == nil {
+		if root, ok := findManualRoot(wd); ok {
+			return root, true
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", false
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	dir := filepath.Dir(exe)
+	if strings.Contains(filepath.ToSlash(dir), "/go-build") {
+		return "", false
+	}
+	return findManualRoot(dir)
+}
+
+// f2fWord matches the project name as its own word, so a title can drop it.
+var f2fWord = regexp.MustCompile(`(?i)(^|[\s(])f2f([\s)]|$)`)
+
+// listManual returns the guides under root, sorted by the title shown in the menu.
+// lang picks the labels used when a file's heading is only the project name.
+func listManual(root, lang string) ([]manualDoc, error) {
+	var out []manualDoc
+	for _, name := range readmeOrder {
+		full := filepath.Join(root, name)
+		if !manualFileOK(full) {
+			continue
+		}
+		out = append(out, manualDoc{ID: name, Title: manualDisplayTitle(full, name, lang)})
+	}
+	if full := filepath.Join(root, "LICENSE"); manualFileOK(full) {
+		out = append(out, manualDoc{ID: "LICENSE", Title: manualDisplayTitle(full, "LICENSE", lang)})
+	}
+	docsDir := filepath.Join(root, "docs")
+	entries, err := os.ReadDir(docsDir)
+	if err != nil {
+		if len(out) == 0 {
+			return nil, err
+		}
+		sortManual(out)
+		return out, nil
+	}
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if !strings.HasSuffix(strings.ToLower(name), ".md") {
+			continue
+		}
+		full := filepath.Join(docsDir, name)
+		if !manualFileOK(full) {
+			continue
+		}
+		id := "docs/" + name
+		out = append(out, manualDoc{ID: id, Title: manualDisplayTitle(full, id, lang)})
+	}
+	sortManual(out)
+	return out, nil
+}
+
+// sortManual orders the documentation menu by title.
+// Accents and case do not move an entry. The same title keeps a stable file order.
+func sortManual(docs []manualDoc) {
+	sort.Slice(docs, func(i, j int) bool {
+		ki, kj := manualSortKey(docs[i].Title), manualSortKey(docs[j].Title)
+		if ki != kj {
+			return ki < kj
+		}
+		if docs[i].Title != docs[j].Title {
+			return docs[i].Title < docs[j].Title
+		}
+		return docs[i].ID < docs[j].ID
+	})
+}
+
+// manualSortKey folds a menu title so alphabetical order follows the base letters.
+// é is treated as e, so Présentation stays with the P guides. An apostrophe is kept.
+func manualSortKey(title string) string {
+	var b strings.Builder
+	b.Grow(len(title))
+	for _, r := range strings.ToLower(title) {
+		switch r {
+		case 'à', 'â', 'ä', 'á':
+			r = 'a'
+		case 'ç':
+			r = 'c'
+		case 'é', 'è', 'ê', 'ë':
+			r = 'e'
+		case 'î', 'ï', 'í':
+			r = 'i'
+		case 'ô', 'ö', 'ó':
+			r = 'o'
+		case 'ù', 'û', 'ü', 'ú':
+			r = 'u'
+		case 'œ':
+			b.WriteString("oe")
+			continue
+		case 'æ':
+			b.WriteString("ae")
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// manualDisplayTitle is the menu label: the first heading without a redundant
+// project name. The three introductions share the heading "f2f", so they use
+// a language-specific label instead.
+func manualDisplayTitle(path, id, lang string) string {
+	cleaned := stripProjectName(manualTitle(path, ""))
+	switch id {
+	case "README-FR.md":
+		if cleaned == "" {
+			return i18n.T(lang, "docs_readme_fr")
+		}
+		return cleaned + " (" + i18n.T(lang, "docs_lang_fr") + ")"
+	case "README-EN.md":
+		if cleaned == "" {
+			return i18n.T(lang, "docs_readme_en")
+		}
+		return cleaned + " (" + i18n.T(lang, "docs_lang_en") + ")"
+	case "README.md":
+		if cleaned == "" {
+			return i18n.T(lang, "docs_readme")
+		}
+		return cleaned
+	case "LICENSE":
+		return i18n.T(lang, "docs_license")
+	default:
+		if cleaned != "" {
+			return cleaned
+		}
+		return id
+	}
+}
+
+// stripProjectName removes the standalone word "f2f" and collapses spaces.
+func stripProjectName(title string) string {
+	title = strings.TrimSpace(title)
+	for {
+		next := strings.TrimSpace(f2fWord.ReplaceAllString(title, "$1$2"))
+		next = strings.Join(strings.Fields(next), " ")
+		if next == title {
+			return strings.Trim(title, " -—–")
+		}
+		title = next
+	}
+}
+
+// manualTitle returns the first Markdown heading, or fallback when there is none.
+func manualTitle(path, fallback string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return fallback
+	}
+	defer f.Close()
+	buf := make([]byte, 8192)
+	n, _ := f.Read(buf)
+	for _, line := range strings.Split(string(buf[:n]), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "# ") {
+			title := strings.TrimSpace(strings.TrimPrefix(line, "# "))
+			if title != "" {
+				return title
+			}
+		}
+	}
+	return fallback
+}
+
+// manualFileOK reports a regular file small enough to render in the Documentation tab.
+func manualFileOK(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Size() <= maxManualBytes
+}
+
+// manualPage reports a guide the Documentation tab may open.
+// Markdown stays under its relative path. The license is only the root file LICENSE.
+func manualPage(id string) bool {
+	if id == "LICENSE" {
+		return true
+	}
+	return strings.HasSuffix(strings.ToLower(id), ".md")
+}
+
+// cleanManualID keeps a relative guide path and rejects absolute paths and "..".
+func cleanManualID(id string) (string, bool) {
+	if id == "" || strings.ContainsRune(id, 0) {
+		return "", false
+	}
+	cleaned := filepath.ToSlash(filepath.Clean(id))
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "/") || strings.HasPrefix(cleaned, "../") {
+		return "", false
+	}
+	if strings.Contains(cleaned, ":") {
+		return "", false
+	}
+	if !manualPage(cleaned) {
+		return "", false
+	}
+	return cleaned, true
+}
+
+// resolveManual returns the file for id when it is on the scanned allowlist
+// and, after symlink resolution, still inside root.
+func resolveManual(root, id string) (string, error) {
+	cleaned, ok := cleanManualID(id)
+	if !ok {
+		return "", errManualDenied
+	}
+	list, err := listManual(root, "")
+	if err != nil {
+		return "", err
+	}
+	allowed := false
+	for _, doc := range list {
+		if doc.ID == cleaned {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return "", errManualDenied
+	}
+	full := filepath.Join(root, filepath.FromSlash(cleaned))
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		realRoot = root
+	}
+	real, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		return "", errManualDenied
+	}
+	rel, err := filepath.Rel(realRoot, real)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", errManualDenied
+	}
+	return real, nil
+}
+
+// renderManual turns one allowlisted guide into an HTML fragment.
+func renderManual(root, id string) (string, error) {
+	full, err := resolveManual(root, id)
+	if err != nil {
+		return "", err
+	}
+	f, err := os.Open(full)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxManualBytes {
+		return "", errManualDenied
+	}
+	src, err := io.ReadAll(io.LimitReader(f, maxManualBytes))
+	if err != nil {
+		return "", err
+	}
+	allowed := map[string]bool{}
+	if list, err := listManual(root, ""); err == nil {
+		for _, doc := range list {
+			allowed[doc.ID] = true
+		}
+	}
+	reader := text.NewReader(src)
+	parsed := manualMD.Parser().Parse(reader)
+	_ = ast.Walk(parsed, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		link, ok := n.(*ast.Link)
+		if !ok {
+			return ast.WalkContinue, nil
+		}
+		target, ok := manualLinkTarget(id, string(link.Destination), allowed)
+		if !ok {
+			return ast.WalkContinue, nil
+		}
+		// href stays a fragment so a click does not leave the local page.
+		// data-doc is the allowlisted id the Documentation tab opens.
+		link.Destination = []byte("#")
+		link.SetAttributeString("data-doc", target)
+		return ast.WalkContinue, nil
+	})
+	var buf bytes.Buffer
+	if err := manualMD.Renderer().Render(&buf, src, parsed); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
+}
+
+// manualLinkTarget resolves a relative Markdown link against the document
+// that contains it. External URLs and paths outside the allowlist are refused.
+func manualLinkTarget(fromID, dest string, allowed map[string]bool) (string, bool) {
+	dest = strings.TrimSpace(dest)
+	if dest == "" || strings.Contains(dest, "://") || strings.HasPrefix(dest, "//") || strings.HasPrefix(dest, "#") || strings.HasPrefix(strings.ToLower(dest), "mailto:") {
+		return "", false
+	}
+	if i := strings.IndexAny(dest, "?#"); i >= 0 {
+		dest = dest[:i]
+	}
+	dest = strings.TrimSpace(dest)
+	if dest == "" || strings.ContainsRune(dest, 0) {
+		return "", false
+	}
+	base := path.Dir(filepath.ToSlash(fromID))
+	if base == "." {
+		base = ""
+	}
+	joined := path.Clean(path.Join(base, filepath.ToSlash(dest)))
+	if joined == "." || joined == ".." || strings.HasPrefix(joined, "/") || strings.HasPrefix(joined, "../") {
+		return "", false
+	}
+	if !manualPage(joined) {
+		return "", false
+	}
+	if !allowed[joined] {
+		return "", false
+	}
+	return joined, true
+}
+
+// handleManual serves the guide list, or one rendered guide when id is set.
+func (c *Client) handleManual(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "GET only", http.StatusMethodNotAllowed)
+		return
+	}
+	root, ok := manualRoot()
+	id := r.URL.Query().Get("id")
+	if !ok {
+		if id != "" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte("[]"))
+		return
+	}
+	if id == "" {
+		c.mu.RLock()
+		lang := c.config.Language
+		c.mu.RUnlock()
+		list, err := listManual(root, lang)
+		if err != nil {
+			http.Error(w, "unavailable", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(list)
+		return
+	}
+	html, err := renderManual(root, id)
+	if err != nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Write([]byte(html))
+}

@@ -1,0 +1,136 @@
+# Guide du modérateur
+
+Ce guide décrit ce que voit et règle le modérateur d’une communauté. Le parcours d’un membre (rejoindre, partager, chercher, discuter) reste dans le [Guide utilisateur](USER-GUIDE.md).
+
+La personne qui crée la communauté en est le modérateur. Il n’y en a qu’un à la fois. L’interface dit **modérateur**. Dans les journaux et dans la base, le rôle enregistré reste `creator`.
+
+## Actions sur un participant
+
+Dans la liste des participants du chat privé et du salon, sur un membre en ligne (pas le bot) :
+
+| Bouton | Effet |
+|--------|--------|
+| **Silence** | Pendant 30 minutes, le pair reste visible mais le serveur refuse ses messages de chat et de mur. Le délai est en mémoire : un redémarrage du serveur l’oublie. |
+| **Kick** | Déconnexion immédiate. Le pair peut revenir. |
+| **Ban** | Exclusion durable de la communauté, conservée en base. |
+| **Transférer** | Le pair en ligne devient modérateur. Une ligne sur le mur l’annonce. Les actions de ce guide passent avec lui. |
+
+Le serveur n’accepte ces actions que de la part du modérateur, et jamais contre le modérateur lui-même. Un modérateur banni ne peut plus les utiliser.
+
+## Mur
+
+Sur chaque message, le modérateur a **Supprimer**. Les autres membres ont **Signaler** sur les messages qui ne sont pas les leurs.
+
+La relecture d’un message signalé par l’assistant du serveur se règle sur le serveur (`review_reported`), pas dans le client. Le détail est dans le [Guide administrateur](ADMIN-GUIDE.md).
+
+### Réserver la publication
+
+Dans **Paramètres**, section **Communautés**, chaque communauté dont tu es modérateur a la case **Seul le modérateur peut publier sur le mur**. Le bouton **i** devant la case en rappelle l’effet. Cocher ou décocher est pris en compte tout de suite : il n’y a pas de bouton Enregistrer.
+
+Cochée :
+
+- le formulaire de saisie disparaît chez les membres ;
+- ils peuvent encore réagir aux messages ;
+- tu continues de publier, y compris les avis de forge que ton client recopie ;
+- les messages déjà présents restent, avec leurs réactions.
+
+Le mur est chiffré. Le serveur ne lit pas les messages à l’intérieur, donc il ne peut pas en retirer un tout seul. Les clients qui ont lu le réglage n’affichent pas une nouvelle publication d’un membre et n’en ajoutent pas. Un client modifié peut encore s’en afficher une chez lui.
+
+## Mémoire des index
+
+Si les index de fichiers occupent 80 % ou plus de la mémoire que le serveur leur réserve, un bandeau te le dit. Les autres membres ne le voient pas.
+
+`/status`, dans le chat avec le bot, ajoute pour toi seul :
+
+- la mémoire vive du serveur, au même format que la charge et le disque (`ok`, `warn` ou `crit` ; le chiffre n’est écrit qu’en `crit`) ;
+- à la ligne suivante, l’espace pris par les index quand ils sont en mémoire.
+
+Près de la limite, le bot rappelle que l’administrateur peut activer les index permanents (`persist_indexes`) pour les sortir de la mémoire vive. Le serveur l’écrit aussi dans ses logs. Les seuils et la configuration sont dans le [Guide administrateur](ADMIN-GUIDE.md).
+
+Dans les suggestions du chat, `/status` est décrit pour toi comme incluant cette mémoire. `/claim` ne t’est pas proposé tant que tu as déjà le rôle.
+
+## Quitter et laisser le rôle
+
+**Quitter**, dans la liste des communautés, demande une confirmation quand tu es le modérateur. Avant le départ, le client écrit sur le mur que le rôle est libre. La communauté n’est pas supprimée. Les dossiers partagés limités à cette communauté sont retirés ; un dossier partagé avec toutes tes communautés reste.
+
+Un membre encore présent reprend le rôle dans le chat privé avec le bot :
+
+- `/claim` ;
+- ou `/claim` suivi du nom de la communauté affichée.
+
+Un autre nom est refusé, pour ne pas prendre le rôle de la mauvaise communauté. Le premier envoi qui réussit devient modérateur. Sans le bandeau vert du serveur, le rôle ne change pas.
+
+## Avis de forge
+
+Dans la même liste, **Activer les notifications** crée une adresse secrète. GitHub ou Forgejo peut alors faire publier une ligne sur le mur. Le secret de la communauté ne part pas vers la forge. Le mode d’emploi (adresse, Actions, webhook natif, limites) est dans [Webhooks de forge](WEBHOOKS.md).
+
+Ton client recopie les avis sur le mur chiffré. S’il est fermé, ils attendent sur le serveur (20 au plus). La case qui réserve le mur au modérateur ne les bloque pas : c’est ton client qui les publie.
+
+## Modération du texte
+
+La section **Modération du texte** n’apparaît que si tu modères au moins une communauté. Tu y choisis la communauté, un niveau et la règle.
+
+| Niveau | Effet |
+|--------|--------|
+| **Désactivée** | Rien n’est évalué pour cette communauté |
+| **Avertir** | Le message passe, avec un avertissement |
+| **Censurer** | Le message est bloqué |
+| **Bannir** | Action plus sévère |
+
+La règle fait au plus 2 000 caractères. Un texte vide efface la règle de la communauté. Elle n’est pas le secret, et elle n’est pas écrite dans les journaux.
+
+Sans `ollama_url` sur le serveur, le formulaire est inactif et l’enregistrement est refusé. Le badge **LLM** à côté du bot, vert seulement quand le service répond, est un autre indicateur : le formulaire dépend de l’adresse configurée, pas de ce badge.
+
+Si l’administrateur a défini un niveau plus strict, ou une règle dans `mod_prompt`, c’est le plus strict des deux qui s’applique. Sans endpoint compatible Ollama, le niveau effectif retombe sur une courte liste de mots-clés.
+
+### Exemples de règles
+
+**Familial / tout public**
+```
+Cette communauté est familiale et tout public.
+Interdis : contenu sexuel, violence graphique, drogue, insultes, harcèlement.
+Autorise : humour léger, discussions quotidiennes, entraide.
+Réponds uniquement YES ou NO.
+```
+
+**Entre amis (humour large)**
+```
+Communauté d’amis proches. On peut rire de tout, y compris de l’humour noir et des blagues graveleuses, 
+tant que personne n’est personnellement attaqué ou harcelé.
+Interdis uniquement : menaces réelles, doxxing, contenu illégal.
+Réponds uniquement YES ou NO.
+```
+
+**Professionnel / projet**
+```
+Espace de travail. Ton professionnel et respectueux.
+Interdis : hors-sujet excessif, insultes, contenu NSFW, spam.
+Autorise : discussions techniques, feedback constructif, humour léger.
+Réponds uniquement YES ou NO.
+```
+
+**Créatif / art**
+```
+Communauté artistique. Le nu artistique et les thèmes matures sont acceptés dans un contexte créatif.
+Interdis : pornographie explicite non sollicitée, harcèlement, contenu illégal.
+Réponds uniquement YES ou NO.
+```
+
+**Strict / anti-spam**
+```
+Tolérance zéro pour le spam, les liens suspects, les majuscules excessives et les messages répétitifs.
+Interdis aussi les insultes et le contenu haineux.
+Réponds uniquement YES ou NO.
+```
+
+### Où les définir
+
+- **Administrateur** : champ `mod_prompt` dans `f2f-server.json` (voir le [Guide administrateur](ADMIN-GUIDE.md))
+- **Modérateur** : **Paramètres**, section **Modération du texte**
+
+## Bonnes pratiques
+
+- Préfère **Silence** ou **Kick** avant un **Ban**, qui reste enregistré.
+- **Transférer** à quelqu’un de confiance avant de quitter, si la communauté doit garder un modérateur tout de suite.
+- Ne colle pas l’adresse de forge dans un dépôt : elle permet de publier sur le mur.
+- Une règle de texte courte et explicite se relit mieux qu’un long règlement.

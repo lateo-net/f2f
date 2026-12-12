@@ -55,3 +55,20 @@ func T(lang, key string) string {
 func Available() []string {
 	return []string{"fr_FR", "en_US"}
 }
+
+// Dict returns a copy of the strings for lang.
+// Keys missing from that language are filled from French.
+func Dict(lang string) map[string]string {
+	mu.RLock()
+	defer mu.RUnlock()
+	out := map[string]string{}
+	for k, v := range locales[fallback] {
+		out[k] = v
+	}
+	if lang != fallback {
+		for k, v := range locales[lang] {
+			out[k] = v
+		}
+	}
+	return out
+}

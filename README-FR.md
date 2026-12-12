@@ -20,6 +20,7 @@ go run ./cmd/server -config examples/f2f-server.json
 # Client
 go run ./cmd/client -daemon
 # UI : http://127.0.0.1:1337
+# Communautés et partages : ~/.config/f2f/f2f-config.json
 ```
 
 ## État de maturité
@@ -27,6 +28,8 @@ go run ./cmd/client -daemon
 Le cœur fonctionnel (présence, chat, mur, fichiers, modération, blocklist, i18n) est considéré **prêt pour un premier déploiement en laboratoire**.
 
 La fonctionnalité **backup distribué** est **expérimentale** : elle permet de déclarer des offres et des demandes, mais ne réplique pas encore les données.
+
+La **mise à jour Git** est **expérimentale**. Le bouton reste désactivé. Une case, décochée par défaut, peut seulement comparer le dépôt déclaré à la copie locale.
 
 L’intégration **Ollama** (bot) et le **système de templates UI** sont également **expérimentaux** et entièrement optionnels.
 
@@ -48,6 +51,8 @@ Toutes les fonctions exportées et la plupart des fonctions internes ont une doc
 | `docs/INSTALL-CLIENT.md` | Installation client (tous OS) |
 | `docs/ADMIN-GUIDE.md` | Guide administrateur (config, modération, reverse proxy) |
 | `docs/USER-GUIDE.md` | Guide utilisateur (secrets, invitations, bonnes pratiques) |
+| `docs/MODERATOR-GUIDE.md` | Guide du modérateur de communauté |
+| `docs/WEBHOOKS.md` | Avis de mur depuis GitHub ou Forgejo |
 | `docs/TEMPLATE-GUIDE.md` | Création de templates UI (globaux, sanitizés) |
 | `docs/TODO.md` | Roadmap |
 | `examples/f2f-server.json` | Exemple de configuration serveur |

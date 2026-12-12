@@ -11,20 +11,27 @@ Bienvenue dans f2f, une application friend-to-friend sécurisée et simple.
 
 ## Premiers pas
 
-1. Ouvre l’interface : http://127.0.0.1:1337/?token=...  
-   (le token est affiché dans les logs du client)
-2. Vérifie l’adresse du serveur dans la section **Serveur**
-3. Choisis ta langue (Français par défaut)
+1. Ouvre l’interface : `http://127.0.0.1:1337/?token=...`  
+   L’URL complète est :
+   - Affichée dans les logs
+   - Écrite dans **`f2f-ui.url`**, dans le dossier de configuration du compte (`~/.config/f2f/` sous Linux)
+   - Ouverte automatiquement dans le navigateur au premier lancement
+   - Sous Windows et macOS, avec `-daemon`, rouverte par **Open UI** dans le menu de l’icône de la zone de notification. Sous Linux et FreeBSD, ce mode ne montre pas d’icône.
+2. **Important** : n’utilise **pas** le port P2P (affiché séparément dans les logs).  
+   Une requête HTTP sur ce port produit l’erreur « handshake failed / parse hello ».
+3. L’interface est découpée en onglets : **Mur**, **Chat privé**, **Chat room**, **Transferts**, **Paramètres**, **Documentation**. S’il n’y a pas d’ancre dans l’adresse, l’accueil est le **Mur** dès qu’une communauté est connue, et **Paramètres** sinon. Une ancre (`#settings`, `#wall`, `#docs`, …) rouvre l’onglet choisi. **Documentation** affiche les guides Markdown du dépôt (introductions et dossier `docs/`, tableaux compris) quand le client est lancé depuis le projet, ou quand le programme est installé à côté de ce dossier. Le menu reprend le titre de chaque guide, sans répéter le nom du projet, classe ces titres par ordre alphabétique, et distingue les trois présentations. À l’ouverture, la page affichée est `README.md` (Présentation) lorsqu’elle est présente. Un lien vers un autre guide du dépôt, ou vers la licence (`LICENSE`), l’ouvre dans le même onglet.
+4. Le titre **f2f** reste au-dessus. Le serveur publie des conditions d’utilisation courtes (l’administrateur peut les remplacer, ou les retirer). Un bouton à droite de ce titre les affiche. La première fois, et après chaque changement du texte, une fenêtre bloque l’interface jusqu’à l’acceptation. Sans conditions, ce bouton n’apparaît pas. En dessous, une ligne réunit le bandeau de connexion, le bandeau d’indexation quand un parcours est en cours, et, sur le mur et les chats, la liste des communautés. Quand la fenêtre est assez large, ces blocs se partagent la ligne à parts égales, et ils gardent la même hauteur que la liste des communautés soit affichée ou non. S’il n’y a plus la place, chacun passe à la ligne. Un texte trop long est coupé ; le survol le montre en entier. Le bandeau de connexion se met à jour en quelques secondes. Sans serveur, les membres ne se trouvent pas, une communauté ne peut pas être créée, et le mur ne peut pas être déposé. L’adresse se règle dans **Paramètres**.
+5. Choisis ta langue (Français par défaut), dans **Paramètres**. Les rubriques de cet onglet sont des panneaux à déplier, comme les résultats de recherche. Ceux qui sont ouverts le restent après un changement, y compris quand la page se recharge (langue, apparence). Les boutons **i**, et les boutons de mise en forme du mur, ouvrent une infobulle. Le texte y passe à la ligne, une phrase par ligne. La bulle se place au-dessus ou en dessous du bouton, puis se cale dans la fenêtre : elle n’est pas coupée en bas de page, sur le bord droit, ni dans le chat. Si le texte est trop long pour la place restante, la bulle défile. Échap la ferme.
 
 ## Créer ou rejoindre une communauté
 
 ### Création
 
-1. Section **Communautés** → formulaire d’ajout
+1. Onglet **Paramètres**, section **Communautés** → formulaire d’ajout
 2. Choisis un **nom** lisible (ex. `famille`, `projet-x`)
 3. Choisis un **secret fort** (voir ci-dessous)
 4. L’interface vérifie d’abord si l’admin autorise les créations
-5. Si oui, un proof-of-work est calculé (quelques secondes)
+5. Si oui, le client demande un défi au serveur, puis calcule un proof-of-work de 26 bits. Sur un processeur récent, compte souvent quelques secondes à une vingtaine de secondes ; un tirage malchanceux peut durer autour d’une minute. Le défi expire au bout de 3 minutes et ne sert qu’une fois : le même résultat ne peut pas créer une deuxième communauté.
 6. Le serveur valide le secret et approuve la communauté
 
 Si l’admin a désactivé les créations, un message clair s’affiche.
@@ -52,14 +59,12 @@ Exemples **bons** (passphrases) :
 
 ### Rejoindre une communauté existante
 
-- Via le bouton **Inviter** d’un membre (copie le secret)
-- Ou en important un fichier `.f2finvite`
+- En important un fichier `.f2finvite` reçu d’un membre
 
 ## Inviter quelqu’un
 
-Dans la liste des communautés, bouton **Inviter**.  
-Cela copie le nom, le secret et un lien `f2f://...` dans le presse-papier.  
-Tu peux aussi télécharger un fichier `.f2finvite`.
+Dans **Paramètres**, liste des communautés, bouton **Créer une invitation**.  
+Cela télécharge un fichier `.f2finvite` (nom, secret, adresse du serveur).
 
 Envoie-le uniquement à des personnes de confiance.  
 **Le fichier contient le secret en clair** : traite-le comme sensible.
@@ -74,8 +79,8 @@ Envoie-le uniquement à des personnes de confiance.
 
 Fonctionnalité **expérimentale** et optionnelle.
 - Section **Apparence**, distincte de la langue
-- Sélecteur du template actif
-- À côté : formulaire d’**upload d’archive** (.zip contenant `index.html` et/ou `style.css`)
+- Liste déroulante remplie en interrogeant le serveur. **light** est l’apparence d’origine. **dark** est un thème sombre fourni pour l’essayer. Les archives envoyées s’ajoutent à cette liste.
+- À côté : formulaire d’**upload d’archive** (`.zip` contenant `index.html` et/ou `style.css`, et éventuellement des images PNG, JPEG ou GIF citées dans le CSS par `url(fichier.png)`)
 - Le template sélectionné est appliqué immédiatement (CSS injecté dans l’interface)
 - Les templates sont **globaux** sur le serveur (non liés à une communauté)
 - Le serveur vérifie strictement le contenu
@@ -83,97 +88,53 @@ Fonctionnalité **expérimentale** et optionnelle.
 
 ## Partager des fichiers
 
-1. Ajoute un répertoire dans « Répertoires partagés »
-2. Tu peux le restreindre à **une seule communauté** (champ optionnel)
-   - Vide = partagé avec toutes tes communautés
-   - Renseigné = visible uniquement dans cette communauté
-3. Le client surveille les ajouts (toutes les 5 minutes par défaut, paramétrable)
-4. L’index local est conservé sur disque (`f2f-index.json`) et mis à jour de façon **incrémentale** (seuls les fichiers nouveaux, modifiés ou supprimés sont retraités)
-5. L’index est poussé au serveur uniquement au démarrage et quand tu ajoutes un répertoire
-5. Les recherches interrogent toujours les pairs (l’index serveur n’est qu’un accélérateur)
-6. Les fichiers identiques (même hash) n’apparaissent qu’une fois
-7. Les téléchargements sont repris automatiquement et peuvent être multi-sources
+1. Dans **Paramètres**, parcours les dossiers : la liste et le bouton « Dossier parent » suffisent, le chemin n’est pas à saisir.
+2. Le menu de communauté est **facultatif**.
+   - Aucun choix = partagé avec toutes tes communautés
+   - Un choix = visible uniquement dans cette communauté
+3. Un dossier du système (par exemple `/etc`, la racine du disque, ou `/home`) est refusé. Un disque branché, monté dans `/run/media` sous ton nom de compte, peut être partagé : ouvre ce dossier, pas un raccourci qui y mène. Un raccourci qui sort de son dossier est refusé, et la liste ne propose pas les raccourcis. Le dossier personnel entier demande une confirmation : elle rappelle que tout fichier non caché, y compris les secrets qui s'y trouvent, devient téléchargeable. L'aide de la section met en garde contre le partage de secrets. Les fichiers et dossiers cachés ne sont pas indexés. Le dossier de configuration (clé et secrets) est toujours refusé. **Ne plus partager** retire le dossier de la liste. Il n’est plus proposé au téléchargement.
+4. La section **Téléchargements** choisit le dossier qui reçoit les fichiers pris chez les autres membres. Le dossier proposé est `Downloads/f2f`, dans le dossier personnel. Le parcours en choisit un autre, toujours dans ce dossier personnel. Le dossier personnel entier, le dossier de configuration (clé et secrets) et un dossier hors du compte sont refusés. La case **Partager ce dossier** est décochée par défaut. Cochée, ce dossier est visible dans toutes tes communautés. Les fichiers qui y arrivent sont proposés au prochain passage de l’index, au bout de quelques minutes.
+5. Le client surveille les ajouts (toutes les 5 minutes par défaut, paramétrable)
+6. L’index local est conservé sur disque (`f2f-index.json`, dans le même dossier que la configuration) et mis à jour de façon **incrémentale** (seuls les fichiers nouveaux, modifiés ou supprimés sont retraités). Pendant ce travail, le bandeau « Indexation en cours » s’ajoute sur la ligne du haut, avec le temps écoulé. **Pause** arrête le parcours au fichier suivant et garde l’index déjà construit. **Reprendre** relance une mise à jour incrémentale. Le choix est mémorisé : un redémarrage ne relance pas une indexation en pause.
+7. L’index est poussé au serveur au démarrage, quand tu ajoutes un répertoire, et quand tu cesses de le partager. `/status`, auprès du bot, donne l’état du serveur : charge et disque en `ok`, `warn` ou `crit` (le chiffre n’est écrit qu’en `crit`), et les services en échec (assistant, base, listes de blocage), sans chemin ni message d’erreur brut. `/diag` décrit ta présence, l’âge des signaux, la latence vers le serveur et le nombre de liaisons directes ou en relais. La mémoire des index n’est montrée qu’au modérateur : [Guide du modérateur](MODERATOR-GUIDE.md).
+8. Les recherches interrogent tes fichiers indexés, puis les membres connectés. Le serveur ne voit pas le texte cherché (l’index qu’il stocke est chiffré) : un clic de recherche n’écrit donc rien dans ses logs. Le menu à côté du champ limite le résultat aux images, à l’audio, aux vidéos, aux documents ou aux archives. La recherche est le premier encadré de la page. Les transferts sont le panneau à déplier en dessous, ouvert au départ : réceptions d’un côté, envois de l’autre. Le résultat s’affiche sous le formulaire dans deux panneaux à déplier, du même genre qu’un encadré Sphinx : un titre, un chevron, et la liste en dessous. Le premier est **Sur cet ordinateur** (chaque ligne a **Ouvrir l’emplacement**). Le second est **Proposés par les membres** (chaque ligne a **Télécharger**). Un panneau ouvert le reste au rafraîchissement, et aussi quand de nouveaux résultats arrivent. S’il n’y a encore aucun index et aucun membre connecté, un message le dit au lieu de rester vide. Une recherche compte au moins 2 caractères.
+9. Les fichiers identiques (même hash) n’apparaissent qu’une fois
+10. L’onglet **Transferts** sépare les réceptions (ce que tu télécharges) et les envois (ce que les autres prennent dans tes dossiers). Les fichiers reçus vont dans le dossier choisi dans **Paramètres**. Les téléchargements sont repris automatiquement et peuvent être multi-sources.
 
 ## Chat et mur
 
-- **Live chat** : messages éphémères entre pairs connectés
-- **Mur permanent** : stocké chiffré sur le serveur, visible par tous les membres
-- Créateur : bouton **Supprimer** sur les messages du mur
-- Autres : bouton **Signaler**
-- Option : le bot peut supprimer automatiquement les messages signalés après réévaluation
+- **Pseudonyme** : dans Paramètres, un nom de 32 caractères au plus. Il est envoyé avec la présence, signé, et les autres membres le voient à la place de l’identifiant court. Un champ vide revient à cet identifiant. Le tien s’affiche à la place de « Moi » quand il est défini.
+- **Chat room** : messages éphémères entre pairs connectés. À gauche, les participants connectés (le bot y figure). À droite, les échanges. Le nom et la date sont dans un encadré arrondi, au-dessus du texte du message. Un clic sur un participant ouvre le chat privé. L’arrivée, le départ et le changement de pseudonyme d’un membre mettent cette liste à jour sans attendre le prochain rafraîchissement.
+- **Chat privé** : une conversation avec une personne, ou avec le bot. Même disposition : participants à gauche, messages à droite. Le bot n’apparaît pas en dehors des chats. À côté de son nom, **LLM** est vert quand l’endpoint compatible Ollama répond, et gris sinon. Le survol le précise. L’adresse du service n’y figure pas. `/help` suit la langue de l’interface (français ou anglais). Sans endpoint compatible Ollama, un message qui n’est pas une commande ne reçoit que le rappel d’utiliser `/help`. Dans le chat privé et le salon, une saisie qui commence par `/` propose les commandes. Entrée ou Tab complète la ligne surlignée au lieu d’envoyer. Une commande reconnue est envoyée au bot, et la réponse s’ouvre dans le chat privé avec lui. Son avatar est le cercle bleu avec le robot blanc, à côté de son nom et de ses réponses. Ce dessin est inclus dans le programme (icône Robot de Font Awesome Free, CC BY 4.0, Fonticons, Inc.) : il s’affiche sans accès à Internet. L’avatar chargé dans **Paramètres** s’affiche sur tes propres messages (chat et mur) et à côté du formulaire qui le charge. Les commandes et réglages du modérateur sont dans le [Guide du modérateur](MODERATOR-GUIDE.md).
+- **Mur** : stocké chiffré dans la base du serveur, et aussi sur cet ordinateur (`walls/`, à côté de la configuration). Un redémarrage du serveur ou du client le conserve. Après une création ou un import d’invitation, l’interface s’y ouvre. Pendant que le client le récupère, un bandeau indique « Chargement du mur… ». Le nom et la date sont dans le même encadré arrondi que dans le chat, au-dessus du texte. Les 50 messages les plus récents sont affichés. **Charger les messages plus anciens** n’apparaît que s’il en reste, et chaque clic en montre 50 de plus.
+- Le texte saisi dans le chat privé, le salon et le mur n’est pas conservé par le navigateur, même si l’historique des formulaires est activé.
+- Le message se rédige sur plusieurs lignes (Entrée envoie, Maj+Entrée passe à la ligne). Une barre met en forme la sélection, et un aperçu montre le résultat avant l’envoi. Les signes reconnus sont ceux de Discord et Slack : `**gras**`, `*italique*`, `__souligné__`, `~~barré~~`, code entre accents graves, bloc de code, citation `>`, liste `-` ou `1.`, lien `[texte](https://…)`, spoiler entre doubles barres verticales (un clic l’affiche). Le texte est enregistré tel quel ; la mise en forme est appliquée à l’affichage.
+- Le bouton **☺**, dans le chat privé, le salon et le mur, insère un emoji UTF-8. Un emoji collé dans le message est conservé. On peut aussi écrire un code `:nom:`, par exemple `:lol:`, affiché comme l’emoji correspondant. Un code inconnu reste du texte. Les raccourcis `:)` `:(` `:D` `;)` et `<3` sont aussi reconnus. Dans un bloc de code du mur, le code et le raccourci restent du texte.
+- **Ajouter une image**, dans le chat privé, le salon et le mur, ouvre le sélecteur de fichiers. Le bouton pour la retirer n’apparaît qu’une fois l’image prête à l’envoi. L’image est réduite (plus grand côté 1 280 pixels, 200 Ko au plus) puis réenregistrée dans son format : un PNG reste un PNG, un JPEG reste un JPEG. Le fichier d’origine, ses métadonnées et tout contenu ajouté ne partent pas. À l’affichage, elle reste dans le cadre du message. JPEG et PNG sont acceptés. Le GIF et le SVG sont refusés. Chaque membre qui reçoit le message refait cette vérification. L’assistant (le bot) ne reçoit pas d’image.
+- Sous chaque message du mur, **☺** ajoute une réaction parmi les emojis de la liste. Chaque réaction affiche l’emoji et le nombre de membres. Un clic sur une réaction ajoute la tienne, ou la retire si c’est déjà la tienne. Un membre ne pose qu’une réaction : un autre emoji remplace la précédente. Le serveur ne voit pas ces comptes : ils font partie du mur chiffré.
+- **Signaler** apparaît sur les messages des autres membres. Il n’apparaît pas sur les tiens. **Supprimer** est réservé au modérateur.
+- Si le formulaire de saisie a disparu, seul le modérateur publie sur ce mur. Tu peux encore réagir aux messages.
 
-## Modération
+Le silence, l’exclusion, le mur réservé, les avis de forge et la règle de texte sont dans le [Guide du modérateur](MODERATOR-GUIDE.md).
 
-### Actions du créateur de communauté
+## Quitter une communauté
 
-Dans la liste des pairs, le créateur dispose de trois actions :
-
-| Action | Effet |
-|--------|--------|
-| **Silence** | Le pair ne peut plus envoyer de messages (chat et mur) pendant une durée donnée |
-| **Kick** | Déconnexion immédiate ; le pair peut se reconnecter |
-| **Ban** | Exclusion permanente de la communauté |
-
-Le silence est temporaire (durée choisie côté serveur, défaut 1 h).  
-Un pair silencé reste visible mais ses messages sont rejetés.
-
-### Modération automatique (bot, expérimental)
-
-Si le serveur a Ollama activé (fonctionnalité **expérimentale**), le bot peut évaluer les messages.
-
-### Exemples de prompts
-
-**Familial / tout public**
-```
-Cette communauté est familiale et tout public.
-Interdis : contenu sexuel, violence graphique, drogue, insultes, harcèlement.
-Autorise : humour léger, discussions quotidiennes, entraide.
-Réponds uniquement YES ou NO.
-```
-
-**Entre amis (humour large)**
-```
-Communauté d’amis proches. On peut rire de tout, y compris de l’humour noir et des blagues graveleuses, 
-tant que personne n’est personnellement attaqué ou harcelé.
-Interdis uniquement : menaces réelles, doxxing, contenu illégal.
-Réponds uniquement YES ou NO.
-```
-
-**Professionnel / projet**
-```
-Espace de travail. Ton professionnel et respectueux.
-Interdis : hors-sujet excessif, insultes, contenu NSFW, spam.
-Autorise : discussions techniques, feedback constructif, humour léger.
-Réponds uniquement YES ou NO.
-```
-
-**Créatif / art**
-```
-Communauté artistique. Le nu artistique et les thèmes matures sont acceptés dans un contexte créatif.
-Interdis : pornographie explicite non sollicitée, harcèlement, contenu illégal.
-Réponds uniquement YES ou NO.
-```
-
-**Strict / anti-spam**
-```
-Tolérance zéro pour le spam, les liens suspects, les majuscules excessives et les messages répétitifs.
-Interdis aussi les insultes et le contenu haineux.
-Réponds uniquement YES ou NO.
-```
-
-### Où les définir
-
-- **Admin** : champ `mod_prompt` dans `f2f-server.json`
-- **Créateur de communauté** : `POST /v1/community/mod` avec `level` + `prompt`
+Dans **Paramètres**, chaque communauté a un bouton **Quitter**. Le client prévient le serveur, retire les dossiers partagés limités à cette communauté, et oublie le mur local. Un dossier partagé avec toutes les communautés reste en place. Tant que le serveur ne confirme pas, la communauté reste dans la liste : tu peux réessayer. Si tu es le modérateur, la confirmation et la reprise du rôle sont décrites dans le [Guide du modérateur](MODERATOR-GUIDE.md).
 
 ## Backup distribué (expérimental)
 
-Fonctionnalité en cours de développement.
+Fonctionnalité en cours de développement. Dans **Paramètres**, la zone est grisée et inactive : rien n’est copié.
 
 - Tu peux **offrir** un quota (en Go) à une communauté
-- Tu peux **demander** la sauvegarde d’un répertoire (qui ne doit pas être un partage ordinaire)
+- Tu peux **demander** la sauvegarde d’un dossier ou d’un fichier local (le champ montre un chemin neutre, du genre `/chemin/vers/un/fichier ou /chemin/vers/un/dossier`)
 - L’espace disponible par membre sera affiché plus tard
 - Le chiffrement et la réplication effective arriveront dans une prochaine version
+
+## Mise à jour Git (expérimental)
+
+Dans **Paramètres**, le bouton de mise à jour reste grisé : la page ne lance aucun téléchargement. La case **Vérifier automatiquement** est décochée par défaut. Cochée, le client compare le dépôt déclaré à la copie locale, au plus toutes les six heures, et affiche si une mise à jour est disponible. Il ne fusionne pas et ne reconstruit pas le programme.
+
+Le code sait toutefois mettre à jour un dépôt déclaré (`git_remote`, branche facultative, `main` par défaut). L’adresse proposée est `https://github.com/lateo-net/f2f.git`. Seules les adresses `https://` sont acceptées, sans identifiant, requête ni fragment. Une adresse `git@`, `ssh://` ou `file://` est refusée. Le client ajoute un distant nommé `f2f-update` sans toucher à `origin`, récupère la branche, et ne fusionne qu’en avance rapide. Un historique divergent ou un répertoire de travail modifié est refusé : rien n’est écrasé. Les crochets git, les protocoles `ext` et `file`, et la configuration git globale (réécritures d’URL) sont ignorés. Si le programme est un vrai exécutable, le client est recompilé sur place ; un `go run` ne met à jour que les sources. Le processus n’est pas relancé : il faut redémarrer le client. Une seule mise à jour à la fois, avec deux minutes d’écart.
 
 ## Mode fallback
 
@@ -194,11 +155,12 @@ Si la connexion directe échoue, le client bascule en mode relay :
 - Utilise un secret unique par communauté
 - Ne partage jamais le secret sur un canal public
 - Vérifie de temps en temps la liste des pairs
-- Si tu es le créateur, tu peux **silence**, kick ou ban un pair indésirable
+- Pour quitter, utilise **Quitter** dans Paramètres
+- Le rôle de modérateur est décrit dans le [Guide du modérateur](MODERATOR-GUIDE.md)
 - Garde le client en mode daemon pour rester joignable
 
 ## En cas de problème
 
 - Vérifie que le serveur est joignable (section Serveur dans l’UI)
-- Regarde les logs du client
+- Regarde les logs du client. Au démarrage, la configuration effective y forme un bloc entre deux rangées de `=`, chaque ligne commençant par `[config]`. Le secret de communauté n’y est pas écrit.
 - En mode relay, les fichiers ne passent pas : attends une connexion directe

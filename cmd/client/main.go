@@ -3,32 +3,37 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"f2f/internal/client"
 	"f2f/internal/files"
+	"f2f/internal/i18n"
+	"f2f/internal/imageutil"
 	"f2f/internal/index"
 	"f2f/internal/invite"
 	"f2f/internal/protocol"
 	"f2f/internal/session"
-	"f2f/internal/i18n"
 	"f2f/internal/templates"
 	"golang.org/x/time/rate"
 )
@@ -60,20 +65,30 @@ type BackupJob struct {
 }
 
 type Config struct {
-	ServerURL    string            `json:"server_url"`
-	Communities  []CommunityConfig `json:"communities"`
-	SharedDirs   []SharedDir       `json:"shared_dirs"`
-	ListenAddr   string            `json:"listen_addr"`
-	RecentPeers  map[string]string `json:"recent_peers"`
-	Avatar                string `json:"avatar"`
-	BotAutoDeleteReported bool   `json:"bot_auto_delete_reported"`
-	UIToken               string `json:"ui_token"`
-	MaxFileSize           int64  `json:"max_file_size"`
-	RateLimitGlobal       int64  `json:"rate_limit_global"`
-	RateLimitPerPeer      int64  `json:"rate_limit_per_peer"`
-	IndexPollSeconds      int    `json:"index_poll_seconds"`
-	Language              string `json:"language"`
-	TemplateID            string `json:"template_id"`
+	ServerURL        string            `json:"server_url"`
+	Communities      []CommunityConfig `json:"communities"`
+	SharedDirs       []SharedDir       `json:"shared_dirs"`
+	DownloadDir      string            `json:"download_dir,omitempty"`
+	ShareDownloads   bool              `json:"share_downloads,omitempty"`
+	ListenAddr       string            `json:"listen_addr"`
+	RecentPeers      map[string]string `json:"recent_peers"`
+	Avatar           string            `json:"avatar"`
+	UIToken          string            `json:"ui_token"`
+	HookTokens       map[string]string `json:"hook_tokens,omitempty"` // community id -> workflow token; same sensitivity as the community secret
+	PeerID           string            `json:"peer_id,omitempty"`
+	PrivateKey       string            `json:"private_key,omitempty"` // hex Ed25519 private key; same file as the community secrets
+	MaxFileSize      int64             `json:"max_file_size"`
+	RateLimitGlobal  int64             `json:"rate_limit_global"`
+	RateLimitPerPeer int64             `json:"rate_limit_per_peer"`
+	IndexPollSeconds int               `json:"index_poll_seconds"`
+	Language         string            `json:"language"`
+	TemplateID       string            `json:"template_id"`
+	Nickname         string            `json:"nickname,omitempty"`
+	IndexPaused      bool              `json:"index_paused,omitempty"`
+	GitRemote        string            `json:"git_remote,omitempty"`
+	GitBranch        string            `json:"git_branch,omitempty"`
+	GitAutoCheck     bool              `json:"git_auto_check,omitempty"`
+	TermsAccepted    string            `json:"terms_accepted,omitempty"` // hex SHA-256 of the server terms this user accepted
 	// Experimental distributed backup
 	BackupOffers []BackupOffer `json:"backup_offers,omitempty"`
 	BackupJobs   []BackupJob   `json:"backup_jobs,omitempty"`
@@ -83,23 +98,60 @@ type Config struct {
 // It maintains presence, P2P connections, file transfers (including multi-source
 // with automatic source switching and peer scoring), chat/wall, and a local web UI.
 type Client struct {
-	mu       sync.RWMutex
-	identity *protocol.PeerIdentity
-	config   Config
-	peers    map[string][]PeerView
-	conns     map[string]*session.SecureConn
-	relayMode map[string]bool
-	muted     map[string]bool
-	chat      map[string][]ChatMsg
-	wall     map[string][]ChatMsg
-	fileIdx      map[string]files.FileMeta
-	trigramIdx   map[string][]string // trigram -> file names
-	downloads    map[string]*Download
-	searchResults map[string][]SearchHit
-	peerScores    map[string]int64
-	rateGlobal    *rate.Limiter
-	ratePerPeer   map[string]*rate.Limiter
-	ln            net.Listener
+	mu             sync.RWMutex
+	identity       *protocol.PeerIdentity
+	config         Config
+	peers          map[string][]PeerView
+	conns          map[string]*session.SecureConn
+	relayMode      map[string]bool
+	muted          map[string]bool
+	chat           map[string][]ChatMsg
+	wall           map[string][]ChatMsg
+	fileIdx        map[string]files.FileMeta
+	trigramIdx     map[string][]string // trigram -> file names
+	downloads      map[string]*Download
+	uploads        map[string]*Download
+	searchResults  map[string][]SearchHit
+	searchStatus   string
+	searchQuery    string
+	searchKind     string
+	searchUntil    time.Time
+	searchSeen     map[string]time.Time
+	lastUISearch   time.Time
+	lastGitUpdate  time.Time
+	lastGitCheck   time.Time
+	gitCheckNote   string
+	gitAutoWake    chan struct{}
+	peerScores     map[string]int64
+	rateGlobal     *rate.Limiter
+	ratePerPeer    map[string]*rate.Limiter
+	ln             net.Listener
+	pm             map[string][]ChatMsg
+	serverOK       bool
+	serverDetail   string
+	serverChecked  time.Time
+	serverLatency  time.Duration
+	reviewReported bool
+	ollamaOn       bool // server has an Ollama-compatible endpoint configured
+	ollamaUp       bool // that endpoint has answered
+	moderator      bool
+	creatorOf      map[string]bool
+	modPolicy      map[string]communityPolicy
+	wallModOnly    map[string]bool   // community -> members cannot publish
+	wallAuthor     map[string]string // community -> moderator peer id
+	hookOn         map[string]bool   // last pull: the server still has a workflow address
+	hookPulling    atomic.Bool
+	indexMemory    string
+	indexMemoryPct int
+	indexJobs      int
+	indexStarted   time.Time
+	indexPaused    atomic.Bool
+	wallLoading    map[string]bool
+	wallHasOlder   map[string]bool     // community -> messages exist before the ones shown
+	wallSum        map[string][32]byte // last downloaded ciphertext, so an unchanged wall stays quiet
+	lastWallReact  time.Time
+	termsHash      string // hex SHA-256 from the last /v1/info that also returned a matching text
+	termsText      string // public terms for termsHash; empty when the server publishes none
 }
 
 type Download struct {
@@ -107,7 +159,7 @@ type Download struct {
 	PeerID   string `json:"peer_id"`
 	Offset   int64  `json:"offset"`
 	Total    int64  `json:"total"`
-	Speed    int64  `json:"speed"` // bytes/s (approx)
+	Speed    int64  `json:"speed"`  // bytes/s (approx)
 	Status   string `json:"status"` // "active", "paused", "done", "error"
 	Path     string `json:"path"`
 	Started  int64  `json:"started"`
@@ -119,21 +171,26 @@ type SearchHit struct {
 	Size   int64  `json:"size"`
 	Hash   string `json:"hash"`
 	PeerID string `json:"peer_id"`
+	Local  bool   `json:"local,omitempty"`
+	Path   string `json:"path,omitempty"` // only set for a file indexed on this computer
 }
 
 type ChatMsg struct {
-	From     string `json:"from"`
-	Text     string `json:"text"`
-	TS       int64  `json:"ts"`
-	PM       bool   `json:"pm"`
-	Reported bool   `json:"reported,omitempty"`
-	Reports  int    `json:"reports,omitempty"`
+	From      string              `json:"from"`
+	Text      string              `json:"text"`
+	TS        int64               `json:"ts"`
+	PM        bool                `json:"pm"`
+	Peer      string              `json:"peer,omitempty"`
+	Reported  bool                `json:"reported,omitempty"`
+	Reports   int                 `json:"reports,omitempty"`
+	Reactions map[string][]string `json:"reactions,omitempty"` // emoji shortcode -> peer ids
 }
 
 type PeerView struct {
-	PeerID    string `json:"peer_id"`
-	Endpoint  string `json:"endpoint"`
-	LastSeen  int64  `json:"last_seen"`
+	PeerID   string `json:"peer_id"`
+	Endpoint string `json:"endpoint"`
+	Name     string `json:"name,omitempty"`
+	LastSeen int64  `json:"last_seen"`
 }
 
 // NewClient creates a client with a fresh identity and default config.
@@ -148,22 +205,31 @@ func NewClient() (*Client, error) {
 			ServerURL:   "http://localhost:8080",
 			Communities: []CommunityConfig{},
 			SharedDirs:  []SharedDir{},
+			DownloadDir: defaultDownloadDir(),
 			ListenAddr:  "0.0.0.0:0",
 			RecentPeers: make(map[string]string),
 			MaxFileSize: 50 * 1024 * 1024,
 			Language:    "fr_FR",
+			GitRemote:   defaultGitRemote,
 		},
-		peers: make(map[string][]PeerView),
-		conns:     make(map[string]*session.SecureConn),
-		relayMode: make(map[string]bool),
-		muted:     make(map[string]bool),
-		chat:      make(map[string][]ChatMsg),
-		wall:    make(map[string][]ChatMsg),
-		fileIdx:      make(map[string]files.FileMeta),
-		trigramIdx:   make(map[string][]string),
-		downloads:    make(map[string]*Download),
+		peers:         make(map[string][]PeerView),
+		conns:         make(map[string]*session.SecureConn),
+		relayMode:     make(map[string]bool),
+		muted:         make(map[string]bool),
+		chat:          make(map[string][]ChatMsg),
+		wall:          make(map[string][]ChatMsg),
+		fileIdx:       make(map[string]files.FileMeta),
+		trigramIdx:    make(map[string][]string),
+		downloads:     make(map[string]*Download),
+		uploads:       make(map[string]*Download),
 		searchResults: make(map[string][]SearchHit),
+		searchSeen:    make(map[string]time.Time),
+		wallLoading:   make(map[string]bool),
+		wallSum:       make(map[string][32]byte),
+		creatorOf:     make(map[string]bool),
 		peerScores:    make(map[string]int64),
+		gitAutoWake:   make(chan struct{}, 1),
+		pm:            make(map[string][]ChatMsg),
 	}, nil
 }
 
@@ -193,13 +259,13 @@ func (c *Client) saveIndex() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile("f2f-index.json", b, 0600)
+	return os.WriteFile(statePath("f2f-index.json"), b, 0600)
 }
 
 // loadIndex restores the local file index from disk.
 // Returns false if the cache is missing or invalid.
 func (c *Client) loadIndex() bool {
-	b, err := os.ReadFile("f2f-index.json")
+	b, err := os.ReadFile(statePath("f2f-index.json"))
 	if err != nil {
 		return false
 	}
@@ -220,8 +286,56 @@ func (c *Client) loadIndex() bool {
 	return true
 }
 
+// beginIndex marks that an index pass is running.
+// The clock starts only for the first overlapping pass.
+func (c *Client) beginIndex() {
+	c.mu.Lock()
+	if c.indexJobs == 0 {
+		c.indexStarted = time.Now()
+	}
+	c.indexJobs++
+	c.mu.Unlock()
+}
+
+// endIndex marks that one index pass has finished.
+func (c *Client) endIndex() {
+	c.mu.Lock()
+	if c.indexJobs > 0 {
+		c.indexJobs--
+	}
+	c.mu.Unlock()
+}
+
+// indexStop reports whether the user asked indexing to wait.
+func (c *Client) indexStop() bool {
+	return c.indexPaused.Load()
+}
+
+// setIndexPaused remembers the pause and stops the walk on the next file.
+// Resuming runs an incremental pass, which keeps the index already on disk.
+func (c *Client) setIndexPaused(on bool) {
+	c.indexPaused.Store(on)
+	c.mu.Lock()
+	c.config.IndexPaused = on
+	c.mu.Unlock()
+	if err := c.saveConfig(); err != nil {
+		log.Printf("save config: %v", err)
+	}
+	if on {
+		log.Println("index paused")
+		return
+	}
+	log.Println("index resumed")
+	go c.reindexIncremental()
+}
+
 // reindexIncremental updates the index only for new, modified, or deleted files.
 func (c *Client) reindexIncremental() {
+	if c.indexStop() {
+		return
+	}
+	c.beginIndex()
+	defer c.endIndex()
 	c.mu.RLock()
 	dirs := append([]SharedDir(nil), c.config.SharedDirs...)
 	old := make(map[string]files.FileMeta, len(c.fileIdx))
@@ -232,9 +346,17 @@ func (c *Client) reindexIncremental() {
 
 	seen := make(map[string]bool)
 	changed := false
+	paused := false
 
 	for _, sd := range dirs {
-		filepath.Walk(sd.Path, func(path string, info os.FileInfo, err error) error {
+		if c.indexStop() {
+			paused = true
+			break
+		}
+		err := filepath.Walk(sd.Path, func(path string, info os.FileInfo, err error) error {
+			if c.indexStop() {
+				return files.ErrPaused
+			}
 			if err != nil || info == nil || info.IsDir() {
 				if info != nil && info.IsDir() && strings.HasPrefix(info.Name(), ".") && path != sd.Path {
 					return filepath.SkipDir
@@ -273,6 +395,18 @@ func (c *Client) reindexIncremental() {
 			changed = true
 			return nil
 		})
+		if errors.Is(err, files.ErrPaused) {
+			paused = true
+			break
+		}
+	}
+
+	if paused {
+		if changed {
+			c.saveIndex()
+		}
+		log.Println("index paused")
+		return
 	}
 
 	c.mu.Lock()
@@ -290,13 +424,24 @@ func (c *Client) reindexIncremental() {
 	}
 }
 
+// reindex rebuilds the local file index from the shared directories.
+// A pause keeps the previous index: the new scan is discarded until it finishes.
 func (c *Client) reindex() {
-	c.mu.Lock()
-	c.fileIdx = make(map[string]files.FileMeta)
+	if c.indexStop() {
+		return
+	}
+	c.beginIndex()
+	defer c.endIndex()
+	c.mu.RLock()
 	dirs := append([]SharedDir(nil), c.config.SharedDirs...)
-	c.mu.Unlock()
+	c.mu.RUnlock()
 
 	if len(dirs) == 0 {
+		c.mu.Lock()
+		c.fileIdx = make(map[string]files.FileMeta)
+		c.trigramIdx = make(map[string][]string)
+		c.mu.Unlock()
+		c.saveIndex()
 		return
 	}
 
@@ -323,7 +468,7 @@ func (c *Client) reindex() {
 		go func() {
 			defer wg.Done()
 			for sd := range jobs {
-				metas, err := files.IndexDir(sd.Path)
+				metas, err := files.IndexDirUntil(sd.Path, c.indexStop)
 				results <- result{metas, err, sd.Path, sd.Community}
 			}
 		}()
@@ -336,53 +481,445 @@ func (c *Client) reindex() {
 	wg.Wait()
 	close(results)
 
+	next := make(map[string]files.FileMeta)
+	paused := false
 	for r := range results {
+		if errors.Is(r.err, files.ErrPaused) {
+			paused = true
+			continue
+		}
 		if r.err != nil {
 			log.Printf("index %s: %v", r.path, r.err)
 			continue
 		}
-		c.mu.Lock()
 		for _, m := range r.metas {
 			m.Community = r.comm
-			c.fileIdx[m.Name] = m
-			c.updateTrigram(m.Name)
+			next[m.Name] = m
 		}
-		c.mu.Unlock()
 		log.Printf("indexed %d files from %s (community=%s)", len(r.metas), r.path, r.comm)
 	}
+	if paused {
+		log.Println("index paused")
+		return
+	}
+	c.mu.Lock()
+	c.fileIdx = next
+	c.trigramIdx = make(map[string][]string)
+	for name := range next {
+		c.updateTrigram(name)
+	}
+	c.mu.Unlock()
 	c.saveIndex()
 }
 
+// dataDir is where communities, shares, the peer key, and the local index live.
+// The executable directory is not used: go run replaces that binary on every
+// start, and the previous file disappears with it.
+func dataDir() (string, error) {
+	if v := strings.TrimSpace(os.Getenv("F2F_CLIENT_DIR")); v != "" {
+		if err := os.MkdirAll(v, 0700); err != nil {
+			return "", err
+		}
+		return v, nil
+	}
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(base, "f2f")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// statePath returns name inside the stable client directory.
+func statePath(name string) string {
+	dir, err := dataDir()
+	if err != nil {
+		log.Printf("client data dir: %v", err)
+		return name
+	}
+	return filepath.Join(dir, name)
+}
+
+// ephemeralDir reports a directory that will not exist on the next process start.
+func ephemeralDir(dir string) bool {
+	s := filepath.ToSlash(dir)
+	return strings.Contains(s, "/go-build") || strings.Contains(s, "/go-cache/")
+}
+
+// saveConfig persists the current configuration in the user config directory.
+// The caller must not hold c.mu. When the lock is already held, use writeConfig.
 func (c *Client) saveConfig() error {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	b, err := json.MarshalIndent(c.config, "", "  ")
+	return c.writeConfig()
+}
+
+// writeConfig writes c.config without taking c.mu.
+// The caller must hold c.mu (read or write). The peer key is stored with the
+// communities so a restart is still the same member.
+func (c *Client) writeConfig() error {
+	cfg := c.config
+	if c.identity != nil {
+		cfg.PeerID = c.identity.ID
+		cfg.PrivateKey = hex.EncodeToString(c.identity.PrivateKey)
+	}
+	b, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile("f2f-config.json", b, 0600)
+	return os.WriteFile(statePath("f2f-config.json"), b, 0600)
 }
 
+// loadConfig restores communities, shares, and the peer key.
+// A missing file is not an error for the caller: the first run creates it later.
 func (c *Client) loadConfig() error {
-	b, err := os.ReadFile("f2f-config.json")
+	dir, err := dataDir()
 	if err != nil {
-		return err // missing is ok
+		return err
+	}
+	adoptLegacy(dir)
+	path := filepath.Join(dir, "f2f-config.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			log.Printf("pas encore de configuration, elle sera créée dans %s", path)
+		}
+		return err
 	}
 	var cfg Config
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		return err
 	}
-	c.mu.Lock()
-	// recompute IDs
 	for i := range cfg.Communities {
 		cfg.Communities[i].ID = protocol.CommunityID(cfg.Communities[i].Name, cfg.Communities[i].Secret)
 	}
 	if cfg.RecentPeers == nil {
 		cfg.RecentPeers = make(map[string]string)
 	}
+	cfg.GitRemote = gitRemoteOrDefault(cfg.GitRemote)
+	if clean, err := cleanDownloadDir(cfg.DownloadDir); err == nil {
+		cfg.DownloadDir = clean
+	} else {
+		cfg.DownloadDir = defaultDownloadDir()
+	}
+	var restored *protocol.PeerIdentity
+	if cfg.PrivateKey != "" {
+		raw, decErr := hex.DecodeString(cfg.PrivateKey)
+		if decErr != nil {
+			log.Printf("clé du pair illisible, une nouvelle identité sera enregistrée")
+		} else if id, idErr := identityFromPrivate(raw); idErr != nil {
+			log.Printf("clé du pair refusée: %v", idErr)
+		} else {
+			restored = id
+		}
+	}
+	c.mu.Lock()
 	c.config = cfg
+	if restored != nil {
+		c.identity = restored
+	}
 	c.mu.Unlock()
+	c.indexPaused.Store(cfg.IndexPaused)
+	if restored == nil {
+		if err := c.saveConfig(); err != nil {
+			log.Printf("save config: %v", err)
+		}
+	}
+	log.Printf("configuration %s : %d communauté(s), %d partage(s)", path, len(cfg.Communities), len(cfg.SharedDirs))
 	return nil
+}
+
+// configBanner opens and closes the startup configuration block.
+// The closing line is the same width, so the block stays visible among the other logs.
+const configBanner = "================ configuration ================"
+
+// logStartupConfig prints the settings this process will use, between two rules.
+// Community secrets, the private key, the UI token, workflow tokens, and the avatar image are left out.
+func (c *Client) logStartupConfig() {
+	c.mu.RLock()
+	cfg := c.config
+	comms := append([]CommunityConfig(nil), cfg.Communities...)
+	dirs := append([]SharedDir(nil), cfg.SharedDirs...)
+	peer := ""
+	if c.identity != nil {
+		peer = c.identity.ID
+	}
+	c.mu.RUnlock()
+
+	dir, err := dataDir()
+	if err != nil {
+		dir = "?"
+	}
+	lang := cfg.Language
+	if lang == "" {
+		lang = "fr_FR"
+	}
+	template := cfg.TemplateID
+	if template == "" {
+		template = "light"
+	}
+	nick := cfg.Nickname
+	if nick == "" {
+		nick = "none"
+	}
+	avatar := "none"
+	if cfg.Avatar != "" {
+		avatar = "set"
+	}
+	poll := cfg.IndexPollSeconds
+	if poll <= 0 {
+		poll = 300
+	}
+	index := "running"
+	if cfg.IndexPaused {
+		index = "paused"
+	}
+	branch := cfg.GitBranch
+	if branch == "" {
+		branch = "main"
+	}
+	auto := "off"
+	if cfg.GitAutoCheck {
+		auto = "on"
+	}
+	shareDL := "off"
+	if cfg.ShareDownloads {
+		shareDL = "on"
+	}
+
+	log.Println(configBanner)
+	log.Printf("[config] data dir %s", dir)
+	log.Printf("[config] server %s", cfg.ServerURL)
+	log.Printf("[config] listen %s", cfg.ListenAddr)
+	log.Printf("[config] peer %s", peer)
+	log.Printf("[config] language %s", lang)
+	log.Printf("[config] template %s", template)
+	log.Printf("[config] nickname %s", nick)
+	log.Printf("[config] avatar %s", avatar)
+	log.Printf("[config] communities %d", len(comms))
+	for _, comm := range comms {
+		if comm.ID == "" {
+			log.Printf("[config] community %s", comm.Name)
+			continue
+		}
+		id := comm.ID
+		if len(id) > 8 {
+			id = id[:8]
+		}
+		log.Printf("[config] community %s (%s)", comm.Name, id)
+	}
+	hookN := 0
+	for _, token := range cfg.HookTokens {
+		if token != "" {
+			hookN++
+		}
+	}
+	log.Printf("[config] workflow hooks %d", hookN)
+	log.Printf("[config] shared directories %d", len(dirs))
+	for _, sd := range dirs {
+		scope := sd.Community
+		if scope == "" {
+			scope = "all communities"
+		}
+		log.Printf("[config] share %s (%s)", sd.Path, scope)
+	}
+	log.Printf("[config] downloads %s", cfg.DownloadDir)
+	log.Printf("[config] share downloads %s", shareDL)
+	log.Printf("[config] max file size %s", formatByteSize(cfg.MaxFileSize))
+	log.Printf("[config] rate limit global %s", formatRate(cfg.RateLimitGlobal))
+	log.Printf("[config] rate limit per peer %s", formatRate(cfg.RateLimitPerPeer))
+	log.Printf("[config] index poll %ds", poll)
+	log.Printf("[config] index %s", index)
+	log.Printf("[config] git %s branch %s auto %s", cfg.GitRemote, branch, auto)
+	log.Println(strings.Repeat("=", len(configBanner)))
+}
+
+// formatByteSize renders a configured size in GiB, MiB, KiB, or bytes.
+func formatByteSize(n int64) string {
+	if n <= 0 {
+		return "none"
+	}
+	const (
+		kib = 1024
+		mib = 1024 * kib
+		gib = 1024 * mib
+	)
+	switch {
+	case n%gib == 0:
+		return fmt.Sprintf("%d GiB", n/gib)
+	case n%mib == 0:
+		return fmt.Sprintf("%d MiB", n/mib)
+	case n%kib == 0:
+		return fmt.Sprintf("%d KiB", n/kib)
+	default:
+		return fmt.Sprintf("%d bytes", n)
+	}
+}
+
+// formatRate renders a transfer cap. Zero means the limit is not set.
+func formatRate(n int64) string {
+	if n <= 0 {
+		return "off"
+	}
+	return formatByteSize(n) + "/s"
+}
+
+// identityFromPrivate rebuilds the peer identity from a stored Ed25519 private key.
+func identityFromPrivate(raw []byte) (*protocol.PeerIdentity, error) {
+	if len(raw) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("longueur %d", len(raw))
+	}
+	priv := ed25519.PrivateKey(append([]byte(nil), raw...))
+	pub, ok := priv.Public().(ed25519.PublicKey)
+	if !ok || len(pub) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("clé privée illisible")
+	}
+	sum := sha256.Sum256(pub)
+	return &protocol.PeerIdentity{
+		PublicKey:  pub,
+		PrivateKey: priv,
+		ID:         hex.EncodeToString(sum[:]),
+	}, nil
+}
+
+// adoptLegacy copies a configuration saved next to a stable binary, in the
+// working directory, or beside a leftover go run binary. An empty file is ignored.
+func adoptLegacy(dir string) {
+	dest := filepath.Join(dir, "f2f-config.json")
+	if _, err := os.Stat(dest); err == nil {
+		return
+	}
+	src := newestConfig(legacyCandidates(dest))
+	if src == "" {
+		return
+	}
+	adoptFrom(dir, src)
+}
+
+// adoptFrom copies one configuration and the index and walls that sit beside it.
+func adoptFrom(dir, src string) {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		log.Printf("lecture de %s: %v", src, err)
+		return
+	}
+	dest := filepath.Join(dir, "f2f-config.json")
+	if err := os.WriteFile(dest, b, 0600); err != nil {
+		log.Printf("reprise de la configuration: %v", err)
+		return
+	}
+	log.Printf("configuration reprise depuis %s", src)
+	from := filepath.Dir(src)
+	copyIfMissing(filepath.Join(from, "f2f-index.json"), filepath.Join(dir, "f2f-index.json"))
+	copyWalls(filepath.Join(from, "walls"), filepath.Join(dir, "walls"))
+}
+
+// legacyCandidates lists config files that may hold communities from an older run.
+func legacyCandidates(dest string) []string {
+	var found []string
+	consider := func(p string) {
+		if p == "" || p == dest {
+			return
+		}
+		if configHasState(p) {
+			found = append(found, p)
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exe)
+		if !ephemeralDir(exeDir) {
+			consider(filepath.Join(exeDir, "f2f-config.json"))
+		}
+	}
+	if abs, err := filepath.Abs("f2f-config.json"); err == nil {
+		consider(abs)
+	}
+	for _, p := range leftoverConfigs() {
+		consider(p)
+	}
+	return found
+}
+
+// newestConfig returns the most recently written path.
+func newestConfig(paths []string) string {
+	var best string
+	var bestTime time.Time
+	for _, p := range paths {
+		info, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		if best == "" || info.ModTime().After(bestTime) {
+			best = p
+			bestTime = info.ModTime()
+		}
+	}
+	return best
+}
+
+// configHasState reports whether the file lists a community or a shared directory.
+func configHasState(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var cfg Config
+	if json.Unmarshal(b, &cfg) != nil {
+		return false
+	}
+	return len(cfg.Communities) > 0 || len(cfg.SharedDirs) > 0
+}
+
+// leftoverConfigs finds f2f-config.json files left next to a go run or go test binary.
+func leftoverConfigs() []string {
+	patterns := []string{filepath.Join(os.TempDir(), "go-build*")}
+	if cache, err := os.UserCacheDir(); err == nil {
+		patterns = append(patterns, filepath.Join(cache, "go-build", "*", "*"))
+	}
+	var out []string
+	for _, pattern := range patterns {
+		matches, _ := filepath.Glob(pattern)
+		for _, m := range matches {
+			out = append(out, filepath.Join(m, "b001", "exe", "f2f-config.json"))
+			out = append(out, filepath.Join(m, "f2f-config.json"))
+		}
+	}
+	return out
+}
+
+// copyIfMissing copies src to dest when dest is not already there.
+func copyIfMissing(src, dest string) {
+	if _, err := os.Stat(dest); err == nil {
+		return
+	}
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return
+	}
+	if err := os.WriteFile(dest, b, 0600); err != nil {
+		log.Printf("copie de %s: %v", src, err)
+	}
+}
+
+// copyWalls copies JSON wall files into dest when dest does not exist yet.
+func copyWalls(src, dest string) {
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(dest, 0700); err != nil {
+		log.Printf("murs %s: %v", dest, err)
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		copyIfMissing(filepath.Join(src, e.Name()), filepath.Join(dest, e.Name()))
+	}
 }
 
 func validateSecret(secret string) error {
@@ -409,42 +946,80 @@ func validateSecret(secret string) error {
 	return nil
 }
 
+// solvePoW searches for a nonce that satisfies protocol.VerifyPoW.
+// Difficulty protocol.PowDifficulty is millions of hashes: expect several
+// seconds, sometimes longer. The loop yields briefly so the process stays responsive.
 func solvePoW(challenge string, difficulty int) string {
-	// simple sequential search; difficulty 18 can take 10-30s
 	var nonce uint64
 	for {
 		nonce++
-		h := sha256.Sum256([]byte(challenge + fmt.Sprintf("%d", nonce)))
-		ok := true
-		for i := 0; i < difficulty/8; i++ {
-			if h[i] != 0 {
-				ok = false
-				break
-			}
-		}
-		if ok && (difficulty%8 == 0 || h[difficulty/8]>>(8-difficulty%8) == 0) {
-			return fmt.Sprintf("%d", nonce)
+		candidate := fmt.Sprintf("%d", nonce)
+		if protocol.VerifyPoW(challenge, candidate, difficulty) {
+			return candidate
 		}
 		if nonce%100000 == 0 {
-			// yield occasionally
 			time.Sleep(time.Millisecond)
 		}
 	}
 }
 
-// addCommunity validates the secret, solves PoW, and registers the community.
+// fetchCreateChallenge asks the server for a single-use creation puzzle.
+func (c *Client) fetchCreateChallenge() (string, error) {
+	req, err := http.NewRequest(http.MethodGet, c.config.ServerURL+"/v1/community/challenge", nil)
+	if err != nil {
+		return "", err
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("server unreachable: %v", err)
+	}
+	defer resp.Body.Close()
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("server rejected: %s", strings.TrimSpace(string(msg)))
+	}
+	var out struct {
+		Challenge  string `json:"challenge"`
+		Difficulty int    `json:"difficulty"`
+	}
+	if err := json.Unmarshal(msg, &out); err != nil || out.Challenge == "" {
+		return "", fmt.Errorf("réponse de défi invalide")
+	}
+	if out.Difficulty != protocol.PowDifficulty {
+		return "", fmt.Errorf("serveur incompatible (preuve de travail %d, ce client attend %d)", out.Difficulty, protocol.PowDifficulty)
+	}
+	return out.Challenge, nil
+}
+
+// addCommunity validates the secret, solves the server's proof-of-work, and registers the community.
 func (c *Client) addCommunity(name, secret string) error {
 	if err := validateSecret(secret); err != nil {
 		return err
 	}
-	// Ask server to approve (server also validates and discards the secret)
-	challenge := fmt.Sprintf("%d-%s", time.Now().UnixNano(), name)
-	log.Printf("solving PoW for community %s (this may take a while)...", name)
-	nonce := solvePoW(challenge, 18)
+	challenge, err := c.fetchCreateChallenge()
+	if err != nil {
+		return err
+	}
+	log.Printf("solving PoW for community %s (difficulty %d, this takes several seconds)...", name, protocol.PowDifficulty)
+	nonce := solvePoW(challenge, protocol.PowDifficulty)
 	log.Printf("PoW solved")
-	body := map[string]string{"name": name, "secret": secret}
+	cid := protocol.CommunityID(name, secret)
+	ts := time.Now().Unix()
+	sig := c.identity.Sign(cid, c.identity.ID, ts, []byte(name))
+	body := map[string]any{
+		"name":       name,
+		"secret":     secret,
+		"peer_id":    c.identity.ID,
+		"timestamp":  ts,
+		"signature":  base64.StdEncoding.EncodeToString(sig),
+		"public_key": base64.StdEncoding.EncodeToString(c.identity.PublicKey),
+	}
 	b, _ := json.Marshal(body)
-	req, _ := http.NewRequest("POST", c.config.ServerURL+"/v1/community/create", bytes.NewReader(b))
+	req, err := http.NewRequest("POST", c.config.ServerURL+"/v1/community/create", bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-PoW-Challenge", challenge)
 	req.Header.Set("X-PoW-Nonce", nonce)
@@ -457,7 +1032,6 @@ func (c *Client) addCommunity(name, secret string) error {
 		msg, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("server rejected: %s", strings.TrimSpace(string(msg)))
 	}
-	cid := protocol.CommunityID(name, secret)
 	c.mu.Lock()
 	c.config.Communities = append(c.config.Communities, CommunityConfig{
 		Name:   name,
@@ -469,6 +1043,163 @@ func (c *Client) addCommunity(name, secret string) error {
 	return nil
 }
 
+// leaveCommunity tells the server this peer is dropping the community, then forgets it locally.
+// The creator posts a wall notice first, so the role can be taken with /claim and the community is not left silent.
+func (c *Client) leaveCommunity(communityID string) error {
+	c.mu.RLock()
+	lang := c.config.Language
+	server := c.config.ServerURL
+	var name, secret string
+	var found bool
+	for _, comm := range c.config.Communities {
+		if comm.ID == communityID {
+			name, secret = comm.Name, comm.Secret
+			found = true
+			break
+		}
+	}
+	c.mu.RUnlock()
+	if !found {
+		return fmt.Errorf("communauté inconnue")
+	}
+	role, err := client.GetRole(server, communityID, c.identity)
+	if err != nil {
+		return fmt.Errorf("serveur injoignable")
+	}
+	if role == "creator" {
+		c.mu.Lock()
+		if c.creatorOf == nil {
+			c.creatorOf = map[string]bool{}
+		}
+		c.creatorOf[communityID] = true
+		c.mu.Unlock()
+		text := i18n.Dict(lang)["creator_left_wall"]
+		if err := c.postWall(communityID, text); err != nil {
+			return err
+		}
+		// postWall uploads in the background. Push once more here so the notice
+		// is on the server before this client drops the secret.
+		c.pushWall(communityID, secret)
+	}
+	if err := client.Leave(server, communityID, c.identity); err != nil {
+		return err
+	}
+	c.forgetCommunity(communityID, name)
+	return nil
+}
+
+// forgetCommunity removes a community from this client: config, restricted shares, and local wall.
+// A peer connection stays up when that peer is still a member of another joined community.
+func (c *Client) forgetCommunity(id, name string) {
+	c.mu.Lock()
+	kept := make([]CommunityConfig, 0, len(c.config.Communities))
+	for _, comm := range c.config.Communities {
+		if comm.ID != id {
+			kept = append(kept, comm)
+		}
+	}
+	c.config.Communities = kept
+	dirs := make([]SharedDir, 0, len(c.config.SharedDirs))
+	for _, sd := range c.config.SharedDirs {
+		if sd.Community == id || (name != "" && sd.Community == name) {
+			continue
+		}
+		dirs = append(dirs, sd)
+	}
+	c.config.SharedDirs = dirs
+	delete(c.peers, id)
+	delete(c.chat, id)
+	delete(c.wall, id)
+	if c.wallLoading != nil {
+		delete(c.wallLoading, id)
+	}
+	if c.creatorOf != nil {
+		delete(c.creatorOf, id)
+	}
+	c.moderator = false
+	for _, yes := range c.creatorOf {
+		if yes {
+			c.moderator = true
+			break
+		}
+	}
+	c.mu.Unlock()
+	_ = os.Remove(c.wallPath(id))
+	if err := c.saveConfig(); err != nil {
+		log.Printf("save config: %v", err)
+	}
+	if !c.indexStop() {
+		c.reindex()
+		c.pushIndexes()
+	}
+	log.Printf("left community %s", id[:min(8, len(id))])
+}
+
+// transferCommunity gives the creator role to a peer who is online, then posts it on the wall.
+func (c *Client) transferCommunity(communityID, target string) error {
+	if !validHexID(target) || target == c.identity.ID {
+		return fmt.Errorf("pair invalide")
+	}
+	c.mu.RLock()
+	lang := c.config.Language
+	server := c.config.ServerURL
+	var secret string
+	var found bool
+	for _, comm := range c.config.Communities {
+		if comm.ID == communityID {
+			secret = comm.Secret
+			found = true
+			break
+		}
+	}
+	c.mu.RUnlock()
+	if !found {
+		return fmt.Errorf("communauté inconnue")
+	}
+	if err := client.Transfer(server, communityID, target, c.identity); err != nil {
+		return err
+	}
+	short := target
+	if len(short) > 8 {
+		short = short[:8]
+	}
+	text := strings.ReplaceAll(i18n.Dict(lang)["creator_transferred_wall"], "{peer}", short)
+	if err := c.postWall(communityID, text); err != nil {
+		log.Printf("wall after transfer: %v", err)
+	} else if secret != "" {
+		c.pushWall(communityID, secret)
+	}
+	c.mu.Lock()
+	if c.creatorOf == nil {
+		c.creatorOf = map[string]bool{}
+	}
+	delete(c.creatorOf, communityID)
+	c.moderator = false
+	for _, yes := range c.creatorOf {
+		if yes {
+			c.moderator = true
+			break
+		}
+	}
+	c.mu.Unlock()
+	return nil
+}
+
+// validHexID accepts the peer identifiers this client shows in the participant list.
+func validHexID(id string) bool {
+	if len(id) < 8 || len(id) > 128 {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'f', r >= 'A' && r <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // offerBackup (experimental) declares how much space this peer offers for community backups.
 func (c *Client) offerBackup(community string, quotaGB int) {
 	c.mu.Lock()
@@ -476,7 +1207,9 @@ func (c *Client) offerBackup(community string, quotaGB int) {
 	for i, o := range c.config.BackupOffers {
 		if o.Community == community {
 			c.config.BackupOffers[i].QuotaGB = quotaGB
-			c.saveConfig()
+			if err := c.writeConfig(); err != nil {
+				log.Printf("save config: %v", err)
+			}
 			return
 		}
 	}
@@ -484,7 +1217,9 @@ func (c *Client) offerBackup(community string, quotaGB int) {
 		Community: community,
 		QuotaGB:   quotaGB,
 	})
-	c.saveConfig()
+	if err := c.writeConfig(); err != nil {
+		log.Printf("save config: %v", err)
+	}
 	log.Printf("[experimental] backup offer: %d GB for %s", quotaGB, community)
 }
 
@@ -509,16 +1244,58 @@ func (c *Client) requestBackup(path, community string) error {
 	return nil
 }
 
-func (c *Client) addSharedDir(path, community string) {
+// addSharedDir shares a directory, optionally limited to one community, and refreshes the index.
+// A system tree, the volume root, another account, and the configuration directory
+// are refused. The account itself is stored only when confirm is true.
+// The stored path is the resolved one, so a later index does not follow a symlink
+// back into a refused tree. Folders already present in the config are left as they are.
+func (c *Client) addSharedDir(path, community string, confirm bool) error {
+	clean, err := classifyShare(path)
+	if err != nil && (!errors.Is(err, errShareConfirm) || !confirm) {
+		return err
+	}
 	c.mu.Lock()
 	c.config.SharedDirs = append(c.config.SharedDirs, SharedDir{
-		Path:      path,
+		Path:      clean,
 		Community: community, // empty = all
 	})
+	if community == "" && sameDir(clean, c.config.DownloadDir) {
+		c.config.ShareDownloads = true
+	}
 	c.mu.Unlock()
 	c.saveConfig()
+	if c.indexStop() {
+		log.Println("index paused, the new folder will be indexed on resume")
+		return nil
+	}
 	c.reindex()
 	c.pushIndexes() // push only when a directory is explicitly added
+	return nil
+}
+
+// removeSharedDir stops sharing a directory and rebuilds the index without it.
+// community must match the restriction stored with the directory (empty means all communities).
+func (c *Client) removeSharedDir(path, community string) {
+	c.mu.Lock()
+	kept := make([]SharedDir, 0, len(c.config.SharedDirs))
+	for _, sd := range c.config.SharedDirs {
+		if sd.Path == path && sd.Community == community {
+			continue
+		}
+		kept = append(kept, sd)
+	}
+	c.config.SharedDirs = kept
+	if community == "" && sameDir(path, c.config.DownloadDir) {
+		c.config.ShareDownloads = false
+	}
+	c.mu.Unlock()
+	c.saveConfig()
+	if c.indexStop() {
+		log.Println("index paused, the share list will be indexed on resume")
+		return
+	}
+	c.reindex()
+	c.pushIndexes()
 }
 
 // applyRateLimit waits according to global and per-peer limits.
@@ -650,12 +1427,27 @@ func (c *Client) messageLoop(sec *session.SecureConn, remotePeer, communityID st
 	}
 }
 
+// defaultAvatar is the fixed picture shown for the bot in the chats.
+// The white shape is the Font Awesome Free 6.7.2 solid "robot" icon
+// (CC BY 4.0, Fonticons, Inc., https://fontawesome.com/license/free),
+// drawn into the blue circle. The path is stored here so the avatar
+// does not need a connection to fontawesome.com.
+// Base64 is required: a percent-encoded SVG turns spaces into "+", and a
+// browser does not treat "+" as a space in a data URL, so the picture
+// fails and only the round CSS background remains.
 func defaultAvatar() string {
-	return "data:image/svg+xml," + url.QueryEscape(`<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <circle cx="32" cy="32" r="30" fill="#4a90d9"/>
-  <circle cx="32" cy="26" r="10" fill="#fff"/>
-  <ellipse cx="32" cy="48" rx="16" ry="10" fill="#fff"/>
-</svg>`)
+	const robot = `M320 0c17.7 0 32 14.3 32 32l0 64 120 0c39.8 0 72 32.2 72 72l0 272c0 39.8-32.2 72-72 72l-304 0c-39.8 0-72-32.2-72-72l0-272c0-39.8 32.2-72 72-72l120 0 0-64c0-17.7 14.3-32 32-32zM208 384c-8.8 0-16 7.2-16 16s7.2 16 16 16l32 0c8.8 0 16-7.2 16-16s-7.2-16-16-16l-32 0zm96 0c-8.8 0-16 7.2-16 16s7.2 16 16 16l32 0c8.8 0 16-7.2 16-16s-7.2-16-16-16l-32 0zm96 0c-8.8 0-16 7.2-16 16s7.2 16 16 16l32 0c8.8 0 16-7.2 16-16s-7.2-16-16-16l-32 0zM264 256a40 40 0 1 0 -80 0 40 40 0 1 0 80 0zm152 40a40 40 0 1 0 0-80 40 40 0 1 0 0 80zM48 224l16 0 0 192-16 0c-26.5 0-48-21.5-48-48l0-96c0-26.5 21.5-48 48-48zm544 0c26.5 0 48 21.5 48 48l0 96c0 26.5-21.5 48-48 48l-16 0 0-192 16 0z`
+	svg := `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32" fill="#4a90d9"/><path fill="#fff" transform="translate(6 11.2) scale(0.08125)" d="` + robot + `"/></svg>`
+	return "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(svg))
+}
+
+// safeAvatarData keeps a data-URL image that can be placed in an img src.
+// Anything else is dropped so a stored value cannot break the page.
+func safeAvatarData(s string) string {
+	if !strings.HasPrefix(s, "data:image/") || len(s) > 300000 || strings.ContainsAny(s, "\"'<>") {
+		return ""
+	}
+	return s
 }
 
 func sanitize(text string) string {
@@ -707,6 +1499,8 @@ func (c *Client) handleMessage(from, communityID string, raw []byte) {
 	}
 }
 
+// handleChat stores an incoming room message or private message.
+// Private messages are kept per peer so the private-chat tab can show one thread.
 func (c *Client) handleChat(from, communityID string, raw []byte) {
 	text := string(raw)
 	pm := false
@@ -716,29 +1510,70 @@ func (c *Client) handleChat(from, communityID string, raw []byte) {
 	} else if len(text) > 5 && text[:5] == "CHAT " {
 		text = text[5:]
 	}
+	text = imageutil.SanitizeMessage(text)
+	if strings.TrimSpace(text) == "" {
+		return
+	}
 	c.mu.Lock()
+	if pm {
+		if c.pm == nil {
+			c.pm = map[string][]ChatMsg{}
+		}
+		c.pm[from] = append(c.pm[from], ChatMsg{
+			From: from,
+			Peer: from,
+			Text: text,
+			TS:   time.Now().Unix(),
+			PM:   true,
+		})
+		if len(c.pm[from]) > 200 {
+			c.pm[from] = c.pm[from][len(c.pm[from])-200:]
+		}
+		c.mu.Unlock()
+		log.Printf("pm from %s [%s]: %s", from[:8], communityID[:8], briefText(text))
+		return
+	}
 	c.chat[communityID] = append(c.chat[communityID], ChatMsg{
 		From: from,
 		Text: text,
 		TS:   time.Now().Unix(),
-		PM:   pm,
+		PM:   false,
 	})
 	// keep last 200 messages for live chat
 	if len(c.chat[communityID]) > 200 {
 		c.chat[communityID] = c.chat[communityID][len(c.chat[communityID])-200:]
 	}
 	c.mu.Unlock()
-	kind := "live"
-	if pm {
-		kind = "pm"
+	log.Printf("live from %s [%s]: %s", from[:8], communityID[:8], briefText(text))
+}
+
+// briefText keeps a log line readable when the message carries an image.
+func briefText(s string) string {
+	if i := strings.Index(s, "[[img:"); i >= 0 {
+		s = strings.TrimSpace(s[:i])
+		if s == "" {
+			s = "[image]"
+		} else {
+			s += " [image]"
+		}
 	}
-	log.Printf("%s from %s [%s]: %s", kind, from[:8], communityID[:8], text)
+	if len(s) > 180 {
+		s = s[:180] + "…"
+	}
+	return s
 }
 
 func (c *Client) handleWall(from, communityID string, raw []byte) {
 	text := string(raw)
 	if len(text) > 5 && text[:5] == "WALL " {
 		text = text[5:]
+	}
+	text = imageutil.SanitizeMessage(text)
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	if author, locked := c.wallAuthorOf(communityID); locked && from != author {
+		return
 	}
 	msg := ChatMsg{
 		From: from,
@@ -753,6 +1588,7 @@ func (c *Client) handleWall(from, communityID string, raw []byte) {
 		c.wall[communityID] = c.wall[communityID][len(c.wall[communityID])-2000:]
 	}
 	c.mu.Unlock()
+	c.saveWall(communityID)
 	// push encrypted to server
 	var secret string
 	for _, comm := range c.config.Communities {
@@ -764,10 +1600,18 @@ func (c *Client) handleWall(from, communityID string, raw []byte) {
 	if secret != "" {
 		go c.pushWall(communityID, secret)
 	}
-	log.Printf("wall from %s [%s]: %s", from[:8], communityID[:8], text)
+	log.Printf("wall from %s [%s]: %s", from[:8], communityID[:8], briefText(text))
 }
 
-func (c *Client) postWall(communityID, text string) {
+// postWall stores a wall message, sends it to connected peers, and pushes the encrypted wall.
+func (c *Client) postWall(communityID, text string) error {
+	text = imageutil.SanitizeMessage(text)
+	if strings.TrimSpace(text) == "" {
+		return fmt.Errorf("message vide")
+	}
+	if c.memberWallBlocked(communityID) {
+		return fmt.Errorf("mur réservé au modérateur")
+	}
 	msg := []byte("WALL " + text)
 	c.mu.RLock()
 	conns := make(map[string]*session.SecureConn, len(c.conns))
@@ -789,6 +1633,7 @@ func (c *Client) postWall(communityID, text string) {
 		PM:   false,
 	})
 	c.mu.Unlock()
+	c.saveWall(communityID)
 	var secret string
 	for _, comm := range c.config.Communities {
 		if comm.ID == communityID {
@@ -799,16 +1644,45 @@ func (c *Client) postWall(communityID, text string) {
 	if secret != "" {
 		go c.pushWall(communityID, secret)
 	}
+	return nil
 }
 
 func (c *Client) wallPath(communityID string) string {
-	return filepath.Join("walls", communityID+".json")
+	return filepath.Join(statePath("walls"), communityID+".json")
 }
 
+// setWallLoading marks a community whose wall is being fetched from the server.
+func (c *Client) setWallLoading(communityID string, on bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.wallLoading == nil {
+		c.wallLoading = map[string]bool{}
+	}
+	if on {
+		c.wallLoading[communityID] = true
+		return
+	}
+	delete(c.wallLoading, communityID)
+}
+
+// syncWall downloads one encrypted wall. The loading flag stays set until the
+// request finishes, including when the server has nothing stored yet.
+// A line is written only when the ciphertext differs from the previous copy,
+// which means the wall changed and this download replaces it.
 func (c *Client) syncWall(communityID, secret string, offset int) {
-	url := fmt.Sprintf("%s/v1/wall?community_id=%s&offset=%d&limit=50", c.config.ServerURL, communityID, offset)
-	resp, err := http.Get(url)
-	if err != nil || resp.StatusCode != 200 {
+	c.setWallLoading(communityID, true)
+	defer c.setWallLoading(communityID, false)
+	id := communityID
+	if len(id) > 8 {
+		id = id[:8]
+	}
+	url := fmt.Sprintf("%s/v1/wall?community_id=%s&offset=%d&limit=%d", c.config.ServerURL, communityID, offset, wallPageSize)
+	resp, err := httpClient.Get(url)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
 		return
 	}
 	var out struct {
@@ -817,8 +1691,14 @@ func (c *Client) syncWall(communityID, secret string, offset int) {
 		Limit  int
 	}
 	json.NewDecoder(resp.Body).Decode(&out)
-	resp.Body.Close()
 	if out.Blob == "" {
+		// The server forgot the wall (restart before it was stored). Put the local copy back.
+		c.mu.RLock()
+		local := len(c.wall[communityID])
+		c.mu.RUnlock()
+		if local > 0 {
+			c.pushWall(communityID, secret)
+		}
 		return
 	}
 	blob, _ := base64.StdEncoding.DecodeString(out.Blob)
@@ -826,41 +1706,83 @@ func (c *Client) syncWall(communityID, secret string, offset int) {
 	if err := index.DecryptWall(secret, blob, &all); err != nil {
 		return
 	}
-	// progressive: keep only the requested window on first load, append older on scroll
+	sum := sha256.Sum256(blob)
 	c.mu.Lock()
-	if offset == 0 {
-		// initial: most recent
-		start := len(all) - 50
-		if start < 0 {
-			start = 0
-		}
-		c.wall[communityID] = all[start:]
+	if c.wallSum == nil {
+		c.wallSum = map[string][32]byte{}
+	}
+	prev, seen := c.wallSum[communityID]
+	if seen && prev != sum {
+		log.Printf("wall changed %s: downloading again", id)
+	}
+	c.wallSum[communityID] = sum
+	cleanWallMessages(all)
+	if c.wallModOnly != nil && c.wallModOnly[communityID] {
+		all = keepModeratorPosts(c.wall[communityID], all, c.wallAuthor[communityID])
+	}
+	next, more := wallWindow(all, c.wall[communityID], offset)
+	c.wall[communityID] = next
+	if c.wallHasOlder == nil {
+		c.wallHasOlder = map[string]bool{}
+	}
+	if more {
+		c.wallHasOlder[communityID] = true
 	} else {
-		// prepend older messages
-		end := len(all) - offset
-		if end < 0 {
-			end = 0
-		}
-		start := end - 50
-		if start < 0 {
-			start = 0
-		}
-		older := all[start:end]
-		c.wall[communityID] = append(older, c.wall[communityID]...)
+		delete(c.wallHasOlder, communityID)
 	}
 	c.mu.Unlock()
+	c.saveWall(communityID)
 }
 
-func (c *Client) reportWallMessage(communityID string, ts int64) {
-	c.mu.Lock()
-	for i, m := range c.wall[communityID] {
-		if m.TS == ts {
-			c.wall[communityID][i].Reported = true
-			c.wall[communityID][i].Reports++
-			break
+// wallWindow picks the wall messages to show.
+// offset 0 keeps the newest page, or the longer run already on screen after an older load.
+// A positive offset is how many messages are already shown: one more page is added in front of them.
+// hasOlder is true when messages remain before the returned slice.
+func wallWindow(all, shown []ChatMsg, offset int) (next []ChatMsg, hasOlder bool) {
+	keep := wallPageSize
+	switch {
+	case offset > 0:
+		keep = offset + wallPageSize
+	case len(shown) > keep:
+		keep = len(shown)
+	}
+	if keep > len(all) {
+		keep = len(all)
+	}
+	start := len(all) - keep
+	return append([]ChatMsg(nil), all[start:]...), start > 0
+}
+
+// wallOlderState is the communities whose wall still has messages above the ones shown.
+// The caller already holds c.mu. Only the true flags are returned.
+func (c *Client) wallOlderState() map[string]bool {
+	out := map[string]bool{}
+	for id, on := range c.wallHasOlder {
+		if on {
+			out[id] = true
 		}
 	}
+	return out
+}
+
+// reportWallMessage marks a wall message as reported by this member.
+// The author of the message cannot report it.
+func (c *Client) reportWallMessage(communityID string, ts int64) error {
+	c.mu.Lock()
+	for i, m := range c.wall[communityID] {
+		if m.TS != ts {
+			continue
+		}
+		if m.From == c.identity.ID {
+			c.mu.Unlock()
+			return fmt.Errorf("tu ne peux pas signaler ton propre message")
+		}
+		c.wall[communityID][i].Reported = true
+		c.wall[communityID][i].Reports++
+		break
+	}
 	c.mu.Unlock()
+	c.saveWall(communityID)
 	var secret string
 	c.mu.RLock()
 	for _, comm := range c.config.Communities {
@@ -869,14 +1791,17 @@ func (c *Client) reportWallMessage(communityID string, ts int64) {
 			break
 		}
 	}
-	auto := c.config.BotAutoDeleteReported
+	review := c.reviewReported
 	c.mu.RUnlock()
 	if secret != "" {
 		c.pushWall(communityID, secret)
 	}
-	if auto {
+	// The server administrator decides whether a report is re-read.
+	// The client only forwards the text, because the wall stored on the server is encrypted.
+	if review && secret != "" {
 		go c.botReviewReported(communityID, secret, ts)
 	}
+	return nil
 }
 
 func (c *Client) botReviewReported(communityID, secret string, ts int64) {
@@ -928,6 +1853,7 @@ func (c *Client) deleteWallMessage(communityID string, ts int64) error {
 	}
 	c.wall[communityID] = kept
 	c.mu.Unlock()
+	c.saveWall(communityID)
 
 	var secret string
 	c.mu.RLock()
@@ -944,6 +1870,7 @@ func (c *Client) deleteWallMessage(communityID string, ts int64) error {
 	return nil
 }
 
+// pushWall uploads the encrypted wall for one community.
 func (c *Client) pushWall(communityID, secret string) {
 	c.mu.RLock()
 	msgs := append([]ChatMsg(nil), c.wall[communityID]...)
@@ -967,20 +1894,41 @@ func (c *Client) pushWall(communityID, secret string) {
 	http.Post(c.config.ServerURL+"/v1/wall", "application/json", bytes.NewReader(jb))
 }
 
+// saveWall writes one community wall next to the client config so a restart can show it
+// before the server answers, and can upload it again if the server copy is missing.
+func (c *Client) saveWall(communityID string) {
+	c.mu.RLock()
+	msgs := append([]ChatMsg(nil), c.wall[communityID]...)
+	c.mu.RUnlock()
+	if err := os.MkdirAll(statePath("walls"), 0700); err != nil {
+		log.Printf("wall dir: %v", err)
+		return
+	}
+	b, err := json.Marshal(msgs)
+	if err != nil {
+		return
+	}
+	if err := os.WriteFile(c.wallPath(communityID), b, 0600); err != nil {
+		log.Printf("wall save %s: %v", communityID[:min(8, len(communityID))], err)
+	}
+}
+
 func (c *Client) loadWalls() {
-	os.MkdirAll("walls", 0755)
-	entries, _ := os.ReadDir("walls")
+	dir := statePath("walls")
+	os.MkdirAll(dir, 0700)
+	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
 		if !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
 		cid := strings.TrimSuffix(e.Name(), ".json")
-		b, err := os.ReadFile(filepath.Join("walls", e.Name()))
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
 		if err != nil {
 			continue
 		}
 		var msgs []ChatMsg
 		if json.Unmarshal(b, &msgs) == nil {
+			cleanWallMessages(msgs)
 			c.mu.Lock()
 			c.wall[cid] = msgs
 			c.mu.Unlock()
@@ -988,7 +1936,12 @@ func (c *Client) loadWalls() {
 	}
 }
 
-func (c *Client) broadcastChat(communityID, text string) {
+// broadcastChat sends a room message to connected peers and keeps a local copy.
+func (c *Client) broadcastChat(communityID, text string) error {
+	text = imageutil.SanitizeMessage(text)
+	if strings.TrimSpace(text) == "" {
+		return fmt.Errorf("message vide")
+	}
 	msg := []byte("CHAT " + text)
 	c.mu.RLock()
 	conns := make(map[string]*session.SecureConn, len(c.conns))
@@ -1011,6 +1964,7 @@ func (c *Client) broadcastChat(communityID, text string) {
 		PM:   false,
 	})
 	c.mu.Unlock()
+	return nil
 }
 
 func (c *Client) sendPrivateFile(peerID, path string) error {
@@ -1026,14 +1980,43 @@ func (c *Client) sendPrivateFile(peerID, path string) error {
 	return c.sendPM(peerID, offer)
 }
 
+// sendPM delivers a private message and keeps a local copy of it.
 func (c *Client) sendPM(peerID, text string) error {
+	text = imageutil.SanitizeMessage(text)
+	if strings.TrimSpace(text) == "" {
+		return fmt.Errorf("message vide")
+	}
 	c.mu.RLock()
 	sec, ok := c.conns[peerID]
 	c.mu.RUnlock()
 	if !ok {
 		return fmt.Errorf("no connection to %s", peerID)
 	}
-	return sec.WriteMessage([]byte("PM " + text))
+	if err := sec.WriteMessage([]byte("PM " + text)); err != nil {
+		return err
+	}
+	c.appendPM(peerID, c.identity.ID, text)
+	return nil
+}
+
+// appendPM stores one private message in the thread with peerID.
+// from is the author: the local peer, the remote peer, or "bot".
+func (c *Client) appendPM(peerID, from, text string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pm == nil {
+		c.pm = map[string][]ChatMsg{}
+	}
+	c.pm[peerID] = append(c.pm[peerID], ChatMsg{
+		From: from,
+		Peer: peerID,
+		Text: text,
+		TS:   time.Now().Unix(),
+		PM:   true,
+	})
+	if len(c.pm[peerID]) > 200 {
+		c.pm[peerID] = c.pm[peerID][len(c.pm[peerID])-200:]
+	}
 }
 
 func (c *Client) dedupByHash(hits []SearchHit) []SearchHit {
@@ -1060,27 +2043,87 @@ func (c *Client) handleSearchResp(from string, payload []byte) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// store under a generic key; UI can filter
+	if c.searchQuery == "" || time.Now().After(c.searchUntil) {
+		return
+	}
 	key := "latest"
+	kept := 0
 	for _, f := range resp.Files {
+		if kept >= maxSearchHits {
+			break
+		}
+		if !peerHitOK(f, c.searchQuery, c.searchKind, c.config.MaxFileSize) {
+			continue
+		}
 		c.searchResults[key] = append(c.searchResults[key], SearchHit{
 			Name:   f.Name,
 			Size:   f.Size,
 			Hash:   f.Hash,
 			PeerID: from,
 		})
+		kept++
 	}
-	// keep reasonable size
 	if len(c.searchResults[key]) > 500 {
 		c.searchResults[key] = c.searchResults[key][len(c.searchResults[key])-500:]
 	}
-	log.Printf("search results from %s: %d files", from[:8], len(resp.Files))
+	if kept > 0 {
+		c.searchStatus = "ok"
+	}
+	log.Printf("search results from %s: %d kept", from[:min(8, len(from))], kept)
+}
+
+// revealLocation opens the folder that contains a shared file.
+// The path must already be in this client's index; any other path is refused.
+func (c *Client) revealLocation(path string) error {
+	clean := filepath.Clean(strings.TrimSpace(path))
+	if clean == "" || clean == "." {
+		return fmt.Errorf("chemin refusé")
+	}
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = abs
+	}
+	c.mu.RLock()
+	var match string
+	for _, m := range c.fileIdx {
+		if m.Path == "" {
+			continue
+		}
+		indexed := filepath.Clean(m.Path)
+		if abs, err := filepath.Abs(indexed); err == nil {
+			indexed = abs
+		}
+		if indexed == clean {
+			match = clean
+			break
+		}
+	}
+	c.mu.RUnlock()
+	if match == "" {
+		return fmt.Errorf("ce fichier n'est pas dans un dossier partagé")
+	}
+	if _, err := os.Stat(match); err != nil {
+		return fmt.Errorf("fichier introuvable")
+	}
+	return openInFileManager(match)
+}
+
+// openInFileManager shows the folder of file without opening the file itself.
+func openInFileManager(file string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("explorer", "/select,"+file)
+	case "darwin":
+		cmd = exec.Command("open", "-R", file)
+	default:
+		cmd = exec.Command("xdg-open", filepath.Dir(file))
+	}
+	return cmd.Start()
 }
 
 func (c *Client) startDownload(peerID, name string, total int64) {
 	key := peerID + "|" + name
-	partPath := filepath.Join("downloads", filepath.Base(name)+".part")
-	os.MkdirAll("downloads", 0755)
+	partPath := c.downloadPartPath(name)
 
 	var offset int64
 	if info, err := os.Stat(partPath); err == nil {
@@ -1104,10 +2147,10 @@ func (c *Client) startDownload(peerID, name string, total int64) {
 	c.mu.RLock()
 	sec, ok := c.conns[peerID]
 	c.mu.RUnlock()
-		if ok {
-			c.writeLimited(peerID, sec, b)
-			log.Printf("started download %s from %s at offset %d", name, peerID[:8], offset)
-		}
+	if ok {
+		c.writeLimited(peerID, sec, b)
+		log.Printf("started download %s from %s at offset %d", name, peerID[:8], offset)
+	}
 }
 
 func (c *Client) scoreOf(peerID string) int64 {
@@ -1149,8 +2192,7 @@ func (c *Client) startMultiDownload(name string, total int64, peers []string) {
 	}
 	// prefer faster peers
 	peers = c.sortPeersByScore(peers)
-	partPath := filepath.Join("downloads", filepath.Base(name)+".part")
-	os.MkdirAll("downloads", 0755)
+	partPath := c.downloadPartPath(name)
 
 	// simple equal split
 	chunk := total / int64(len(peers))
@@ -1192,24 +2234,112 @@ func (c *Client) startMultiDownload(name string, total int64, peers []string) {
 	}
 }
 
-// searchLocal returns files matching the query.
+// searchQueryMin and searchQueryMax bound every search, local or from a peer.
+// An empty query used to return the whole library.
+const (
+	searchQueryMin = 2
+	searchQueryMax = 64
+	maxSearchHits  = 100
+	searchInterval = 5 * time.Second
+)
+
+// acceptSearchQuery keeps a short trimmed query.
+// Fewer than two runes, more than 64, or a control character is refused.
+func acceptSearchQuery(q string) (string, bool) {
+	q = strings.TrimSpace(q)
+	n := utf8.RuneCountInString(q)
+	if n < searchQueryMin || n > searchQueryMax {
+		return "", false
+	}
+	for _, r := range q {
+		if r < 32 || r == 127 {
+			return "", false
+		}
+	}
+	return q, true
+}
+
+// acceptSearchKind keeps a known file-type filter.
+// An empty value means every type. Anything else is refused.
+func acceptSearchKind(k string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(k)) {
+	case "", "all":
+		return "", true
+	case "image", "audio", "video", "doc", "archive":
+		return strings.ToLower(strings.TrimSpace(k)), true
+	default:
+		return "", false
+	}
+}
+
+// fileKind maps a file name to a search filter, or "other" when it has no known extension.
+func fileKind(name string) string {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp":
+		return "image"
+	case ".mp3", ".flac", ".ogg", ".wav", ".m4a", ".aac", ".opus":
+		return "audio"
+	case ".mp4", ".mkv", ".avi", ".webm", ".mov":
+		return "video"
+	case ".pdf", ".doc", ".docx", ".odt", ".txt", ".md", ".rtf", ".epub":
+		return "doc"
+	case ".zip", ".tar", ".gz", ".tgz", ".7z", ".rar":
+		return "archive"
+	default:
+		return "other"
+	}
+}
+
+// peerHitOK reports whether a result offered by another member is safe to show.
+// The name must match the query the user just sent, the chosen type, and stay a modest path.
+func peerHitOK(f files.FileMeta, query, kind string, maxSize int64) bool {
+	if f.Name == "" || len(f.Name) > 512 || strings.ContainsRune(f.Name, '\n') {
+		return false
+	}
+	if f.Size < 0 {
+		return false
+	}
+	if maxSize <= 0 {
+		maxSize = 50 * 1024 * 1024
+	}
+	if f.Size > maxSize {
+		return false
+	}
+	if kind != "" && fileKind(f.Name) != kind {
+		return false
+	}
+	return containsFold(f.Name, query)
+}
+
+// allowPeerSearch lets one member ask at most once every five seconds.
+func (c *Client) allowPeerSearch(from string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.searchSeen == nil {
+		c.searchSeen = make(map[string]time.Time)
+	}
+	if t, ok := c.searchSeen[from]; ok && time.Since(t) < searchInterval {
+		return false
+	}
+	c.searchSeen[from] = time.Now()
+	return true
+}
+
+// searchLocal returns files matching the query and, when set, the type filter.
 // Uses the trigram index only when the library exceeds the threshold.
-func (c *Client) searchLocal(query string) []files.FileMeta {
+// A blank query matches nothing: answering it would publish the whole library.
+func (c *Client) searchLocal(query, kind string) []files.FileMeta {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if query == "" {
-		var all []files.FileMeta
-		for _, m := range c.fileIdx {
-			all = append(all, m)
-		}
-		return all
+	if strings.TrimSpace(query) == "" {
+		return nil
 	}
 	// Use inverted index only for large libraries
 	const trigramThreshold = 20000
 	if len(c.fileIdx) < trigramThreshold {
 		var matches []files.FileMeta
 		for name, meta := range c.fileIdx {
-			if containsFold(name, query) {
+			if containsFold(name, query) && (kind == "" || fileKind(name) == kind) {
 				matches = append(matches, meta)
 			}
 		}
@@ -1229,7 +2359,7 @@ func (c *Client) searchLocal(query string) []files.FileMeta {
 	var matches []files.FileMeta
 	need := len(tris)
 	for name, n := range counts {
-		if n >= need && containsFold(name, query) {
+		if n >= need && containsFold(name, query) && (kind == "" || fileKind(name) == kind) {
 			if m, ok := c.fileIdx[name]; ok {
 				matches = append(matches, m)
 			}
@@ -1243,17 +2373,40 @@ func (c *Client) handleSearch(from string, payload []byte) {
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return
 	}
-	matches := c.searchLocal(req.Query)
+	if !c.allowPeerSearch(from) {
+		return
+	}
+	q, ok := acceptSearchQuery(req.Query)
+	if !ok {
+		log.Printf("search from %s rejected", from[:min(8, len(from))])
+		return
+	}
+	kind, kok := acceptSearchKind(req.Kind)
+	if !kok {
+		log.Printf("search from %s rejected: type", from[:min(8, len(from))])
+		return
+	}
+	matches := c.searchLocal(q, kind)
+	if len(matches) > maxSearchHits {
+		matches = matches[:maxSearchHits]
+	}
+	for i := range matches {
+		matches[i].Path = "" // the peer does not need this computer's folders
+	}
 	resp := files.SearchResp{Files: matches}
-	b, _ := files.Encode("SEARCH_RESP", resp)
+	b, err := files.Encode("SEARCH_RESP", resp)
+	if err != nil {
+		return
+	}
 	c.mu.RLock()
-	sec, ok := c.conns[from]
+	sec, live := c.conns[from]
 	c.mu.RUnlock()
-	if ok {
+	if live {
 		sec.WriteMessage(b)
 	}
 }
 
+// handleGet sends a requested file to a peer and records the outgoing transfer.
 func (c *Client) handleGet(from string, payload []byte) {
 	var req files.GetReq
 	if err := json.Unmarshal(payload, &req); err != nil {
@@ -1267,10 +2420,12 @@ func (c *Client) handleGet(from string, payload []byte) {
 	}
 	rc, _, err := files.OpenRange(meta.Path, req.Offset, req.Length)
 	if err != nil {
+		c.noteUpload(from, req.Name, req.Offset, meta.Size, "error", 0)
 		return
 	}
 	defer rc.Close()
 
+	c.noteUpload(from, req.Name, req.Offset, meta.Size, "active", 0)
 	buf := make([]byte, 512*1024) // 512 KiB chunks
 	offset := req.Offset
 	for {
@@ -1284,17 +2439,52 @@ func (c *Client) handleGet(from string, payload []byte) {
 				c.writeLimited(from, sec, frame)
 			}
 			offset += int64(n)
+			c.noteUpload(from, req.Name, offset, meta.Size, "active", n)
 		}
 		if err != nil {
-			// EOF marker
+			status := "done"
+			if err != io.EOF {
+				status = "error"
+			}
 			frame := files.EncodeBinaryData(req.Name, offset, nil, true)
 			c.mu.RLock()
 			if sec, ok := c.conns[from]; ok {
 				sec.WriteMessage(frame)
 			}
 			c.mu.RUnlock()
+			c.noteUpload(from, req.Name, offset, meta.Size, status, 0)
 			break
 		}
+	}
+}
+
+// noteUpload records progress of a file this peer is sending to someone else.
+func (c *Client) noteUpload(peerID, name string, offset, total int64, status string, justWrote int) {
+	key := peerID + "|" + name
+	now := time.Now().Unix()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.uploads == nil {
+		c.uploads = map[string]*Download{}
+	}
+	up, ok := c.uploads[key]
+	if !ok {
+		up = &Download{Name: name, PeerID: peerID, Started: now, Total: total}
+		c.uploads[key] = up
+	}
+	up.Offset = offset
+	if total > 0 {
+		up.Total = total
+	}
+	up.Status = status
+	if justWrote > 0 {
+		if up.LastData > 0 {
+			dt := now - up.LastData
+			if dt > 0 {
+				up.Speed = int64(justWrote) / dt
+			}
+		}
+		up.LastData = now
 	}
 }
 
@@ -1303,16 +2493,22 @@ func (c *Client) handleBinaryData(from, name string, offset int64, data []byte, 
 	c.mu.Lock()
 	dl, ok := c.downloads[key]
 	if !ok {
-		partPath := filepath.Join("downloads", filepath.Base(name)+".part")
-		os.MkdirAll("downloads", 0755)
-		dl = &Download{
-			Name:    name,
-			PeerID:  from,
-			Path:    partPath,
-			Status:  "active",
-			Started: time.Now().Unix(),
+		dir := c.config.DownloadDir
+		c.mu.Unlock()
+		partPath := partFile(dir, name)
+		c.mu.Lock()
+		if existing, exists := c.downloads[key]; exists {
+			dl = existing
+		} else {
+			dl = &Download{
+				Name:    name,
+				PeerID:  from,
+				Path:    partPath,
+				Status:  "active",
+				Started: time.Now().Unix(),
+			}
+			c.downloads[key] = dl
 		}
-		c.downloads[key] = dl
 	}
 	c.mu.Unlock()
 
@@ -1374,6 +2570,9 @@ func (c *Client) watchSharedDirs() {
 	defer ticker.Stop()
 	known := make(map[string]int)
 	for range ticker.C {
+		if c.indexStop() {
+			continue
+		}
 		c.mu.RLock()
 		dirs := append([]SharedDir(nil), c.config.SharedDirs...)
 		c.mu.RUnlock()
@@ -1397,19 +2596,19 @@ func (c *Client) watchSharedDirs() {
 
 func (c *Client) pushIndexes() {
 	c.mu.RLock()
-	defer c.mu.RUnlock()
-	for _, comm := range c.config.Communities {
-		var metas []files.FileMeta
-		for _, m := range c.fileIdx {
-			metas = append(metas, m)
-		}
+	server := c.config.ServerURL
+	comms := append([]CommunityConfig(nil), c.config.Communities...)
+	var metas []files.FileMeta
+	for _, m := range c.fileIdx {
+		metas = append(metas, m)
+	}
+	c.mu.RUnlock()
+	for _, comm := range comms {
 		blob, err := index.EncryptFileIndex(comm.Secret, metas)
 		if err != nil {
 			continue
 		}
-		// push via a simple HTTP call (signed)
-		go func(cid, secret string, b []byte) {
-			// minimal signed push
+		go func(cid string, b []byte) {
 			ts := time.Now().Unix()
 			b64 := base64.StdEncoding.EncodeToString(b)
 			sig := c.identity.Sign(cid, c.identity.ID, ts, []byte(b64))
@@ -1422,36 +2621,197 @@ func (c *Client) pushIndexes() {
 				"public_key":   base64.StdEncoding.EncodeToString(c.identity.PublicKey),
 			}
 			jb, _ := json.Marshal(body)
-			http.Post(c.config.ServerURL+"/v1/index", "application/json", bytes.NewReader(jb))
-		}(comm.ID, comm.Secret, blob)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, server+"/v1/index", bytes.NewReader(jb))
+			if err != nil {
+				log.Printf("index push: %v", err)
+				return
+			}
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				log.Printf("index push: %v", err)
+				return
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusNoContent {
+				log.Printf("index push refused: %s", resp.Status)
+			}
+		}(comm.ID, blob)
 	}
 }
 
+// heartbeatInterval is how often the client refreshes the server link and the peer list.
+const heartbeatInterval = 5 * time.Second
+
+// wallSyncInterval keeps the encrypted wall download slower than the heartbeat,
+// so a short heartbeat does not reload the wall on every tick.
+const wallSyncInterval = 30 * time.Second
+
+// wallPageSize is how many wall messages one load adds.
+// The button that asks for older messages stays hidden until a full page is not enough.
+const wallPageSize = 50
+
+// heartbeatLoop keeps presence, the peer list, and the server banner fresh.
+// The wall is refreshed on its own, slower cadence.
 func (c *Client) heartbeatLoop() {
-	ticker := time.NewTicker(30 * time.Second)
+	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
-	// initial
-	c.sendAllPresence()
-	for range ticker.C {
+	var lastWall time.Time
+	beat := func() {
+		c.probeServer()
 		c.sendAllPresence()
+		c.refreshModerator()
+		c.refreshModPolicies()
+		c.refreshWallPosts()
 		c.refreshPeers()
-		// sync walls
+		c.mu.RLock()
+		up := c.serverOK
+		c.mu.RUnlock()
+		if up && (lastWall.IsZero() || time.Since(lastWall) >= wallSyncInterval) {
+			lastWall = time.Now()
+			go c.syncAllWalls()
+			go c.pullWorkflowHooks()
+		}
+	}
+	beat()
+	for range ticker.C {
+		beat()
+	}
+}
+
+// syncAllWalls downloads the encrypted wall of every joined community.
+func (c *Client) syncAllWalls() {
+	c.mu.RLock()
+	comms := append([]CommunityConfig(nil), c.config.Communities...)
+	c.mu.RUnlock()
+	for _, comm := range comms {
+		c.syncWall(comm.ID, comm.Secret, 0)
+	}
+}
+
+// sendAllPresence tells the server this client is still here.
+// A failed call is not logged: probeServer records connected or disconnected.
+func (c *Client) sendAllPresence() {
+	c.mu.RLock()
+	comms := append([]CommunityConfig(nil), c.config.Communities...)
+	endpoint := c.config.ListenAddr
+	server := c.config.ServerURL
+	name := c.config.Nickname
+	c.mu.RUnlock()
+	for _, comm := range comms {
+		client.SendPresence(server, comm.ID, endpoint, name, c.identity)
+	}
+}
+
+// peerEventLoop waits on the server for joins, leaves, and nickname or endpoint changes.
+// A missed stretch of events reloads the full list. A down server pauses two seconds.
+func (c *Client) peerEventLoop() {
+	hc := &http.Client{Timeout: 30 * time.Second}
+	var mu sync.Mutex
+	since := map[string]int64{}
+	for {
 		c.mu.RLock()
 		comms := append([]CommunityConfig(nil), c.config.Communities...)
+		server := c.config.ServerURL
 		c.mu.RUnlock()
+		if len(comms) == 0 {
+			time.Sleep(2 * time.Second)
+			continue
+		}
+		failed := 0
+		var wg sync.WaitGroup
 		for _, comm := range comms {
-			c.syncWall(comm.ID, comm.Secret, 0)
+			mu.Lock()
+			cursor := since[comm.ID]
+			mu.Unlock()
+			wg.Add(1)
+			go func(id string, cursor int64) {
+				defer wg.Done()
+				page, err := client.WaitPeerEvents(server, id, cursor, c.identity, hc)
+				if err != nil {
+					mu.Lock()
+					failed++
+					mu.Unlock()
+					return
+				}
+				mu.Lock()
+				if page.Seq >= since[id] {
+					since[id] = page.Seq
+				}
+				mu.Unlock()
+				if page.Reset {
+					c.refreshPeers()
+					return
+				}
+				c.applyPeerEvents(id, page)
+			}(comm.ID, cursor)
+		}
+		wg.Wait()
+		mu.Lock()
+		allFailed := failed == len(comms)
+		mu.Unlock()
+		if allFailed {
+			time.Sleep(2 * time.Second)
 		}
 	}
 }
 
-func (c *Client) sendAllPresence() {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	endpoint := c.config.ListenAddr
-	for _, comm := range c.config.Communities {
-		if err := client.SendPresence(c.config.ServerURL, comm.ID, endpoint, c.identity); err != nil {
-			log.Printf("presence %s: %v (will retry next tick)", comm.Name, err)
+// applyPeerEvents updates one community's member list from a server push.
+func (c *Client) applyPeerEvents(cid string, page client.PeerEventPage) {
+	if len(page.Events) == 0 {
+		return
+	}
+	c.mu.Lock()
+	list := append([]PeerView(nil), c.peers[cid]...)
+	save := false
+	for _, ev := range page.Events {
+		if ev.PeerID == "" || ev.PeerID == c.identity.ID {
+			continue
+		}
+		if !ev.Online {
+			kept := make([]PeerView, 0, len(list))
+			for _, p := range list {
+				if p.PeerID != ev.PeerID {
+					kept = append(kept, p)
+				}
+			}
+			list = kept
+			continue
+		}
+		found := false
+		for i := range list {
+			if list[i].PeerID != ev.PeerID {
+				continue
+			}
+			list[i].Endpoint = ev.Endpoint
+			list[i].Name = ev.Name
+			list[i].LastSeen = time.Now().Unix()
+			found = true
+			break
+		}
+		if !found {
+			list = append(list, PeerView{
+				PeerID:   ev.PeerID,
+				Endpoint: ev.Endpoint,
+				Name:     ev.Name,
+				LastSeen: time.Now().Unix(),
+			})
+		}
+		if ev.Endpoint != "" && c.config.RecentPeers[ev.PeerID] != ev.Endpoint {
+			if c.config.RecentPeers == nil {
+				c.config.RecentPeers = map[string]string{}
+			}
+			c.config.RecentPeers[ev.PeerID] = ev.Endpoint
+			save = true
+		}
+	}
+	c.peers[cid] = list
+	c.mu.Unlock()
+	if save {
+		if err := c.saveConfig(); err != nil {
+			log.Printf("save config: %v", err)
 		}
 	}
 }
@@ -1465,7 +2825,6 @@ func (c *Client) refreshPeers() {
 	for _, comm := range comms {
 		list, err := client.FetchPeers(server, comm.ID, c.identity)
 		if err != nil {
-			log.Printf("fetch peers %s: %v (server may be unreachable, continuing)", comm.Name, err)
 			continue
 		}
 		var views []PeerView
@@ -1473,18 +2832,23 @@ func (c *Client) refreshPeers() {
 			views = append(views, PeerView{
 				PeerID:   p.PeerID,
 				Endpoint: p.Endpoint,
+				Name:     p.Name,
 				LastSeen: p.LastSeen,
 			})
 		}
 		c.mu.Lock()
 		c.peers[comm.ID] = views
-		// remember recent endpoints
+		changed := false
 		for _, p := range views {
-			c.config.RecentPeers[p.PeerID] = p.Endpoint
+			if c.config.RecentPeers[p.PeerID] != p.Endpoint {
+				c.config.RecentPeers[p.PeerID] = p.Endpoint
+				changed = true
+			}
 		}
 		c.mu.Unlock()
-		c.saveConfig()
-		log.Printf("community %s: %d peers", comm.Name, len(views))
+		if changed {
+			c.saveConfig()
+		}
 	}
 	c.resumePending()
 	c.reassignStalled()
@@ -1601,17 +2965,42 @@ func (c *Client) resumePending() {
 	}
 }
 
+// ensureUIToken creates the local UI secret on first run and stores it.
+// saveConfig must not be called while c.mu is held: it locks the same mutex.
 func (c *Client) ensureUIToken() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.config.UIToken == "" {
-		b := make([]byte, 16)
-		rand.Read(b)
-		c.config.UIToken = fmt.Sprintf("%x", b)
-		c.saveConfig()
+	if c.config.UIToken != "" {
+		return
+	}
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		log.Printf("ui token: %v", err)
+		return
+	}
+	c.config.UIToken = fmt.Sprintf("%x", b)
+	if err := c.writeConfig(); err != nil {
+		log.Printf("save config: %v", err)
 	}
 }
 
+// inviteFilename keeps a community name safe inside a download header.
+func inviteFilename(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "invitation"
+	}
+	return b.String()
+}
+
+// checkUIAuth allows the request when it presents the local UI token
+// via header, query string, or the cookie set by the first visit.
 func (c *Client) checkUIAuth(w http.ResponseWriter, r *http.Request) bool {
 	c.mu.RLock()
 	token := c.config.UIToken
@@ -1623,9 +3012,24 @@ func (c *Client) checkUIAuth(w http.ResponseWriter, r *http.Request) bool {
 	if got == "" {
 		got = r.URL.Query().Get("token")
 	}
+	if got == "" {
+		if ck, err := r.Cookie("f2f_token"); err == nil {
+			got = ck.Value
+		}
+	}
 	if got != token {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return false
+	}
+	// Opening the logged URL once authorizes later same-origin fetches and links.
+	if r.URL.Query().Get("token") == token {
+		http.SetCookie(w, &http.Cookie{
+			Name:     "f2f_token",
+			Value:    token,
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+		})
 	}
 	return true
 }
@@ -1636,284 +3040,86 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/":
-		c.mu.RLock()
-		defer c.mu.RUnlock()
-		lang := c.config.Language
-		if lang == "" {
-			lang = "fr_FR"
+		c.renderHome(w)
+	case "/state":
+		c.handleState(w, r)
+	case "/browse":
+		c.handleBrowse(w, r)
+	case "/remove-dir":
+		c.handleRemoveDir(w, r)
+	case "/set-server":
+		c.handleSetServer(w, r)
+	case "/set-language":
+		c.handleSetLanguage(w, r)
+	case "/set-template":
+		c.handleSetTemplate(w, r)
+	case "/templates":
+		c.handleTemplateList(w, r)
+	case "/settings":
+		c.handleSettings(w, r)
+	case "/nickname":
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
 		}
-		// load selected template CSS
-		var extraCSS string
-		if c.config.TemplateID != "" {
-			if resp, err := http.Get(c.config.ServerURL + "/v1/template?id=" + c.config.TemplateID); err == nil {
-				defer resp.Body.Close()
-				var tpl struct{ CSS string `json:"css"` }
-				json.NewDecoder(resp.Body).Decode(&tpl)
-				extraCSS = tpl.CSS
-			}
+		var nickReq struct {
+			Name string `json:"name"`
 		}
-		t := func(k string) string { return i18n.T(lang, k) }
-		sel := func(l string) string {
-			if l == lang {
-				return " selected"
-			}
-			return ""
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&nickReq); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
 		}
-		fmt.Fprintf(w, `<html><head>
-<meta charset="utf-8">
-<title>%s</title>
-<style>
-body { font-family: system-ui, sans-serif; max-width: 800px; margin: 2rem auto; padding: 0 1rem; background: #f8f9fa; }
-h1 { color: #1a1a1a; }
-section { background: white; padding: 1rem; margin: 1rem 0; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
-input, button { padding: .4rem .6rem; margin: .2rem; }
-button { background: #0066cc; color: white; border: none; border-radius: 4px; cursor: pointer; }
-button:hover { background: #0052a3; }
-.peer { font-family: monospace; font-size: .9em; position: relative; }
-.peer .info { display: none; position: absolute; left: 0; top: 1.4em; background: #333; color: white; padding: .4rem .6rem; border-radius: 4px; font-size: .8em; white-space: nowrap; z-index: 10; }
-.peer:hover .info { display: block; }
-</style>
-<style id="template-css">%s</style>
-</head><body>
-<h1>%s</h1>
-<section>
-<h2>%s</h2>
-<form onsubmit="event.preventDefault(); fetch('/set-server',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:this.url.value})}).then(()=>location.reload())">
-<input name="url" value="%s" style="width:300px">
-<button>%s</button>
-</form>
-</section>
-<p><strong>%s</strong> <span class="peer">%s</span></p>
-<p><strong>%s</strong> %s</p>
-</section>
-<section>
-<h2>%s</h2>
-<form onsubmit="event.preventDefault(); fetch('/set-language',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({language:this.lang.value})}).then(()=>location.reload())">
-<select name="lang">
-<option value="fr_FR"%s>Français</option>
-<option value="en_US"%s>English</option>
-</select>
-<button>%s</button>
-</form>
-</section>
-<section>
-<h2>%s</h2>
-<form onsubmit="event.preventDefault(); fetch('/set-template',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:this.tid.value})}).then(()=>location.reload())">
-<select name="tid">
-<option value="">%s</option>
-</select>
-<button>%s</button>
-</form>
-<form onsubmit="event.preventDefault(); const f=this.archive.files[0]; if(!f) return; const fd=new FormData(); fd.append('archive', f); fd.append('name', this.tname.value); fetch('/upload-template',{method:'POST',body:fd}).then(r=>r.text()).then(t=>alert(t)).then(()=>location.reload())">
-<input name="tname" placeholder="nom du template" required>
-<input type="file" name="archive" accept=".zip" required>
-<button>Uploader une archive</button>
-</form>
-<p style="font-size:.85em;color:#666">Archive .zip contenant index.html et/ou style.css. Templates globaux (non liés à une communauté).</p>
-</section>
-<section>
-<h2>%s</h2>
-<ul>`, t("title"), extraCSS, t("title"), t("server"), c.config.ServerURL, t("update_server"), t("listen"), c.config.ListenAddr, t("server"), c.config.ServerURL, t("language"), sel("fr_FR"), sel("en_US"), t("save"), t("template"), t("default_template"), t("save"), t("communities"))
-		for _, comm := range c.config.Communities {
-			fmt.Fprintf(w, `<li>%s (%s)
-<button onclick="invite('%s','%s')">Inviter</button></li>`,
-				comm.Name, comm.ID[:8], comm.Name, comm.Secret)
+		name, ok := protocol.CleanNickname(nickReq.Name)
+		if !ok {
+			http.Error(w, "pseudonyme refusé", http.StatusBadRequest)
+			return
 		}
-		fmt.Fprint(w, `</ul>
-</section>
-<section>
-<h2>Backup distribué <small style="color:#c60">(expérimental)</small></h2>
-<form onsubmit="event.preventDefault(); fetch('/backup-offer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({community:this.c.value,quota_gb:parseInt(this.q.value)})}).then(()=>alert('offre enregistrée'))">
-<input name="c" placeholder="communauté">
-<input name="q" type="number" placeholder="Go offerts" style="width:80px">
-<button>Offrir de l’espace</button>
-</form>
-<form onsubmit="event.preventDefault(); fetch('/backup-request',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:this.p.value,community:this.c.value})}).then(r=>r.text()).then(t=>alert(t))">
-<input name="p" placeholder="/chemin/à/sauvegarder">
-<input name="c" placeholder="communauté">
-<button>Demander une sauvegarde</button>
-</form>
-<p style="font-size:.85em;color:#666">Les répertoires partagés ne peuvent pas être sauvegardés. Fonctionnalité expérimentale.</p>
-</section>
-<p id="mode">Direct P2P</p>
-</section>`)
-		for cid, list := range c.peers {
-			fmt.Fprintf(w, "<h3>%s</h3><ul>", cid[:8])
-			// Bot always first, visually separated
-			fmt.Fprintf(w, `<li class="peer bot">
-<img src="data:image/svg+xml,%%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%%3E%%3Ccircle cx='16' cy='16' r='14' fill='%%23666'/%%3E%%3Ctext x='16' y='21' text-anchor='middle' fill='white' font-size='14'%%3E🤖%%3C/text%%3E%%3C/svg%%3E" width="32" height="32" style="vertical-align:middle;border-radius:50%%">
-<strong>Bot</strong> <span style="color:#666">(assistant permanent)</span>
-</li><hr style="border:none;border-top:1px solid #ddd;margin:4px 0">`)
-			for _, p := range list {
-				ago := time.Now().Unix() - p.LastSeen
-				av := defaultAvatar()
-				if c.config.Avatar != "" && p.PeerID == c.identity.ID {
-					av = c.config.Avatar
-				}
-				fmt.Fprintf(w, `<li class="peer">
-<img src="%s" width="32" height="32" style="vertical-align:middle;border-radius:50%%">
-%s @ %s
-<span class="info">ID: %s<br>Endpoint: %s<br>Vu il y a %ds</span>
-<button onclick="connect('%s','%s')">Connect</button>
-<button onclick="mod('%s','%s','silence')">Silence</button>
-<button onclick="mod('%s','%s','kick')">Kick</button>
-<button onclick="mod('%s','%s','ban')">Ban</button>
-<button onclick="mute('%s')">Mute</button></li>`,
-					av, p.PeerID[:8], p.Endpoint, p.PeerID, p.Endpoint, ago, cid, p.PeerID, cid, p.PeerID, cid, p.PeerID, cid, p.PeerID, p.PeerID)
-			}
-			fmt.Fprint(w, "</ul>")
+		c.mu.Lock()
+		c.config.Nickname = name
+		c.mu.Unlock()
+		if err := c.saveConfig(); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
 		}
-		fmt.Fprint(w, `</section>
-<section>
-<h2>Avatar</h2>
-<form onsubmit="event.preventDefault(); const f=this.file.files[0]; if(!f)return; const r=new FileReader(); r.onload=()=>fetch('/avatar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({data:r.result})}).then(()=>location.reload()); r.readAsDataURL(f);">
-<input type="file" name="file" accept="image/*">
-<button>Upload avatar</button>
-</form>
-<p style="font-size:.85em;color:#666">Visible dans la liste des pairs. Le bot a son propre avatar.</p>
-<form onsubmit="event.preventDefault(); fetch('/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({max_file_size:parseInt(this.max.value)})}).then(()=>alert('saved'))">
-<label>Max private file size (MiB): <input name="max" type="number" value="50" style="width:80px"></label>
-<button>Save</button>
-</form>
-<p style="font-size:.85em;color:#666">Les fichiers privés plus gros seront rejetés. Les images dans le chat/mur sont validées par le serveur (magic bytes).</p>
-<input type="file" accept=".f2finvite,application/json" onchange="importInvite(this.files[0])">
-<p style="font-size:.85em;color:#666">Fichier .f2finvite reçu d’un ami. Vérifie le contenu avant d’importer.</p>
-<form onsubmit="event.preventDefault(); const btn=this.querySelector('button'); const status=document.getElementById('powstatus'); btn.disabled=true; status.textContent='Vérification...'; fetch('/server-info').then(r=>r.json()).then(info=>{ if(!info.allow_create){ status.textContent='Création de communautés interdite par l’admin'; btn.disabled=false; return; } status.textContent='Calcul du proof-of-work en cours...'; return fetch('/add-community',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:this.name.value,secret:this.secret.value})}); }).then(r=>{ if(!r) return; btn.disabled=false; if(!r.ok) return r.text().then(t=>{status.textContent='Erreur: '+t;}); status.textContent='Communauté créée !'; setTimeout(()=>location.reload(),800); })">
-<input name="name" placeholder="name" required>
-<input name="secret" placeholder="secret" required>
-<button>Add</button>
-<span id="powstatus" style="margin-left:8px;color:#666"></span>
-</form>
-</section>
-<section>
-<h2>Add shared directory</h2>
-<form onsubmit="event.preventDefault(); fetch('/add-dir',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dir:this.dir.value,community:this.community.value})}).then(()=>location.reload())">
-<input name="dir" placeholder="/path/to/share" required style="width:300px">
-<input name="community" placeholder="communauté (vide = toutes)" style="width:200px">
-<button>Add dir</button>
-</form>
-</section>
-<section>
-<h2>Live chatroom</h2>
-<form onsubmit="event.preventDefault(); fetch('/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({community:this.community.value,text:this.text.value})}).then(()=>location.reload())">
-<input name="community" placeholder="community" required>
-<input name="text" placeholder="live message" required style="width:300px">
-<button>Send live</button>
-</form>
-<p><a href="/chat">Live chat JSON</a> · <a href="/wall">Wall JSON</a> · <a href="/files">Files</a> · <a href="/downloads">Downloads</a> · <a href="/search-results">Search results</a> · <a href="/config">Config</a></p>
-</section>
-<section>
-<h2>Permanent wall (Slack/Discord style)</h2>
-<form onsubmit="event.preventDefault(); fetch('/wall',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({community:this.community.value,text:this.text.value})}).then(()=>location.reload())">
-<input name="community" placeholder="community" required>
-<input name="text" placeholder="permanent message" required style="width:300px">
-<button>Post to wall</button>
-</form>
-<div id="wall"></div>
-<button onclick="loadOlderWall()">Charger les messages plus anciens</button>
-<label><input type="checkbox" id="autoDel" onchange="fetch('/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({bot_auto_delete:this.checked})})"> Autoriser le bot à supprimer les messages signalés (après réévaluation LLM)</label>
-<script>
-function wallAction(cid, ts, action) {
-  fetch('/wall-' + action, {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({community: cid, ts: ts})}).then(()=>location.reload());
-}
-</script>
-</section>
-<section>
-<h2>Assistant permanent (bot)</h2>
-<form onsubmit="event.preventDefault(); const f=this; fetch('/bot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({community:f.community.value,message:f.message.value})}).then(r=>r.json()).then(d=>{document.getElementById('botreply').textContent=d.reply||d.error||''; f.message.value='';})">
-<input name="community" placeholder="community (optional)">
-<input name="message" placeholder="parle au bot..." required style="width:300px">
-<button>Envoyer</button>
-</form>
-<pre id="botreply" style="white-space:pre-wrap;background:#f0f0f0;padding:.5rem;border-radius:4px;"></pre>
-</section>
-<form onsubmit="event.preventDefault(); fetch('/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query:this.q.value})}).then(()=>setTimeout(()=>location.reload(),1500))">
-<input name="q" placeholder="filename or part" style="width:300px">
-<button>Search all peers</button>
-</form>
-<div id="results"></div>
-</section>
-<section>
-<h2>Downloads</h2>
-<div id="dls">Loading...</div>
-</section>
-<script>
-function connect(cid, peer) {
-  fetch('/connect', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({community: cid, peer: peer})})
-    .then(r => r.text()).then(t => alert(t || 'ok'));
-}
-function invite(name, secret) {
-  const link = 'f2f://' + encodeURIComponent(name) + '/' + encodeURIComponent(secret);
-  const text = 'Invitation à la communauté « ' + name + ' »\n\nNom : ' + name + '\nSecret : ' + secret + '\n\nLien : ' + link;
-  if (navigator.clipboard) {
-    navigator.clipboard.writeText(text).then(() => alert('Invitation copiée !\n\nTu peux aussi télécharger un fichier :\n' + location.origin + '/invite-file?name=' + encodeURIComponent(name) + '&secret=' + encodeURIComponent(secret)));
-  } else {
-    prompt('Copie cette invitation :', text);
-  }
-}
-function importInvite(file) {
-  const reader = new FileReader();
-  reader.onload = () => {
-    fetch('/import-invite', {method:'POST', headers:{'Content-Type':'application/json'}, body: reader.result})
-      .then(r => { if (!r.ok) return r.text().then(t => alert(t)); alert('Communauté importée'); location.reload(); });
-  };
-  reader.readAsText(file);
-}
-function mute(peer) {
-  fetch('/mute', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({peer})}).then(()=>alert('Pair masqué'));
-}
-  if (!confirm(action + ' ' + target.slice(0,8) + ' ?')) return;
-  fetch('/mod', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({community: cid, target: target, action: action})})
-    .then(r => { if (!r.ok) return r.text().then(t => alert('Erreur: ' + t)); alert(action + ' ok'); location.reload(); });
-}
-function loadOlderWall() {
-  const cid = prompt('Community ID (or leave empty for first)');
-  fetch('/wall-older?community=' + encodeURIComponent(cid||'')).then(()=>location.reload());
-}
-  // mode warning
-  fetch('/status').then(r=>r.json()).then(s => {
-    const el = document.getElementById('mode');
-    if (s.relay) {
-      el.innerHTML = '<strong style="color:#c00">⚠ Mode fallback (relay serveur)</strong><br>Le partage de fichiers est désactivé. Chat et mur restent disponibles.';
-    } else {
-      el.textContent = 'Direct P2P';
-    }
-  }).catch(()=>{});
-  fetch('/search-results').then(r=>r.json()).then(hits => {
-    let html = '<ul>';
-    (hits||[]).forEach(h => {
-      html += '<li>' + h.name + ' (' + h.size + ' bytes) from <span class="peer">' + h.peer_id.slice(0,8) + '</span> ' +
-        '<button onclick="dl(\\'' + h.peer_id + '\\',\\'' + h.name + '\\',' + h.size + ')">Download</button></li>';
-    });
-    html += '</ul>';
-    document.getElementById('results').innerHTML = html || '<p>No results yet</p>';
-  });
-  fetch('/downloads').then(r=>r.json()).then(dls => {
-    let html = '<ul>';
-    (dls||[]).forEach(d => {
-      let pct = d.total ? Math.round(100*d.offset/d.total) : '?';
-      html += '<li>' + d.name + ' — ' + pct + '% (' + d.offset + '/' + (d.total||'?') + ') ' + (d.speed||0) + ' B/s [' + d.status + '] from ' + d.peer_id.slice(0,8) + '</li>';
-    });
-    html += '</ul>';
-    document.getElementById('dls').innerHTML = html || '<p>No downloads</p>';
-  });
-}
-function dl(peer, name, size) {
-  fetch('/download', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({peer, name, size})}).then(()=>refresh());
-}
-setInterval(refresh, 3000);
-refresh();
-</script>
-</body></html>`)
+		go c.sendAllPresence()
+		w.WriteHeader(http.StatusNoContent)
+	case "/index-pause":
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		var pauseReq struct {
+			Pause bool `json:"pause"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 256)).Decode(&pauseReq); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		c.setIndexPaused(pauseReq.Pause)
+		w.WriteHeader(http.StatusNoContent)
+	case "/server-info":
+		c.handleServerInfo(w, r)
+	case "/prepare-image":
+		c.handlePrepareImage(w, r)
+	case "/avatar":
+		c.handleAvatar(w, r)
+	case "/mute":
+		c.handleMute(w, r)
+	case "/wall-delete":
+		c.handleWallDelete(w, r)
+	case "/wall-react":
+		c.handleWallReact(w, r)
+	case "/wall-older":
+		c.handleWallOlder(w, r)
 	case "/config":
 		c.mu.RLock()
 		defer c.mu.RUnlock()
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(c.config)
+	case "/git-update":
+		c.handleGitUpdate(w, r)
+	case "/git-auto":
+		c.handleGitAuto(w, r)
 	case "/backup-offer":
 		if r.Method != http.MethodPost {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -1941,6 +3147,11 @@ refresh();
 			return
 		}
 		w.Write([]byte("sauvegarde demandée (expérimental)"))
+	case "/upload-template":
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
 		if err := r.ParseMultipartForm(2 << 20); err != nil {
 			http.Error(w, "bad form", http.StatusBadRequest)
 			return
@@ -1986,7 +3197,7 @@ refresh();
 				Community string `json:"community"`
 				Text      string `json:"text"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Text == "" {
+			if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil || strings.TrimSpace(req.Text) == "" {
 				http.Error(w, "bad request", http.StatusBadRequest)
 				return
 			}
@@ -2003,7 +3214,10 @@ refresh();
 				http.Error(w, "unknown community", http.StatusBadRequest)
 				return
 			}
-			c.postWall(cid, req.Text)
+			if err := c.postWall(cid, req.Text); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -2022,7 +3236,10 @@ refresh();
 			TS        int64  `json:"ts"`
 		}
 		json.NewDecoder(r.Body).Decode(&req)
-		c.reportWallMessage(req.Community, req.TS)
+		if err := c.reportWallMessage(req.Community, req.TS); err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case "/send":
 		if r.Method != http.MethodPost {
@@ -2034,7 +3251,7 @@ refresh();
 			Text      string `json:"text"`
 			To        string `json:"to"` // empty = broadcast chat
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil || strings.TrimSpace(req.Text) == "" {
 			http.Error(w, "bad json", http.StatusBadRequest)
 			return
 		}
@@ -2058,7 +3275,10 @@ refresh();
 				http.Error(w, "unknown community", http.StatusBadRequest)
 				return
 			}
-			c.broadcastChat(cid, req.Text)
+			if err := c.broadcastChat(cid, req.Text); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case "/downloads":
@@ -2075,6 +3295,8 @@ refresh();
 		defer c.mu.RUnlock()
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(c.searchResults["latest"])
+	case "/manual":
+		c.handleManual(w, r)
 	case "/search":
 		if r.Method != http.MethodPost {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -2082,60 +3304,119 @@ refresh();
 		}
 		var req struct {
 			Query string `json:"query"`
+			Kind  string `json:"kind"`
 		}
-		json.NewDecoder(r.Body).Decode(&req)
+		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
+		q, qok := acceptSearchQuery(req.Query)
+		kind, kok := acceptSearchKind(req.Kind)
 		c.mu.Lock()
+		if !c.lastUISearch.IsZero() && time.Since(c.lastUISearch) < searchInterval {
+			c.searchStatus = "slow"
+			c.mu.Unlock()
+			log.Printf("search ignored: too fast")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		c.lastUISearch = time.Now()
 		c.searchResults["latest"] = nil
-		c.mu.Unlock()
-
-		// 1. Accelerator: local trigram results immediately
-		local := c.searchLocal(req.Query)
-		c.mu.Lock()
-		for _, m := range local {
-			c.searchResults["latest"] = append(c.searchResults["latest"], SearchHit{
-				Name: m.Name, Size: m.Size, Hash: m.Hash, PeerID: c.identity.ID,
-			})
+		if !qok || !kok {
+			c.searchStatus = "need_query"
+			c.searchQuery = ""
+			c.searchKind = ""
+			c.mu.Unlock()
+			log.Printf("search rejected: query must be %d to %d characters and the type must be known", searchQueryMin, searchQueryMax)
+			w.WriteHeader(http.StatusNoContent)
+			return
 		}
-		c.mu.Unlock()
-
-		// 2. Prioritize fast peers
-		b, _ := files.Encode("SEARCH", files.SearchReq{Query: req.Query})
-		c.mu.RLock()
+		c.searchQuery = q
+		c.searchKind = kind
+		c.searchUntil = time.Now().Add(20 * time.Second)
+		indexed := len(c.fileIdx)
 		var fast, slow []string
 		for id := range c.conns {
-			if c.scoreOf(id) > 100_000 { // >100 KB/s
+			if c.peerScores[id] > 100_000 { // >100 KB/s
 				fast = append(fast, id)
 			} else {
 				slow = append(slow, id)
 			}
 		}
-		c.mu.RUnlock()
+		c.mu.Unlock()
 
-		// ask fast peers first
+		local := c.searchLocal(q, kind)
+		if len(local) > maxSearchHits {
+			local = local[:maxSearchHits]
+		}
+		c.mu.Lock()
+		for _, m := range local {
+			c.searchResults["latest"] = append(c.searchResults["latest"], SearchHit{
+				Name: m.Name, Size: m.Size, Hash: m.Hash, PeerID: c.identity.ID,
+				Local: true, Path: m.Path,
+			})
+		}
+		peers := len(fast) + len(slow)
+		switch {
+		case len(local) > 0:
+			c.searchStatus = "ok"
+		case indexed == 0 && peers == 0:
+			c.searchStatus = "no_index"
+		case peers == 0:
+			c.searchStatus = "no_peers"
+		default:
+			c.searchStatus = "asked"
+		}
+		c.mu.Unlock()
+		log.Printf("search %q: %d local hit(s), %d peer(s), %d indexed file(s)", q, len(local), peers, indexed)
+
+		if peers == 0 {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		b, err := files.Encode("SEARCH", files.SearchReq{Query: q, Kind: kind})
+		if err != nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		c.mu.RLock()
 		for _, id := range fast {
-			if sec, ok := c.conns[id]; ok {
+			if sec, live := c.conns[id]; live {
 				sec.WriteMessage(b)
 			}
 		}
 		c.mu.RUnlock()
-
-		// if few results after a short delay, ask slow peers
 		go func() {
 			time.Sleep(800 * time.Millisecond)
 			c.mu.RLock()
 			n := len(c.searchResults["latest"])
+			still := c.searchQuery == q
 			c.mu.RUnlock()
-			if n < 5 {
-				c.mu.RLock()
-				for _, id := range slow {
-					if sec, ok := c.conns[id]; ok {
-						sec.WriteMessage(b)
-					}
-				}
-				c.mu.RUnlock()
+			if !still || n >= 5 {
+				return
 			}
+			c.mu.RLock()
+			for _, id := range slow {
+				if sec, live := c.conns[id]; live {
+					sec.WriteMessage(b)
+				}
+			}
+			c.mu.RUnlock()
 		}()
+		w.WriteHeader(http.StatusNoContent)
+	case "/open-location":
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		if err := c.revealLocation(req.Path); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case "/download":
 		if r.Method != http.MethodPost {
@@ -2169,6 +3450,49 @@ refresh();
 			c.startDownload(peer, req.Name, req.Size)
 		}
 		w.WriteHeader(http.StatusNoContent)
+	case "/hook":
+		c.handleHook(w, r)
+	case "/mod-policy":
+		c.handleModPolicy(w, r)
+	case "/wall-post":
+		c.handleWallPost(w, r)
+	case "/terms-accept":
+		c.handleTermsAccept(w, r)
+	case "/leave":
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		var leaveReq struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&leaveReq); err != nil || leaveReq.ID == "" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if err := c.leaveCommunity(leaveReq.ID); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case "/transfer":
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		var transferReq struct {
+			Community string `json:"community"`
+			Target    string `json:"target"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&transferReq); err != nil || transferReq.Community == "" || transferReq.Target == "" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if err := c.transferCommunity(transferReq.Community, transferReq.Target); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	case "/add-community":
 		if r.Method != http.MethodPost {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -2182,8 +3506,13 @@ refresh();
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		c.addCommunity(req.Name, req.Secret)
+		if err := c.addCommunity(req.Name, req.Secret); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
+	case "/download-dir":
+		c.handleDownloadDir(w, r)
 	case "/add-dir":
 		if r.Method != http.MethodPost {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -2192,13 +3521,25 @@ refresh();
 		var req struct {
 			Dir       string `json:"dir"`
 			Community string `json:"community"` // optional
+			Confirm   bool   `json:"confirm"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Dir == "" {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil || req.Dir == "" {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		c.addSharedDir(req.Dir, req.Community)
-		w.WriteHeader(http.StatusNoContent)
+		if err := c.addSharedDir(req.Dir, req.Community, req.Confirm); err != nil {
+			// Short tokens: the page translates them. A newline would break the comparison.
+			if errors.Is(err, errShareConfirm) {
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				w.WriteHeader(http.StatusConflict)
+				_, _ = io.WriteString(w, "confirm")
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, "refused")
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case "/bot":
 		if r.Method != http.MethodPost {
@@ -2213,27 +3554,45 @@ refresh();
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		var cid string
+		var cid, commName, lang string
 		c.mu.RLock()
+		lang = c.config.Language
 		for _, comm := range c.config.Communities {
 			if comm.Name == req.Community || comm.ID == req.Community || req.Community == "" {
 				cid = comm.ID
+				commName = comm.Name
 				break
 			}
 		}
 		if cid == "" && len(c.config.Communities) > 0 {
 			cid = c.config.Communities[0].ID
+			commName = c.config.Communities[0].Name
 		}
+		server := c.config.ServerURL
 		c.mu.RUnlock()
+		var reply string
+		var commandRTT time.Duration
 		if cid == "" {
-			http.Error(w, "no community", http.StatusBadRequest)
-			return
+			reply = c.localBot(lang, req.Message)
+		} else if name, claim := claimTarget(req.Message); claim && name != "" && !strings.EqualFold(name, commName) && !strings.EqualFold(name, cid) {
+			// The request is already bound to the open community. A different name must not claim it by surprise.
+			reply = i18n.Dict(lang)["claim_wrong_community"]
+		} else {
+			started := time.Now()
+			got, err := client.AskBot(server, cid, req.Message, lang, c.identity)
+			commandRTT = time.Since(started)
+			if err != nil {
+				reply = c.localBot(lang, req.Message)
+				commandRTT = 0
+			} else {
+				reply = got
+			}
 		}
-		reply, err := client.AskBot(c.config.ServerURL, cid, req.Message, c.identity)
-		if err != nil {
-			// fallback local for some commands
-			reply = c.localBot(req.Message)
+		if isDiagQuery(req.Message) {
+			reply = strings.TrimRight(reply, "\n") + "\n" + c.localDiag(commandRTT)
 		}
+		c.appendPM("bot", c.identity.ID, req.Message)
+		c.appendPM("bot", "bot", reply)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{"reply": reply})
 	case "/mod":
@@ -2257,16 +3616,32 @@ refresh();
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case "/invite-file":
-		// GET ?name=...&secret=... → download .f2finvite
-		name := r.URL.Query().Get("name")
-		secret := r.URL.Query().Get("secret")
-		if name == "" || secret == "" {
+		if r.Method != http.MethodGet {
+			http.Error(w, "GET only", http.StatusMethodNotAllowed)
+			return
+		}
+		id := r.URL.Query().Get("id")
+		if id == "" {
 			http.Error(w, "missing", http.StatusBadRequest)
 			return
 		}
-		inv := invite.New(name, secret, c.config.ServerURL)
+		c.mu.RLock()
+		var name, secret, server string
+		for _, comm := range c.config.Communities {
+			if comm.ID == id {
+				name, secret = comm.Name, comm.Secret
+				break
+			}
+		}
+		server = c.config.ServerURL
+		c.mu.RUnlock()
+		if name == "" || secret == "" {
+			http.Error(w, "communauté inconnue", http.StatusNotFound)
+			return
+		}
+		inv := invite.New(name, secret, server)
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.f2finvite"`)
+		w.Header().Set("Content-Disposition", `attachment; filename="`+inviteFilename(name)+`.f2finvite"`)
 		json.NewEncoder(w).Encode(inv)
 	case "/import-invite":
 		if r.Method != http.MethodPost {
@@ -2350,11 +3725,11 @@ refresh();
 	}
 }
 
-func (c *Client) localBot(msg string) string {
+// localBot answers when the server cannot.
+// lang selects the same /help text as the server. The other replies stay in French.
+func (c *Client) localBot(lang, msg string) string {
 	lower := strings.ToLower(strings.TrimSpace(msg))
 	switch {
-	case lower == "/files" || strings.Contains(lower, "fichier") || strings.Contains(lower, "cherche"):
-		return "Pour chercher des fichiers, utilise la section « Search files » ou poste /search <terme> dans le live chat. Les résultats apparaîtront avec un bouton Download."
 	case lower == "/wall" || strings.Contains(lower, "mur") || strings.Contains(lower, "résumé"):
 		c.mu.RLock()
 		var total int
@@ -2364,10 +3739,71 @@ func (c *Client) localBot(msg string) string {
 		c.mu.RUnlock()
 		return fmt.Sprintf("Le mur permanent contient actuellement %d message(s) au total (toutes communautés). Consulte la section Wall ou GET /wall.", total)
 	case lower == "/help":
-		return "Commandes : /help /peers /status /diag /files /wall. Le bot serveur répond aussi si Ollama est activé."
+		return i18n.T(lang, "bot_help")
+	case lower == "/status":
+		return "Le serveur est injoignable : l'état et la mémoire des index ne peuvent pas être lus. Réessaie quand le bandeau est vert."
+	case isDiagQuery(msg):
+		return "Diagnostic : le serveur est injoignable. Vérifie l'adresse dans Paramètres."
+	case lower == "/claim" || strings.HasPrefix(lower, "/claim "):
+		return "Le serveur est injoignable : le rôle de modérateur ne peut pas être pris tant que le bandeau n'est pas vert."
 	default:
 		return "Bot local (Ollama non joignable). Essaie /help."
 	}
+}
+
+// isDiagQuery reports a connection diagnostic, including the older free-text triggers.
+func isDiagQuery(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	return lower == "/diag" || strings.Contains(lower, "connexion") || strings.Contains(lower, "pourquoi")
+}
+
+// localDiag adds the latency this client can measure and the links it holds.
+// commandRTT is the round trip of this /diag call. Zero means the server did not answer.
+func (c *Client) localDiag(commandRTT time.Duration) string {
+	c.mu.RLock()
+	probe := c.serverLatency
+	direct, relay := 0, 0
+	seen := map[string]bool{}
+	for id := range c.conns {
+		if c.relayMode[id] {
+			relay++
+		} else {
+			direct++
+		}
+		seen[id] = true
+	}
+	for id, on := range c.relayMode {
+		if on && !seen[id] {
+			relay++
+		}
+	}
+	c.mu.RUnlock()
+	var b strings.Builder
+	if commandRTT > 0 {
+		fmt.Fprintf(&b, "Latence de la commande : %d ms.\n", commandRTT.Milliseconds())
+	} else {
+		b.WriteString("Latence de la commande : serveur injoignable.\n")
+	}
+	if probe > 0 {
+		fmt.Fprintf(&b, "Latence du dernier contrôle serveur : %d ms.\n", probe.Milliseconds())
+	} else {
+		b.WriteString("Latence du dernier contrôle serveur : inconnue.\n")
+	}
+	fmt.Fprintf(&b, "Liaisons : %d directe(s), %d en relais.", direct, relay)
+	return b.String()
+}
+
+// claimTarget reports whether msg is /claim, and the community name typed after it.
+func claimTarget(msg string) (name string, isClaim bool) {
+	trimmed := strings.TrimSpace(msg)
+	lower := strings.ToLower(trimmed)
+	if lower == "/claim" {
+		return "", true
+	}
+	if strings.HasPrefix(lower, "/claim ") {
+		return strings.TrimSpace(trimmed[len("/claim"):]), true
+	}
+	return "", false
 }
 
 func (c *Client) signalLoop() {
@@ -2405,6 +3841,51 @@ func (c *Client) signalLoop() {
 	}
 }
 
+// localUIAddr is the loopback address of the web interface.
+const localUIAddr = "127.0.0.1:1337"
+
+// launchBrowser starts the system opener. Tests replace it so they do not
+// start a real browser.
+var launchBrowser = openBrowser
+
+// uiURL is the address of the local web interface.
+// The access token is included when one has been stored.
+func (c *Client) uiURL() string {
+	c.mu.RLock()
+	token := c.config.UIToken
+	c.mu.RUnlock()
+	if token == "" {
+		return "http://" + localUIAddr + "/"
+	}
+	return "http://" + localUIAddr + "/?token=" + token
+}
+
+// openLocalUI opens the local web interface from the Windows or macOS tray menu.
+// The log line names the action and omits the access token.
+func (c *Client) openLocalUI() {
+	log.Println("open UI")
+	launchBrowser(c.uiURL())
+}
+
+// openBrowser asks the operating system to open url in the default browser.
+// A missing opener is ignored: the address stays in the log and in f2f-ui.url.
+func openBrowser(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "linux", "freebsd":
+		cmd = exec.Command("xdg-open", url)
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	default:
+		return
+	}
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	_ = cmd.Start() // best effort
+}
+
 func main() {
 	daemon := flag.Bool("daemon", false, "run in background with tray icon")
 	flag.Parse()
@@ -2417,6 +3898,7 @@ func main() {
 	if err := c.loadConfig(); err != nil && !os.IsNotExist(err) {
 		log.Printf("load config: %v", err)
 	}
+	c.ensureDownloadDir()
 
 	args := flag.Args()
 	if len(args) >= 2 {
@@ -2427,66 +3909,104 @@ func main() {
 	if err := c.startListener(); err != nil {
 		log.Fatal(err)
 	}
+	c.logStartupConfig()
+	log.Printf("listener OK, starting UI...")
 
-	go c.heartbeatLoop()
-	go c.signalLoop()
-	go c.watchSharedDirs()
-	if !c.loadIndex() {
-		c.reindex()
-	} else {
-		// still push once at startup
-		c.pushIndexes()
-	}
-	c.loadWalls()
-
+	// UI first — never block on indexing or server contact before the user can see the URL
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", c.handleUI)
 	mux.HandleFunc("/config", c.handleUI)
 	mux.HandleFunc("/chat", c.handleUI)
 	mux.HandleFunc("/wall", c.handleUI)
 	mux.HandleFunc("/wall-delete", c.handleUI)
+	mux.HandleFunc("/wall-react", c.handleUI)
 	mux.HandleFunc("/wall-report", c.handleUI)
 	mux.HandleFunc("/send", c.handleUI)
 	mux.HandleFunc("/files", c.handleUI)
+	mux.HandleFunc("/manual", c.handleUI)
 	mux.HandleFunc("/search", c.handleUI)
 	mux.HandleFunc("/search-results", c.handleUI)
 	mux.HandleFunc("/downloads", c.handleUI)
 	mux.HandleFunc("/download", c.handleUI)
+	mux.HandleFunc("/open-location", c.handleUI)
 	mux.HandleFunc("/add-community", c.handleUI)
 	mux.HandleFunc("/add-dir", c.handleUI)
+	mux.HandleFunc("/download-dir", c.handleUI)
 	mux.HandleFunc("/connect", c.handleUI)
 	mux.HandleFunc("/status", c.handleUI)
 	mux.HandleFunc("/invite-file", c.handleUI)
 	mux.HandleFunc("/import-invite", c.handleUI)
 	mux.HandleFunc("/mute", c.handleUI)
 	mux.HandleFunc("/settings", c.handleUI)
+	mux.HandleFunc("/nickname", c.handleUI)
+	mux.HandleFunc("/index-pause", c.handleUI)
 	mux.HandleFunc("/set-server", c.handleUI)
 	mux.HandleFunc("/set-language", c.handleUI)
 	mux.HandleFunc("/upload-template", c.handleUI)
 	mux.HandleFunc("/set-template", c.handleUI)
+	mux.HandleFunc("/templates", c.handleUI)
+	mux.HandleFunc("/git-update", c.handleUI)
+	mux.HandleFunc("/git-auto", c.handleUI)
 	mux.HandleFunc("/backup-offer", c.handleUI)
 	mux.HandleFunc("/backup-request", c.handleUI)
 	mux.HandleFunc("/server-info", c.handleUI)
 	mux.HandleFunc("/avatar", c.handleUI)
+	mux.HandleFunc("/prepare-image", c.handleUI)
 	mux.HandleFunc("/wall-older", c.handleUI)
 	mux.HandleFunc("/bot", c.handleUI)
 	mux.HandleFunc("/mod", c.handleUI)
+	mux.HandleFunc("/leave", c.handleUI)
+	mux.HandleFunc("/hook", c.handleUI)
+	mux.HandleFunc("/mod-policy", c.handleUI)
+	mux.HandleFunc("/wall-post", c.handleUI)
+	mux.HandleFunc("/terms-accept", c.handleUI)
+	mux.HandleFunc("/transfer", c.handleUI)
 
 	c.ensureUIToken()
-	addr := "127.0.0.1:1337"
-	log.Printf("UI on http://%s  (token: %s)", addr, c.config.UIToken)
-	log.Printf("Add ?token=%s to the URL or header X-F2F-Token", c.config.UIToken)
-	log.Printf("f2f client peer_id=%s", c.identity.ID)
-	log.Printf("local UI on http://%s", addr)
+	uiURL := c.uiURL()
 
-	go func() {
-		log.Fatal(http.ListenAndServe(addr, mux))
-	}()
+	// Write next to the binary so it's easy to find
+	urlPath := statePath("f2f-ui.url")
+	if err := os.WriteFile(urlPath, []byte(uiURL+"\n"), 0600); err != nil {
+		log.Printf("warning: cannot write %s: %v", urlPath, err)
+	} else {
+		log.Printf("URL écrite dans %s", urlPath)
+	}
+
+	log.Printf("========================================")
+	log.Printf("UI web : %s", uiURL)
+	log.Printf("========================================")
+	log.Printf("peer_id=%s", c.identity.ID)
+
+	uiLn, err := net.Listen("tcp", localUIAddr)
+	if err != nil {
+		log.Fatalf("cannot bind UI on %s: %v (port déjà utilisé ?)", localUIAddr, err)
+	}
+	// Local walls must be in memory before the first sync, otherwise an empty
+	// server answer is all the interface has.
+	c.loadWalls()
+
+	go http.Serve(uiLn, mux)
+
+	if len(c.config.Communities) == 0 {
+		openBrowser(uiURL)
+	}
+
+	// Background work after UI is up
+	go c.gitAutoLoop()
+	go c.heartbeatLoop()
+	go c.signalLoop()
+	go c.peerEventLoop()
+	go c.watchSharedDirs()
+	if c.loadIndex() {
+		go c.pushIndexes()
+	} else if !c.indexPaused.Load() {
+		go c.reindex()
+	}
 
 	if *daemon {
 		runTray(c)
 	} else {
-		// foreground: just wait
 		select {}
 	}
 }

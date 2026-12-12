@@ -14,6 +14,7 @@ const (
 
 type SearchReq struct {
 	Query string `json:"query"`
+	Kind  string `json:"kind,omitempty"` // image, audio, video, doc, archive; empty means every type
 }
 
 type SearchResp struct {

@@ -34,15 +34,24 @@ Aucun flag métier n’est nécessaire (seul `-config` ou `F2F_CONFIG`).
   "listen": ":8080",
   "db": "/var/lib/f2f/f2f.db",
   "ollama_url": "http://127.0.0.1:11434",
-  "ollama_model": "llama3.2",
+  "ollama_model": "neural-chat",
   "mod_level": "warn",
   "index_ttl_hours": 48,
+  "max_clients": 32,
   "allow_create": true,
   "blocklist": "/etc/f2f/blocklist.txt",
   "auto_bluetack_level1": false,
   "blocklists": []
 }
 ```
+
+### Conditions d’utilisation
+
+Le champ `terms` est un texte public (8000 caractères au plus). S’il est absent, le serveur publie un texte court : f2f sert à échanger entre personnes qui se connaissent, le mur et les fichiers sont chiffrés, chacun choisit ce qu’il partage, on reste respectueux et on n’essaie pas de casser le service, et accepter signifie que le texte a été lu. Le même texte est dans `examples/f2f-server.json`. `"terms": ""` retire les conditions : ni fenêtre, ni bouton. Un autre texte les remplace. Le client mémorise l’empreinte SHA-256 : modifier le texte demande une nouvelle acceptation. Un texte trop long est ignoré ; le journal de démarrage dit `terms too long, ignored`, sans recopier le texte. Le texte n’est pas journalisé. Il est servi par `GET /v1/terms` sans authentification : n’y mets pas de secret.
+
+Le serveur ne refuse pas les autres actions si le client n’a pas accepté. Un client modifié peut passer la fenêtre. Le contrôle porte sur le client livré avec f2f.
+
+Le fichier n’est relu qu’au démarrage : redémarre le serveur après une modification, puis le client pour afficher la fenêtre.
 
 ### Variables d’environnement (surchargent le fichier)
 
@@ -54,6 +63,7 @@ Aucun flag métier n’est nécessaire (seul `-config` ou `F2F_CONFIG`).
 | `F2F_MOD` | `off` \| `warn` \| `censor` \| `ban` |
 | `F2F_MOD_PROMPT` | Prompt de politique personnalisé |
 | `F2F_INDEX_TTL_HOURS` | Durée de vie des index en heures (défaut 48) |
+| `F2F_MAX_CLIENTS` | Clients autorisés dans une communauté (défaut 32). Un index de fichiers par client. |
 | `F2F_ALLOW_CREATE` | `0` ou `false` pour interdire la création de communautés |
 | `F2F_BLOCKLIST` | Fichier blocklist local |
 | `F2F_AUTO_BLUETACK` | `1` ou `true` pour activer Level1 |
@@ -67,10 +77,11 @@ Les échantillons de plus de **30 jours** sont purgés automatiquement (toutes l
 
 Par défaut les index de fichiers chiffrés restent **en mémoire** (meilleures performances si le serveur a assez de RAM).
 
-Pour les conserver sur disque (redémarrages, serveurs avec peu de RAM) :
+Pour les conserver sur disque et **ne plus les garder en mémoire vive** (redémarrage nécessaire) :
 ```json
 "persist_indexes": true
 ```
+Le fichier SQLite porte alors les blobs. Une lecture les charge le temps de la réponse, puis les relâche. Quand la mémoire des index en RAM approche de la limite, le bot le rappelle au créateur de la communauté (`/status`).
 
 ### Ranges IP privés (air-gap)
 
@@ -88,8 +99,8 @@ Les exemples de configuration sont dans le dossier `examples/` :
 - `examples/Caddyfile` (Internet)
 - `examples/f2f-server.service.example.txt`
 
-Les utilisateurs peuvent soumettre des templates d’interface (`POST /v1/templates`).  
-Ils sont **globaux** (non liés à une communauté) et **strictement filtrés** à l’ingestion (pas de script, pas d’événements, whitelist de balises).
+Les utilisateurs choisissent une apparence dans la liste renvoyée par `GET /v1/templates`. Deux modèles sont toujours présents : `light` (l’apparence d’origine du client) et `dark` (un thème sombre simple). Ils peuvent aussi en soumettre (`POST /v1/templates`).  
+Ils sont **globaux** (non liés à une communauté) et **strictement filtrés** à l’ingestion (pas de script, pas d’événements, whitelist de balises). Les images d’habillage sont des PNG, JPEG ou GIF fournis dans l’archive, pas des adresses distantes.
 
 Voir `TEMPLATE-GUIDE.md`.
 
@@ -101,6 +112,28 @@ Voir `TEMPLATE-GUIDE.md`.
 Ou : `F2F_ALLOW_CREATE=0`
 
 Les clients affichent alors « Création de communautés interdite par l’admin ».
+
+Quand la création est autorisée, une même adresse IP peut créer au plus **5 communautés par jour**. Chaque création exige en plus un proof-of-work de 26 bits, sur un défi émis par le serveur, à usage unique et valable 3 minutes. Le calcul est fait par le client (souvent de l’ordre de quelques secondes à une vingtaine de secondes). Un client qui réenvoie un vieux résultat est refusé.
+
+### Index de recherche
+
+La recherche elle-même ne passe pas par le serveur : le texte cherché reste entre les clients. Le serveur ne stocke que l’index chiffré qui sert d’accélérateur.
+
+`POST` et `GET /v1/index` sont limités à **2 requêtes par seconde** et par adresse (rafale de 8).
+
+`max_clients` (défaut **32**, ou `F2F_MAX_CLIENTS`) est le nombre de clients autorisés dans une communauté. Le serveur conserve au plus un index par client autorisé, et refuse un client de plus à la présence.
+
+Il n’y a pas de plafond fixe en octets par index : une bibliothèque de photos ou de musique en produit un gros. La somme de tous les index peut atteindre **la moitié de la RAM encore disponible** sur la machine. Ce chiffre est recalculé à chaque envoi. Au-delà, l’envoi est refusé.
+
+Dès **80 %** de ce budget, le serveur l’écrit dans ses logs (puis au plus toutes les 10 minutes tant que ça dure, et à chaque refus). Le créateur d’une communauté, qui est le modérateur, voit le même avertissement dans son client. Il peut aussi interroger le bot : `/status` ajoute ces lignes pour lui seul. La réponse donne l’utilisation de la RAM de la machine, puis, à la ligne, l’espace pris par les index quand ils sont en mémoire. Les autres membres ne reçoivent pas le chiffre. La même commande indique à tout membre la charge sur une minute et le disque, chacun en `ok`, `warn` ou `crit`. La mémoire vive du créateur suit les mêmes trois niveaux. Pour le disque et la mémoire vive, `warn` est en dessous de 20 % libre ou de 2 Gio, et `crit` en dessous de 10 % libre ou d’1 Gio. Pour la charge, `warn` commence à un point par cœur et `crit` à deux. Le chiffre n’est écrit qu’en `crit`. Les services en échec (Ollama s’il est configuré, base SQLite, listes de blocage demandées) sont aussi indiqués. Le chemin du disque et le texte brut de l’erreur ne sont pas donnés. `GET /v1/info` expose `index_memory` (`ok`, `high` ou `full`) et `index_memory_percent`.
+
+### Relecture des messages signalés
+
+```json
+"review_reported": true
+```
+
+Désactivé par défaut. Si c’est activé, un message du mur qu’un membre signale est envoyé à l’assistant du serveur (Ollama, si configuré). Le client n’a pas ce réglage : le mur est chiffré, donc seul le client qui signale peut transmettre le texte, et il le fait uniquement parce que le serveur l’exige.
 
 ## Modération
 
@@ -117,9 +150,11 @@ Le créateur d’une communauté peut, via `POST /v1/mod` :
 
 Le silence est stocké en mémoire (`silenced` map) et expiré automatiquement.
 
+Un membre peut quitter (`POST /v1/community/leave`, payload signé `leave`). S’il était le créateur, la colonne `creator` est vidée et le serveur journalise que le rôle est ouvert. La communauté reste. Un autre membre la reprend avec `/claim` auprès du bot. Le créateur peut aussi donner le rôle tout de suite (`POST /v1/community/transfer`, payload `transfer|{peer}`) à un pair présent et non banni. Le départ retire l’index de fichiers de ce pair. Un pair banni peut quand même quitter : l’exclusion reste enregistrée, il ne peut ni reprendre le rôle ni le recevoir.
+
 ## Bot Ollama (expérimental)
 
-L’intégration Ollama est **expérimentale**. Elle est entièrement optionnelle : sans `ollama_url`, le bot reste présent mais sans capacités LLM.
+L’intégration Ollama est **expérimentale**. Elle est entièrement optionnelle : sans `ollama_url`, le bot reste présent mais sans capacités LLM. Au démarrage, dans le bloc de configuration, le journal dit `[config] ollama not configured` s’il n’y a pas d’adresse, `[config] ollama ok` avec l’adresse et le modèle si le service répond, ou `[config] ollama not responding` si l’adresse est là mais le service ne répond pas. La ligne `[config] text moderation` est le filtrage des textes (`off`, `warn`, `censor`, `ban`). `off` n’évalue rien. Avec un endpoint, l’évaluation passe par Ollama (`via ollama`). Sans endpoint, elle utilise une courte liste de mots-clés (`via keywords`). Quand le service répondait au démarrage, le serveur le revérifie chaque minute. Il écrit `ollama: unreachable` quand il cesse de répondre, puis `ollama: reachable again` quand il répond de nouveau. `/status` suit le même état (`Ollama : en échec` ou l’adresse).
 
 Quand elle est activée :
 - Assistance conversationnelle
@@ -136,7 +171,7 @@ Configuration :
 ### Prompt personnalisé (`mod_prompt`)
 
 L’admin décrit la politique attendue. Le LLM (si activé) utilise ce texte pour évaluer les messages.  
-Exemples dans `USER-GUIDE.md`.
+Exemples dans `MODERATOR-GUIDE.md`.
 
 ### Règle la plus stricte
 
@@ -145,7 +180,7 @@ Si le créateur d’une communauté définit son propre niveau / prompt, **le pl
 ### Endpoint utile
 
 - `POST /v1/moderate-text` — évaluation d’un texte (utilisé par les clients et le bot)
-- `POST /v1/community/mod` — le créateur définit le niveau et le prompt de sa communauté
+- `GET` et `POST /v1/community/mod` — le modérateur lit ou remplace le niveau et la règle de sa communauté. La signature couvre les deux. Le texte de la règle n’est pas journalisé. Le client l’édite dans **Paramètres**. Sans `ollama_url`, le formulaire de règle est inactif et le POST est refusé. `GET` et `POST /v1/community/wall-post` règlent qui publie sur le mur : `wallpost|mod` réserve la publication au modérateur, `wallpost|all` la rouvre. La lecture est signée par n’importe quel pair (`wallpost-read`) et renvoie aussi l’identifiant du modérateur. Le serveur ne voit toujours pas le texte du mur. Un membre qui pousse un blob peut y glisser un message, mais les clients qui ont lu le réglage ne l’affichent pas et n’en ajoutent pas. Les réactions et les avis relayés par le modérateur restent. `GET /v1/info` indique `ollama` (adresse renseignée) et `ollama_up` (endpoint qui a répondu), sans publier l’adresse. Dans la liste des participants, **LLM** à côté du bot est vert seulement dans ce second cas.
 
 ## Blocklist
 
@@ -330,6 +365,11 @@ Messages importants :
 - Lockouts
 - Chargement de blocklists
 - Erreurs Ollama
+- Configuration effective au démarrage, dans un bloc entre deux rangées de `=`. Chaque ligne commence par `[config]` : écoute, base, métriques, filtrage des textes (`text moderation`, `off` ou un niveau `via ollama` / `via keywords`), création de communautés, relecture des signalements, plages privées, index (mémoire ou disque, nombre par communauté), blocklist locale, nombre de listes distantes, Bluetack Level1, et l’endpoint Ollama (`not configured`, `ok`, `not responding`). Le prompt de modération n’est pas écrit.
+
+## Journal
+
+Le serveur écrit une ligne quand un pair apparaît dans une communauté, quand son adresse ou son pseudonyme change, quand il part (quitter, exclusion, ou plus aucune présence depuis ~90 s), et quand un index de fichiers chiffré est reçu (pair, communauté, taille). Un renouvellement de présence identique ne produit pas de ligne.
 
 ## Maintenance
 
@@ -346,7 +386,7 @@ sudo cp f2f-server /usr/local/bin/
 sudo systemctl start f2f-server
 ```
 
-La base SQLite (créateurs, bans, settings) est conservée.
+La base SQLite (créateurs, bans, settings, templates, mur chiffré, webhooks de workflow) est conservée. Au démarrage, le serveur applique les mises à niveau manquantes et l’écrit dans les logs (`database migration N applied`). Une base ancienne reçoit ainsi les tables `templates`, `walls`, `hooks` et `hook_events` sans être recréée. Le mur n’est plus seulement en mémoire : il survit à un redémarrage. La migration 4 ajoute la file d’avis GitHub / Forgejo. Le serveur n’y stocke que l’empreinte du jeton, mais le texte de l’avis reste lisible jusqu’à ce que le client du modérateur le publie sur le mur chiffré. Un rechargement (`GET /v1/wall`, environ deux fois par minute) écrit une ligne `wall reload` au plus une fois par minute : adresse, communauté, nombre de lectures sur la minute. Si une adresse en demande plus de 12 en une minute pour la même communauté, la ligne devient `wall reload spam`. Elle n’est répétée qu’une fois par minute. Le contenu chiffré n’y figure pas. Les avis de workflow s’écrivent `hook {communauté} queued` ou `hook rejected`, sans le jeton ni le texte.
 
 ## Dépannage
 
@@ -362,5 +402,6 @@ La base SQLite (créateurs, bans, settings) est conservée.
 - `INSTALL-SERVER.md` — installation
 - `PROTOCOL.md` — protocole et isolation
 - `USER-GUIDE.md` — guide utilisateurs
+- `MODERATOR-GUIDE.md` — guide du modérateur de communauté
 - `BUILD.md` — build et CI
 - `f2f-server.json.example` — exemple de configuration

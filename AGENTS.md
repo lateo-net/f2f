@@ -1,2 +1,4 @@
 - à chaque modification significative du code, tu mettras à jour la documentation du projet.
 - chaque fonction doit avoir sa docstring.
+- toute portion obscure du code (difficilement lisible) doit être explicitée
+- la protection contre les abus est toujours considérée - fais des propositions en ce sens le cas échéant.

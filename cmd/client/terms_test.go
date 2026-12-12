@@ -1,0 +1,80 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// TestNoteTermsKeepsOnlyAMatchingBody checks that a swapped response is ignored
+// and that an empty hash clears a text already on screen.
+func TestNoteTermsKeepsOnlyAMatchingBody(t *testing.T) {
+	text := "Bonjour"
+	hash := termsDigest(text)
+	swapped := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]string{"text": "autre"})
+	}))
+	defer swapped.Close()
+	c := &Client{}
+	c.noteTerms(swapped.URL, hash)
+	if c.termsHash != "" || c.termsText != "" {
+		t.Fatalf("swapped text stored: %q %q", c.termsHash, c.termsText)
+	}
+	real := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]string{"text": text})
+	}))
+	defer real.Close()
+	c.noteTerms(real.URL, hash)
+	if c.termsHash != hash || c.termsText != text || !c.termsPending() {
+		t.Fatalf("matching text: %q %q pending=%v", c.termsHash, c.termsText, c.termsPending())
+	}
+	c.noteTerms(real.URL, "")
+	if c.termsHash != "" || c.termsText != "" || c.termsPending() {
+		t.Fatal("empty hash should clear the terms")
+	}
+}
+
+// TestTermsButtonSitsOnTheTitleLine checks the reread control is on the title
+// row, and that the blocking dialog exists outside the status row.
+func TestTermsButtonSitsOnTheTitleLine(t *testing.T) {
+	start := strings.Index(homePage, `<div class="topbar">`)
+	row := strings.Index(homePage, `<div class="status-row">`)
+	if start < 0 || row < start {
+		t.Fatal("title row should precede the status row")
+	}
+	head := homePage[start:row]
+	if !strings.Contains(head, `<h1>f2f</h1>`) || !strings.Contains(head, `id="terms-open"`) {
+		t.Fatalf("title row: %s", head)
+	}
+	if strings.Contains(homePage[row:row+800], `id="terms-open"`) {
+		t.Fatal("terms button belongs on the title row")
+	}
+	if !strings.Contains(homePage, `id="terms-box"`) || !strings.Contains(homePage, `id="terms-accept"`) || !strings.Contains(homePage, "function paintTerms()") {
+		t.Fatal("terms dialog missing")
+	}
+}
+
+// TestTermsAcceptStoresTheHash checks that acceptance records the current
+// hash and that a text which does not match that hash is refused.
+func TestTermsAcceptStoresTheHash(t *testing.T) {
+	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
+	c := &Client{}
+	c.termsHash = "abc"
+	c.termsText = "hello"
+	rec := httptest.NewRecorder()
+	c.handleTermsAccept(rec, httptest.NewRequest(http.MethodPost, "/terms-accept", nil))
+	if rec.Code != http.StatusConflict || c.config.TermsAccepted != "" {
+		t.Fatalf("mismatch: %d %q", rec.Code, c.config.TermsAccepted)
+	}
+	c.termsHash = termsDigest("hello")
+	rec = httptest.NewRecorder()
+	c.handleTermsAccept(rec, httptest.NewRequest(http.MethodPost, "/terms-accept", nil))
+	if rec.Code != http.StatusNoContent || c.config.TermsAccepted != c.termsHash {
+		t.Fatalf("accept: %d %q", rec.Code, c.config.TermsAccepted)
+	}
+	if c.termsPending() {
+		t.Fatal("accepted terms should not stay pending")
+	}
+}

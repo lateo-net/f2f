@@ -3,11 +3,15 @@ package files
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+// ErrPaused stops a directory walk when the user pauses indexing.
+var ErrPaused = errors.New("index paused")
 
 type FileMeta struct {
 	Name      string `json:"name"`
@@ -18,11 +22,19 @@ type FileMeta struct {
 	Community string `json:"community,omitempty"`
 }
 
-// IndexDir walks a directory and returns file metadata (non-recursive for simplicity,
-// or recursive if depth allows). Skips hidden files.
+// IndexDir walks a directory and returns file metadata. Hidden files are skipped.
 func IndexDir(dir string) ([]FileMeta, error) {
+	return IndexDirUntil(dir, nil)
+}
+
+// IndexDirUntil walks dir like IndexDir. stop is checked before each file.
+// When stop returns true, the walk ends with ErrPaused and the files already seen.
+func IndexDirUntil(dir string, stop func() bool) ([]FileMeta, error) {
 	var out []FileMeta
 	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if stop != nil && stop() {
+			return ErrPaused
+		}
 		if err != nil {
 			return nil // skip errors
 		}

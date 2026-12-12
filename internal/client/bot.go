@@ -16,13 +16,15 @@ type BotRequest struct {
 	CommunityID string `json:"community_id"`
 	PeerID      string `json:"peer_id"`
 	Message     string `json:"message"`
+	Language    string `json:"language,omitempty"`
 	Timestamp   int64  `json:"timestamp"`
 	Signature   string `json:"signature"`
 	PublicKey   string `json:"public_key"`
 }
 
 // AskBot sends a message to the permanent server-side assistant and returns its reply.
-func AskBot(serverURL, communityID, message string, id *protocol.PeerIdentity) (string, error) {
+// language is display-only (fr_FR or en_US) and is not covered by the signature.
+func AskBot(serverURL, communityID, message, language string, id *protocol.PeerIdentity) (string, error) {
 	ts := time.Now().Unix()
 	pubB64 := base64.StdEncoding.EncodeToString(id.PublicKey)
 	sig := id.Sign(communityID, id.ID, ts, []byte(message))
@@ -31,6 +33,7 @@ func AskBot(serverURL, communityID, message string, id *protocol.PeerIdentity) (
 		CommunityID: communityID,
 		PeerID:      id.ID,
 		Message:     message,
+		Language:    language,
 		Timestamp:   ts,
 		Signature:   base64.StdEncoding.EncodeToString(sig),
 		PublicKey:   pubB64,

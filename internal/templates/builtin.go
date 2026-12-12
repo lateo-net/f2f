@@ -1,0 +1,90 @@
+package templates
+
+// Builtin is an appearance shipped with f2f.
+// light is the page as written in the client. dark only adds a stylesheet
+// on top of that page.
+type Builtin struct {
+	ID   string
+	Name string
+	CSS  string
+}
+
+// Builtins returns light, then dark. light has no extra CSS: it is the
+// client's own stylesheet. dark overrides the same colors.
+func Builtins() []Builtin {
+	return []Builtin{
+		{ID: "light", Name: "light"},
+		{ID: "dark", Name: "dark", CSS: darkCSS},
+	}
+}
+
+// Lookup returns a built-in appearance by id.
+func Lookup(id string) (Builtin, bool) {
+	for _, b := range Builtins() {
+		if b.ID == id {
+			return b, true
+		}
+	}
+	return Builtin{}, false
+}
+
+// Merge puts the built-in appearances first, then the other templates
+// from the server, without duplicating an id.
+func Merge(remote []map[string]string) []map[string]string {
+	out := make([]map[string]string, 0, len(remote)+2)
+	seen := map[string]bool{}
+	for _, b := range Builtins() {
+		out = append(out, map[string]string{
+			"id": b.ID, "name": b.Name, "author": "f2f", "preferred_lang": "",
+		})
+		seen[b.ID] = true
+	}
+	for _, t := range remote {
+		id := t["id"]
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, t)
+	}
+	return out
+}
+
+// darkCSS is a small override of the client page. It stays free of
+// imports, expressions and URLs so the template sanitizer accepts it.
+const darkCSS = `
+:root { color-scheme: dark; }
+body { background: #1c1e22; color: #e8eaed; }
+h1, h2, h3, label, strong { color: #e8eaed; }
+.help, .meta, .person small, .post .who time, .msg .who time { color: #b8c0cc; }
+.msg .who, .post .who { background: #1e2228; color: #e8eaed; border-color: #4a5260; }
+a, .rich a, #notice, .browser li button { color: #8ab4f8; }
+.banner.ok { background: #163326; border-color: #2d6a4f; color: #e8eaed; }
+.banner.bad { background: #3b1d1d; border-color: #8a3a3a; color: #e8eaed; }
+.banner.wait { background: #3a3018; border-color: #8a7040; color: #e8eaed; }
+#ctx-bar { background: #262a31; color: #e8eaed; border-color: #3a404a; }
+button.info { background: #2a2e35; color: #e8eaed; border-color: #5c6570; }
+nav.tabs button { background: #2a2e35; color: #e8eaed; border-color: #3a404a; }
+nav.tabs button[aria-selected="true"] { background: #8ab4f8; color: #102033; border-color: #8ab4f8; }
+section.card, .dropdown, .chat, .thread, .composer, .preview { background: #262a31; color: #e8eaed; border-color: #3a404a; }
+.people, .browser, .preview { background: #1e2228; }
+input, select, textarea, .fake-field { background: #1c1e22; color: #e8eaed; border: 1px solid #3a404a; }
+.fake-field { color: #9aa0a6; }
+button.ghost, a.ghost, button.pick, .person { background: #2a2e35; color: #e8eaed; border-color: #4a5260; }
+.person.active { background: #1e3a5f; }
+.llm { color: #b8c0cc; }
+.llm i { background: #6b7280; }
+.llm.on, .llm.on i { color: #81c995; background: #81c995; }
+.llm.on { background: transparent; }
+#cmd-pop { background: #262a31; color: #e8eaed; border-color: #4a5260; }
+#cmd-pop button.on { background: #1e3a5f; }
+#cmd-pop span { color: #b8c0cc; }
+.terms-card { background: #262a31; color: #e8eaed; }
+#terms-box { background: rgba(0, 0, 0, .55); }
+.bar { background: #3a404a; }
+.rich pre.code, .rich code, .msg-img { background: #1c1e22; color: #e8eaed; }
+.rich blockquote { border-color: #5c6570; color: #c5ccd6; }
+.spoiler { background: #0e0f11; }
+.spoiler.open { background: #2a2e35; color: #e8eaed; }
+fieldset.soon { border-color: #5c6570; }
+`
