@@ -47,14 +47,22 @@ func (c *Client) probeServer() {
 				Ollama             bool   `json:"ollama"`
 				OllamaUp           bool   `json:"ollama_up"`
 				TermsSHA256        string `json:"terms_sha256"`
+				FilterWords        *bool  `json:"filter_words"`
 			}
 			json.NewDecoder(resp.Body).Decode(&info)
 			review = info.ReviewReported
+			// A missing key is an older server: filtering stays on.
+			// A present false is the admin switch. A failed probe leaves the previous value.
+			words := true
+			if info.FilterWords != nil {
+				words = *info.FilterWords
+			}
 			c.mu.Lock()
 			c.indexMemory = info.IndexMemory
 			c.indexMemoryPct = info.IndexMemoryPercent
 			c.ollamaOn = info.Ollama
 			c.ollamaUp = info.OllamaUp
+			c.filterWords = words
 			c.mu.Unlock()
 			c.noteTerms(raw, info.TermsSHA256)
 			latency = time.Since(started)
@@ -282,12 +290,14 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"hooks":                c.hookState(),
 		"mod_policies":         c.modPolicyState(),
 		"wall_mod_only":        c.wallModOnlyState(),
+		"word_filter":          c.wordFilterState(),
 		"shared_dirs":          dirs,
 		"peers":                peers,
 		"chat":                 chat,
 		"pm":                   pm,
 		"wall":                 wall,
 		"wall_loading":         c.wallLoading,
+		"wall_sync":            c.wallLinkState(),
 		"wall_older":           c.wallOlderState(),
 		"downloads":            downs,
 		"uploads":              ups,
@@ -674,6 +684,7 @@ h1 { margin-bottom: .2rem; }
 #terms-text { white-space: pre-wrap; word-break: break-word; margin: .4rem 0 .8rem; }
 h2 { margin: 0 0 .4rem; font-size: 1.15rem; }
 .help { color: #333; line-height: 1.45; margin: .3rem 0 .8rem; }
+#git-status { white-space: pre-line; }
 .banner { padding: .8rem 1rem; border-radius: 8px; margin: .8rem 0 1rem; }
 /* Equal columns while they fit: two visible cells are half and half, three share the row.
    A cell stops shrinking at 14rem, then the next one wraps. Long wording is cut with an ellipsis;
@@ -729,6 +740,13 @@ button.pick { border-bottom: none; padding-bottom: .2rem; }
 .msg .who, .post .who { display: inline-flex; align-items: baseline; gap: .4rem; max-width: 100%; margin: 0 0 .35rem; padding: .12rem .55rem; border: 1px solid #c5ceda; border-radius: 999px; background: #e8edf5; color: #1a2332; font-size: .82rem; font-weight: 650; }
 .msg .who time, .post .who time { font-weight: 450; color: #4d5968; font-size: .78rem; }
 .msg .text { white-space: pre-wrap; word-break: break-word; }
+.msg .text.rich { white-space: normal; }
+.rich h1, .rich h2, .rich h3, .rich h4, .rich h5, .rich h6 { margin: .45rem 0 .15rem; line-height: 1.3; font-weight: 650; }
+.rich h1 { font-size: 1.15rem; }
+.rich h2 { font-size: 1.05rem; }
+.rich h3 { font-size: 1rem; }
+.rich h4, .rich h5, .rich h6 { font-size: .95rem; }
+.rich hr, .doc hr { border: 0; border-top: 1px solid #c5cad3; margin: .75rem 0; height: 0; }
 .post { display: flex; gap: .75rem; padding: .7rem .15rem; border-top: 1px solid #eef0f3; }
 .post:first-child { border-top: none; }
 .avatar { width: 2.5rem; height: 2.5rem; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: .78rem; font-weight: 700; flex: none; object-fit: cover; background: #e7eaf0; }
@@ -738,15 +756,36 @@ button.person { display: flex; align-items: center; gap: .55rem; }
 .llm i { width: .55rem; height: .55rem; border-radius: 50%; background: #9aa0a6; display: inline-block; }
 .llm.on { color: #146c2e; }
 .llm.on i { background: #1b8a3e; }
+.wall-sync { width: .7rem; height: .7rem; border-radius: 50%; display: inline-block; vertical-align: middle; margin: 0 .15rem; background: #9aa0a6; }
+.wall-sync.ok { background: #1b8a3e; }
+.wall-sync.wait { background: #e6a100; }
+.wall-sync.off { background: #c5221f; }
+.bot-wait { flex: 1 0 100%; display: flex; align-items: center; gap: .45rem; margin: .15rem 0 0; color: #3c4450; font-size: .9rem; }
+.spin { width: .85rem; height: .85rem; box-sizing: border-box; border: 2px solid #c5cad3; border-top-color: #0b57d0; border-radius: 50%; animation: botspin .8s linear infinite; }
+@keyframes botspin { to { transform: rotate(360deg); } }
 .post-body { min-width: 0; flex: 1; }
 .rich { white-space: normal; word-break: break-word; }
 .rich p { margin: .15rem 0; }
 .rich blockquote { margin: .35rem 0; padding: .15rem .7rem; border-left: 3px solid #c5cad3; color: #333; }
-.rich pre.code { background: #f3f4f6; padding: .55rem .7rem; overflow: auto; border-radius: 6px; white-space: pre-wrap; }
+.rich pre.code { position: relative; background: #f3f4f6; padding: 1.75rem .7rem .55rem; overflow: auto; border-radius: 6px; white-space: pre-wrap; }
 .rich code { background: #f3f4f6; padding: 0 .25rem; border-radius: 4px; font-family: ui-monospace, SFMono-Regular, monospace; font-size: .9em; }
 .rich pre.code code { background: none; padding: 0; }
+.msg-head { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem .45rem; margin: 0 0 .35rem; }
+.msg-head .who { margin: 0; }
+button.copy-msg, button.copy-code { padding: .1rem .45rem; font-size: .75rem; margin: 0; }
+button.copy-code { position: absolute; top: .3rem; right: .3rem; }
+.tok-k { color: #0550ae; }
+.tok-s { color: #0a7a32; }
+.tok-n { color: #953800; }
+.tok-c { color: #6a737d; font-style: italic; }
+.tok-t { color: #a31515; }
 .rich ul, .rich ol { margin: .2rem 0 .2rem 1.2rem; }
 .rich a { color: #0b57d0; }
+.rich table { border-collapse: collapse; margin: .45rem 0; max-width: 100%; }
+.rich th, .rich td { border: 1px solid #c5cad3; padding: .2rem .45rem; vertical-align: top; text-align: left; }
+.rich th { background: #f3f4f6; }
+.rich th.c, .rich td.c { text-align: center; }
+.rich th.r, .rich td.r { text-align: right; }
 .msg-img { display: block; max-width: min(100%, 28rem); max-height: 20rem; width: auto; height: auto; object-fit: contain; margin: .35rem 0; border-radius: 8px; background: #eef0f3; }
 #emoji-pop { position: fixed; z-index: 70; box-sizing: border-box; width: 16.5rem; padding: .35rem; background: #fff; border: 1px solid #c5ceda; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.12); }
 #emoji-pop button { font-size: 1.25rem; line-height: 1; padding: .2rem .28rem; margin: 0; border: 0; background: transparent; cursor: pointer; }
@@ -1022,6 +1061,7 @@ ul.plain { padding-left: 1.1rem; }
           <button type="button" class="ghost" id="pm-image" data-t="add_image"></button>
           <button type="button" class="info" data-tip-key="image_help">i</button>
           <button data-t="send"></button>
+          <p class="bot-wait" hidden><span class="spin"></span><span data-t="bot_thinking"></span></p>
         </form>
         <div class="attach">
           <img id="pm-image-preview" class="msg-img" alt="" hidden>
@@ -1048,6 +1088,7 @@ ul.plain { padding-left: 1.1rem; }
           <button type="button" class="ghost" id="room-image" data-t="add_image"></button>
           <button type="button" class="info" data-tip-key="image_help">i</button>
           <button data-t="send"></button>
+          <p class="bot-wait" hidden><span class="spin"></span><span data-t="bot_thinking"></span></p>
         </form>
         <div class="attach">
           <img id="room-image-preview" class="msg-img" alt="" hidden>
@@ -1062,7 +1103,7 @@ ul.plain { padding-left: 1.1rem; }
 
 <section id="panel-wall" class="panel" hidden>
   <section class="card">
-    <h2><span data-t="tab_wall"></span> <button type="button" class="info" data-tip-key="wall_help">i</button> <button type="button" class="info" id="wall-compose-help" data-tip-key="wall_compose_help">i</button></h2>
+    <h2><span data-t="tab_wall"></span> <span id="wall-sync" class="wall-sync" role="img" hidden></span> <button type="button" class="info" data-tip-key="wall_help">i</button> <button type="button" class="info" id="wall-compose-help" data-tip-key="wall_compose_help">i</button></h2>
     <p id="wall-empty" class="help" hidden></p>
     <p id="wall-locked" class="help" hidden></p>
     <p id="wall-loading" class="banner wait" hidden></p>
@@ -1077,6 +1118,7 @@ ul.plain { padding-left: 1.1rem; }
         <button type="button" class="ghost" data-fmt="codeblock" data-tip-key="fmt_codeblock">{ }</button>
         <button type="button" class="ghost" data-fmt="quote" data-tip-key="fmt_quote">«»</button>
         <button type="button" class="ghost" data-fmt="list" data-tip-key="fmt_list">•</button>
+        <button type="button" class="ghost" data-fmt="table" data-tip-key="fmt_table">▦</button>
         <button type="button" class="ghost" data-fmt="link" data-tip-key="fmt_link">URL</button>
         <button type="button" class="ghost" data-fmt="spoiler" data-tip-key="fmt_spoiler">██</button>
         <button type="button" class="ghost emoji-open" data-emoji-for="wall" data-tip-key="emoji_help">☺</button>
@@ -1094,6 +1136,7 @@ ul.plain { padding-left: 1.1rem; }
         <button data-t="send"></button>
         <span class="meta" data-t="wall_enter_hint"></span>
       </div>
+      <p class="bot-wait" id="wall-wait" hidden><span class="spin"></span><span data-t="wall_reviewing"></span></p>
     </form>
     <input type="file" id="wall-file" accept="image/jpeg,image/png" hidden>
     <button type="button" class="ghost" id="wall-older" data-t="older" hidden></button>
@@ -1440,14 +1483,109 @@ function renderInline(s) {
   s = s.replace(/(^|[\s(])\*([^*\n]+)\*(?![\w*])/g, '$1<em>$2</em>');
   s = s.replace(/(^|[\s(])_([^_\n]+)_(?![\w_])/g, '$1<em>$2</em>');
   s = applyEmoticons(s);
+  // The assistant sometimes writes a literal br. Only that tag becomes a break.
+  // Code spans are already set aside, so a br inside them stays visible text.
+  // Any other tag stays escaped.
+  s = s.replace(/&lt;br\s*\/?&gt;/gi, '<br>');
   s = s.replace(/\uE000(\d+)\uE001/g, function (_, i) { return saved[Number(i)]; });
   return s;
+}
+// isHeading is a markdown title line, from one hash to six.
+// Chats, the wall, and the guides use the same levels.
+function isHeading(line) {
+  return /^(#{1,6}) \S/.test(line);
+}
+// isRule is a horizontal rule: a line of only dashes, stars, or underscores.
+// Spaces may sit between the marks. A table dash row keeps its pipes, so it is not a rule.
+function isRule(line) {
+  return /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(String(line || ''));
+}
+// isEqualsLine is a markdown setext underline, or a rule when it stands alone.
+// Three or more '=' only. Spaces may sit before or after, not between the marks.
+function isEqualsLine(line) {
+  return /^ {0,3}={3,}[ \t]*$/.test(String(line || ''));
+}
+// splitTableRow cuts one pipe row into cells. A pipe inside inline code,
+// or a backslash-escaped pipe, stays in the cell. The outer pipes are optional.
+function splitTableRow(line) {
+  var t = String(line || '').trim();
+  if (t.charAt(0) === '|') t = t.slice(1);
+  if (t.charAt(t.length - 1) === '|') t = t.slice(0, -1);
+  var cells = [];
+  var cur = '';
+  var code = false;
+  var tick = String.fromCharCode(96);
+  for (var k = 0; k < t.length; k++) {
+    var ch = t.charAt(k);
+    if (ch === tick) code = !code;
+    if (ch === '|' && !code && t.charAt(k - 1) !== '\\') {
+      cells.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    if (ch === '\\' && t.charAt(k + 1) === '|') { cur += '|'; k++; continue; }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+// isTableSep is the dash row under a header. Each cell is three dashes or
+// more, with an optional colon on either side for alignment.
+function isTableSep(line) {
+  if (String(line).indexOf('-') < 0) return false;
+  var cells = splitTableRow(line);
+  if (cells.length < 2) return false;
+  for (var c = 0; c < cells.length; c++) {
+    if (!/^:?-{3,}:?$/.test(cells[c])) return false;
+  }
+  return true;
+}
+// isTableStart is a header row followed by that dash row.
+// Chats and the wall use it, the same way the guides do.
+function isTableStart(lines, i) {
+  if (i + 1 >= lines.length) return false;
+  if (lines[i].indexOf('|') < 0 || !isTableSep(lines[i + 1])) return false;
+  return splitTableRow(lines[i]).length >= 2;
+}
+function tableAlignClass(cell) {
+  var left = cell.charAt(0) === ':';
+  var right = cell.charAt(cell.length - 1) === ':';
+  if (left && right) return ' class="c"';
+  if (right) return ' class="r"';
+  return '';
 }
 function renderBlocks(text) {
   var lines = String(text || '').split('\n');
   var out = [];
   var i = 0;
+  // follow is true only when the previous block is a paragraph with no blank line after it.
+  // An equals line then turns that paragraph into a level-1 title. Otherwise it is a rule.
+  var follow = false;
   while (i < lines.length) {
+    if (isEqualsLine(lines[i])) {
+      var prev = out.length ? out[out.length - 1] : '';
+      if (follow && prev.indexOf('<p>') === 0 && prev.slice(-4) === '</p>') {
+        out[out.length - 1] = '<h1>' + prev.slice(3, -4) + '</h1>';
+      } else {
+        out.push('<hr>');
+      }
+      follow = false;
+      i++;
+      continue;
+    }
+    if (isHeading(lines[i])) {
+      var marks = lines[i].match(/^(#{1,6}) /)[1].length;
+      out.push('<h' + marks + '>' + renderInline(lines[i].replace(/^#{1,6} /, '')) + '</h' + marks + '>');
+      follow = false;
+      i++;
+      continue;
+    }
+    if (isRule(lines[i])) {
+      out.push('<hr>');
+      follow = false;
+      i++;
+      continue;
+    }
     if (lines[i].indexOf('> ') === 0 || lines[i] === '>') {
       var quoted = [];
       while (i < lines.length && (lines[i].indexOf('> ') === 0 || lines[i] === '>')) {
@@ -1455,6 +1593,7 @@ function renderBlocks(text) {
         i++;
       }
       out.push('<blockquote>' + renderInline(quoted.join('\n')).replace(/\n/g, '<br>') + '</blockquote>');
+      follow = false;
       continue;
     }
     if (/^[-*] /.test(lines[i])) {
@@ -1464,6 +1603,7 @@ function renderBlocks(text) {
         i++;
       }
       out.push('<ul>' + items.join('') + '</ul>');
+      follow = false;
       continue;
     }
     if (/^\d+\. /.test(lines[i])) {
@@ -1473,17 +1613,252 @@ function renderBlocks(text) {
         i++;
       }
       out.push('<ol>' + nums.join('') + '</ol>');
+      follow = false;
       continue;
     }
-    if (lines[i] === '') { i++; continue; }
+    if (isTableStart(lines, i)) {
+      var align = splitTableRow(lines[i + 1]).map(tableAlignClass);
+      var rows = [splitTableRow(lines[i])];
+      i += 2;
+      while (i < lines.length && lines[i] !== '' && lines[i].indexOf('|') >= 0 && !isTableSep(lines[i]) && !isHeading(lines[i]) && !isRule(lines[i]) && !isEqualsLine(lines[i]) && !isTableStart(lines, i)) {
+        rows.push(splitTableRow(lines[i]));
+        i++;
+      }
+      var table = '<table><thead><tr>';
+      for (var c = 0; c < rows[0].length; c++) {
+        table += '<th' + (align[c] || '') + '>' + renderInline(rows[0][c]) + '</th>';
+      }
+      table += '</tr></thead><tbody>';
+      for (var r = 1; r < rows.length; r++) {
+        table += '<tr>';
+        for (var c2 = 0; c2 < rows[r].length; c2++) {
+          table += '<td' + (align[c2] || '') + '>' + renderInline(rows[r][c2]) + '</td>';
+        }
+        table += '</tr>';
+      }
+      table += '</tbody></table>';
+      out.push(table);
+      follow = false;
+      continue;
+    }
+    if (lines[i] === '') { follow = false; i++; continue; }
     var para = [];
-    while (i < lines.length && lines[i] !== '' && lines[i].indexOf('> ') !== 0 && lines[i] !== '>' && !/^[-*] /.test(lines[i]) && !/^\d+\. /.test(lines[i])) {
+    while (i < lines.length && lines[i] !== '' && lines[i].indexOf('> ') !== 0 && lines[i] !== '>' && !/^[-*] /.test(lines[i]) && !/^\d+\. /.test(lines[i]) && !isHeading(lines[i]) && !isRule(lines[i]) && !isEqualsLine(lines[i]) && !isTableStart(lines, i)) {
       para.push(lines[i]);
       i++;
     }
-    if (para.length) out.push('<p>' + renderInline(para.join('\n')).replace(/\n/g, '<br>') + '</p>');
+    if (para.length) {
+      out.push('<p>' + renderInline(para.join('\n')).replace(/\n/g, '<br>') + '</p>');
+      follow = true;
+    }
   }
   return out.join('');
+}
+// codeLang keeps the first word of a fence info string (go, python, js).
+// Aliases share one keyword list. text and markdown stay uncolored.
+function codeLang(info) {
+  info = String(info || '').toLowerCase();
+  var name = '';
+  for (var i = 0; i < info.length; i++) {
+    var c = info.charAt(i);
+    var ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c === '_' || c === '+' || c === '#';
+    if (!ok) { if (name) break; continue; }
+    name += c;
+  }
+  var alias = {
+    golang: 'go', javascript: 'js', jsx: 'js', node: 'js', typescript: 'ts', tsx: 'ts',
+    python: 'py', py: 'py', shell: 'sh', bash: 'sh', zsh: 'sh', sh: 'sh',
+    rust: 'rs', rs: 'rs', 'c++': 'cpp', cc: 'cpp', cxx: 'cpp', hpp: 'cpp', h: 'c', 'c#': 'cs', csharp: 'cs', ruby: 'rb',
+    yaml: 'yml', yml: 'yml', html: 'html', xml: 'xml', svg: 'xml',
+    md: 'md', markdown: 'md', text: 'txt', plaintext: 'txt', txt: 'txt'
+  };
+  return alias[name] || name;
+}
+var codeWords = {
+  go: 'break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil iota',
+  js: 'async await break case catch class const continue debugger default delete do else export extends finally for from function if import in instanceof let new of return static super switch this throw try typeof var void while with yield true false null undefined',
+  ts: 'type interface public private protected implements readonly abstract enum namespace declare as is keyof infer',
+  py: 'and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield',
+  sh: 'if then else elif fi case esac for while until do done in function select time',
+  rs: 'as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while',
+  c: 'auto break case char const continue default do double else enum extern float for goto if inline int long register return short signed sizeof static struct switch typedef union unsigned void volatile while',
+  cpp: 'class namespace template typename public private protected virtual new delete this true false nullptr using try catch throw',
+  java: 'abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static super switch synchronized this throw throws transient try void volatile while true false null',
+  cs: 'abstract as base bool break case catch char class const continue default do else enum false finally for foreach goto if in int interface internal is lock long namespace new null object out override private protected public readonly ref return sealed short static string struct switch this throw true try typeof using virtual void while',
+  sql: 'select from where and or not insert into values update set delete join left right inner outer on group by order having limit offset as create table drop alter index primary key null is in like between distinct union all exists case when then else end begin commit rollback',
+  php: 'abstract array as break case catch class clone const continue default do echo else elseif empty extends final finally fn for foreach function global if implements include interface isset namespace new private protected public require return static switch throw trait try use var while yield true false null',
+  json: 'true false null'
+};
+var codeKeywordSet = null;
+function codeKeywords(lang) {
+  if (!codeKeywordSet) {
+    codeKeywordSet = {};
+    Object.keys(codeWords).forEach(function (name) {
+      var set = {};
+      codeWords[name].split(' ').forEach(function (w) { if (w) set[w] = 1; });
+      codeKeywordSet[name] = set;
+    });
+    Object.keys(codeKeywordSet.js).forEach(function (w) { codeKeywordSet.ts[w] = 1; });
+    Object.keys(codeKeywordSet.c).forEach(function (w) { codeKeywordSet.cpp[w] = 1; });
+  }
+  return codeKeywordSet[lang] || null;
+}
+// codeComments picks which comment marks belong to this language.
+// An unknown language accepts both // and #, so a shell or a script still colors.
+function codeComments(lang) {
+  if (lang === 'txt' || lang === 'md' || lang === 'json') return { slash: false, hash: false, block: false, dash: false, html: false };
+  if (lang === 'py' || lang === 'sh' || lang === 'yml' || lang === 'rb' || lang === 'toml') return { slash: false, hash: true, block: false, dash: false, html: false };
+  if (lang === 'sql') return { slash: false, hash: true, block: true, dash: true, html: false };
+  if (lang === 'lua') return { slash: false, hash: false, block: false, dash: true, html: false };
+  if (lang === 'php') return { slash: true, hash: true, block: true, dash: false, html: false };
+  if (lang === 'html' || lang === 'xml') return { slash: false, hash: false, block: false, dash: false, html: true };
+  if (lang === 'css') return { slash: false, hash: false, block: true, dash: false, html: false };
+  if (!lang) return { slash: true, hash: true, block: true, dash: false, html: false };
+  return { slash: true, hash: false, block: true, dash: false, html: false };
+}
+function isIdentChar(c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c === '_' || c === '$';
+}
+function isIdentCont(c) {
+  return isIdentChar(c) || (c >= '0' && c <= '9');
+}
+function isDigitChar(c) { return c >= '0' && c <= '9'; }
+function isHexChar(c) {
+  return isDigitChar(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+// highlightCode colors one fenced block. Spans are display-only: the copy
+// button reads textContent, so the clipboard stays the original source.
+// Past codeColorCap characters the rest stays plain, so a huge block cannot
+// stall the redraw that runs every two seconds.
+var codeColorCap = 16000;
+function highlightCode(code, info) {
+  code = String(code == null ? '' : code);
+  var lang = codeLang(info);
+  if (lang === 'txt' || lang === 'md') return esc(code);
+  var cap = codeColorCap;
+  var tail = '';
+  if (code.length > cap) {
+    if (code.charCodeAt(cap - 1) >= 0xD800 && code.charCodeAt(cap - 1) <= 0xDBFF) cap--;
+    tail = code.slice(cap);
+    code = code.slice(0, cap);
+  }
+  var mode = codeComments(lang);
+  var keys = codeKeywords(lang);
+  var tick = String.fromCharCode(96);
+  var out = [];
+  var i = 0;
+  var n = code.length;
+  function paintUntil(end, cls) {
+    out.push('<span class="' + cls + '">' + esc(code.slice(i, end)) + '</span>');
+    i = end;
+  }
+  function lineEnd() {
+    var j = code.indexOf('\n', i);
+    return j < 0 ? n : j;
+  }
+  while (i < n) {
+    var c = code.charAt(i);
+    var two = code.slice(i, i + 2);
+    if (mode.html && code.slice(i, i + 4) === '<!--') {
+      var end = code.indexOf('-->', i + 4);
+      paintUntil(end < 0 ? n : end + 3, 'tok-c');
+      continue;
+    }
+    if (mode.block && two === '/*') {
+      var bend = code.indexOf('*/', i + 2);
+      paintUntil(bend < 0 ? n : bend + 2, 'tok-c');
+      continue;
+    }
+    if (mode.slash && two === '//') { paintUntil(lineEnd(), 'tok-c'); continue; }
+    if (mode.dash && two === '--') { paintUntil(lineEnd(), 'tok-c'); continue; }
+    if (mode.hash && c === '#') { paintUntil(lineEnd(), 'tok-c'); continue; }
+    if (lang === 'css' && c === '#' && isHexChar(code.charAt(i + 1))) {
+      var hj = i + 1;
+      while (isHexChar(code.charAt(hj))) hj++;
+      paintUntil(hj, 'tok-n');
+      continue;
+    }
+    var quote = '';
+    var allowEsc = true;
+    if (lang === 'py' && code.slice(i, i + 3) === '"""') quote = '"""';
+    else if (lang === 'py' && code.slice(i, i + 3) === "'''") quote = "'''";
+    else if (c === '"') quote = '"';
+    else if (c === "'" && lang !== 'json') { quote = "'"; allowEsc = lang !== 'sh'; }
+    else if (c === tick && lang !== 'json' && lang !== 'py' && lang !== 'yml' && lang !== 'sql' && lang !== 'css' && lang !== 'html' && lang !== 'xml') {
+      quote = tick;
+      allowEsc = lang !== 'go';
+    }
+    if (quote) {
+      var j = i + quote.length;
+      while (j < n) {
+        if (allowEsc && code.charAt(j) === '\\') { j += 2; continue; }
+        if (code.slice(j, j + quote.length) === quote) { j += quote.length; break; }
+        j++;
+      }
+      var cls = 'tok-s';
+      if (lang === 'json' || lang === 'yml') {
+        var k = j;
+        while (code.charAt(k) === ' ' || code.charAt(k) === '\t') k++;
+        if (code.charAt(k) === ':') cls = 'tok-k';
+      }
+      paintUntil(j, cls);
+      continue;
+    }
+    if (c === '@' && isIdentChar(code.charAt(i + 1)) && (lang === 'css' || lang === 'py' || lang === 'java' || lang === 'rs')) {
+      var aj = i + 1;
+      while (aj < n && isIdentCont(code.charAt(aj))) aj++;
+      paintUntil(aj, 'tok-k');
+      continue;
+    }
+    if (isDigitChar(c) || (c === '.' && isDigitChar(code.charAt(i + 1)))) {
+      var nj = i;
+      if (code.charAt(nj) === '0' && (code.charAt(nj + 1) === 'x' || code.charAt(nj + 1) === 'X') && isHexChar(code.charAt(nj + 2))) {
+        nj += 2;
+        while (isHexChar(code.charAt(nj))) nj++;
+      } else {
+        while (isDigitChar(code.charAt(nj))) nj++;
+        if (code.charAt(nj) === '.' && isDigitChar(code.charAt(nj + 1))) {
+          nj++;
+          while (isDigitChar(code.charAt(nj))) nj++;
+        }
+        if (code.charAt(nj) === 'e' || code.charAt(nj) === 'E') {
+          var ek = nj + 1;
+          if (code.charAt(ek) === '+' || code.charAt(ek) === '-') ek++;
+          if (isDigitChar(code.charAt(ek))) {
+            nj = ek;
+            while (isDigitChar(code.charAt(nj))) nj++;
+          }
+        }
+      }
+      paintUntil(nj, 'tok-n');
+      continue;
+    }
+    if (isIdentChar(c)) {
+      var wj = i + 1;
+      while (wj < n && isIdentCont(code.charAt(wj))) wj++;
+      var word = code.slice(i, wj);
+      var ak = wj;
+      while (code.charAt(ak) === ' ' || code.charAt(ak) === '\t') ak++;
+      var wcls = '';
+      if ((lang === 'css' || lang === 'yml') && code.charAt(ak) === ':' && code.charAt(ak + 1) !== ':' && code.charAt(ak + 1) !== '/') wcls = 'tok-k';
+      else if (keys && keys[lang === 'sql' ? word.toLowerCase() : word]) wcls = 'tok-k';
+      if (wcls) paintUntil(wj, wcls);
+      else { out.push(esc(word)); i = wj; }
+      continue;
+    }
+    if ((lang === 'html' || lang === 'xml') && c === '<' && (isIdentChar(code.charAt(i + 1)) || code.charAt(i + 1) === '/' || code.charAt(i + 1) === '!')) {
+      out.push(esc('<'));
+      i++;
+      if (code.charAt(i) === '/') { out.push(esc('/')); i++; }
+      var ts = i;
+      while (i < n && (isIdentCont(code.charAt(i)) || code.charAt(i) === ':' || code.charAt(i) === '-')) i++;
+      if (i > ts) out.push('<span class="tok-t">' + esc(code.slice(ts, i)) + '</span>');
+      continue;
+    }
+    out.push(esc(c));
+    i++;
+  }
+  return out.join('') + esc(tail);
 }
 function renderMessage(raw) {
   raw = String(raw == null ? '' : raw).replace(/\r\n/g, '\n');
@@ -1492,9 +1867,15 @@ function renderMessage(raw) {
   var html = '';
   for (var i = 0; i < parts.length; i++) {
     if (i % 2 === 1) {
-      var code = parts[i].replace(/^[^\n]*\n/, '');
-      if (code.charAt(code.length - 1) === '\n') code = code.slice(0, -1);
-      html += '<pre class="code"><code>' + esc(code) + '</code></pre>';
+      var chunk = parts[i];
+      var info = '';
+      var nl = chunk.indexOf('\n');
+      if (nl >= 0) {
+        info = chunk.slice(0, nl).trim();
+        chunk = chunk.slice(nl + 1);
+      }
+      if (chunk.charAt(chunk.length - 1) === '\n') chunk = chunk.slice(0, -1);
+      html += '<pre class="code"><button type="button" class="ghost copy-code" data-copy="code">' + esc(T.copy_code || '') + '</button><code>' + highlightCode(chunk, info) + '</code></pre>';
     } else if (parts[i]) {
       html += renderBlocks(parts[i]);
     }
@@ -1508,6 +1889,63 @@ function composerText(form) {
 }
 function wallTextarea() {
   return composerText(document.getElementById('form-wall'));
+}
+// insertTable writes a markdown table into the wall composer.
+// With no selection it inserts two columns and one body row.
+// Selected lines become rows: the first is the header, a pipe or a tab splits cells.
+// At most 20 rows and 8 columns, so a huge paste cannot fill the post.
+// A pipe inside a cell is escaped. The stored text stays markdown.
+function insertTable(el) {
+  var maxRows = 20;
+  var maxCols = 8;
+  var start = el.selectionStart, end = el.selectionEnd;
+  var sel = el.value.slice(start, end).replace(/\r\n/g, '\n');
+  var lines = String(sel).split('\n');
+  var rows = [];
+  var rest = [];
+  var saw = false;
+  if (String(sel).trim()) {
+    var skipSep = lines.length > 1 && isTableSep(lines[1]);
+    for (var n = 0; n < lines.length; n++) {
+      if (skipSep && n === 1) continue;
+      if (!saw && !lines[n].trim()) continue;
+      saw = true;
+      if (rows.length >= maxRows) { rest.push(lines[n]); continue; }
+      var cells;
+      if (lines[n].indexOf('|') >= 0) cells = splitTableRow(lines[n]);
+      else if (lines[n].indexOf('\t') >= 0) cells = lines[n].split('\t');
+      else cells = [lines[n].trim()];
+      if (cells.length > maxCols) cells = cells.slice(0, maxCols);
+      rows.push(cells);
+    }
+  }
+  if (!rows.length) rows = [['', ''], ['', '']];
+  else if (rows.length === 1) rows.push(['', '']);
+  var width = 2;
+  for (var r = 0; r < rows.length; r++) if (rows[r].length > width) width = rows[r].length;
+  if (width > maxCols) width = maxCols;
+  function cellText(value) {
+    return String(value || '').replace(/\|/g, '\\|').replace(/\n/g, ' ');
+  }
+  function rowLine(cells, dashes) {
+    var out = [];
+    for (var c = 0; c < width; c++) out.push(dashes ? '---' : cellText(cells[c]));
+    return '| ' + out.join(' | ') + ' |';
+  }
+  var block = [rowLine(rows[0], false), rowLine([], true)];
+  for (var i = 1; i < rows.length; i++) block.push(rowLine(rows[i], false));
+  if (rest.length) block.push(rest.join('\n'));
+  var text = block.join('\n');
+  var before = el.value.slice(0, start);
+  var after = el.value.slice(end);
+  var lead = before && before.charAt(before.length - 1) !== '\n' ? '\n' : '';
+  var trail = after && after.charAt(0) !== '\n' ? '\n' : '';
+  el.value = before + lead + text + trail + after;
+  var caret = start + lead.length + 2;
+  el.focus();
+  if (!String(sel).trim()) el.setSelectionRange(caret, caret);
+  else el.setSelectionRange(start + lead.length, start + lead.length + text.length);
+  paintWallPreview();
 }
 function paintWallPreview() {
   var box = document.getElementById('wall-preview');
@@ -1616,17 +2054,17 @@ function splitImages(raw) {
 function imageTag(src) {
   return '<img class="msg-img" alt="' + esc(T.msg_image_alt || '') + '" src="' + src + '">';
 }
+// renderChatBody formats one chat or wall message.
+// Images stay images. The remaining text uses the same marks as the guides:
+// titles, lists, tables, quotes, code, links, and a line of dashes as a rule.
 function renderChatBody(raw) {
-  return splitImages(raw).map(function (p) {
-    if (p.kind === 'img') return imageTag(p.value);
-    return applyEmoticons(esc(p.value));
-  }).join('');
-}
-function renderWallBody(raw) {
   return splitImages(raw).map(function (p) {
     if (p.kind === 'img') return imageTag(p.value);
     return renderMessage(p.value);
   }).join('');
+}
+function renderWallBody(raw) {
+  return renderChatBody(raw);
 }
 var pendingImage = {pm: '', room: '', wall: ''};
 function messageWithImage(which, text) {
@@ -1678,6 +2116,16 @@ function bindImage(which) {
   });
   document.getElementById(which + '-image-clear').addEventListener('click', function () { clearPending(which); });
 }
+// chatCopySource is the text a message Copy button writes to the clipboard.
+// Image payloads stay out: the marker is only for display and can be large.
+function chatCopySource(raw) {
+  var parts = splitImages(raw);
+  var bits = [];
+  for (var i = 0; i < parts.length; i++) {
+    if (parts[i].kind === 'text') bits.push(parts[i].value);
+  }
+  return bits.join('');
+}
 function fillMessages(el, msgs, emptyText) {
   var near = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
   if (!msgs || !msgs.length) {
@@ -1687,10 +2135,56 @@ function fillMessages(el, msgs, emptyText) {
   el.innerHTML = msgs.map(function (m) {
     var when = m.ts ? new Date(m.ts * 1000).toLocaleString() : '';
     var stamp = when ? '<time>' + esc(when) + '</time>' : '';
-    return '<div class="msg">' + avatarMarkup(m.from) + '<div class="body"><div class="who"><span>' + esc(authorName(m.from)) + '</span>' + stamp + '</div><div class="text">' + renderChatBody(m.text) + '</div></div></div>';
+    var src = chatCopySource(m.text);
+    var copy = '';
+    if (String(src).trim()) {
+      copy = '<button type="button" class="ghost copy-msg" data-copy="msg">' + esc(T.copy_msg || '') + '</button><textarea class="copy-src" hidden readonly>' + esc(src) + '</textarea>';
+    }
+    var body = '<div class="text rich">' + renderChatBody(m.text) + '</div>';
+    return '<div class="msg">' + avatarMarkup(m.from) + '<div class="body"><div class="msg-head"><div class="who"><span>' + esc(authorName(m.from)) + '</span>' + stamp + '</div>' + copy + '</div>' + body + '</div></div>';
   }).join('');
   if (near) el.scrollTop = el.scrollHeight;
 }
+// legacyCopy selects a temporary field. execCommand only copies that selection,
+// and some browsers refuse navigator.clipboard outside a secure context.
+function legacyCopy(text) {
+  var ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.top = '0';
+  ta.style.left = '-9999px';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  try { ta.setSelectionRange(0, text.length); } catch (err) {}
+  var done = false;
+  try { done = document.execCommand('copy'); } catch (err) { done = false; }
+  document.body.removeChild(ta);
+  return done;
+}
+function copyText(text) {
+  text = String(text == null ? '' : text);
+  function ok() { notice(T.copied || ''); }
+  function fail() { notice(T.copy_failed || ''); }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(ok, function () { if (legacyCopy(text)) ok(); else fail(); });
+    return;
+  }
+  if (legacyCopy(text)) ok(); else fail();
+}
+document.addEventListener('click', function (ev) {
+  var btn = ev.target.closest && ev.target.closest('[data-copy]');
+  if (!btn) return;
+  ev.preventDefault();
+  if (btn.getAttribute('data-copy') === 'code') {
+    var code = btn.parentNode && btn.parentNode.querySelector('code');
+    copyText(code ? code.textContent : '');
+    return;
+  }
+  var box = btn.parentNode && btn.parentNode.querySelector('textarea.copy-src');
+  copyText(box ? box.value : '');
+});
 function isCreator() {
   var cid = currentCommunity();
   var list = (state && state.communities) || [];
@@ -1698,6 +2192,26 @@ function isCreator() {
     if (list[i].id === cid) return !!list[i].creator;
   }
   return false;
+}
+function paintWallSync(cid) {
+  var dot = document.getElementById('wall-sync');
+  if (!dot) return;
+  if (!cid) { dot.hidden = true; return; }
+  var st = (state && state.wall_sync && state.wall_sync[cid]) || 'idle';
+  if (wallBusy && st === 'ok') st = 'wait';
+  var key = 'wall_sync_idle';
+  if (st === 'ok') key = 'wall_sync_ok';
+  else if (st === 'wait') key = 'wall_sync_wait';
+  else if (st === 'off') key = 'wall_sync_off';
+  var tip = T[key] || '';
+  dot.hidden = false;
+  dot.className = 'wall-sync' + (st === 'idle' ? '' : ' ' + st);
+  dot.setAttribute('data-tip', tip);
+  dot.setAttribute('aria-label', tip);
+}
+function showWallWait(on) {
+  var row = document.getElementById('wall-wait');
+  if (row) row.hidden = !on;
 }
 function botLLM() {
   var on = !!(state && state.ollama_up);
@@ -1778,6 +2292,7 @@ function paintChats() {
     loadEl.hidden = !loading;
     loadEl.textContent = T.wall_loading || '';
   }
+  paintWallSync(cid);
   var olderBtn = document.getElementById('wall-older');
   if (olderBtn) olderBtn.hidden = !(cid && state && state.wall_older && state.wall_older[cid]);
   var box = document.getElementById('wall-messages');
@@ -1902,6 +2417,11 @@ function wallLine(c) {
   var on = !!(state.wall_mod_only && state.wall_mod_only[c.id]);
   return '<span class="hook"><button type="button" class="info" data-tip="' + esc(T.wall_mod_only_help || '') + '">i</button> <label><input type="checkbox" data-wall-lock="' + esc(c.id) + '"' + (on ? ' checked' : '') + '> ' + esc(T.wall_mod_only || '') + '</label></span>';
 }
+function wordFilterLine(c) {
+  if (!c.creator) return '';
+  var on = !!(state.word_filter && state.word_filter[c.id]);
+  return '<span class="hook"><button type="button" class="info" data-tip="' + esc(T.word_filter_help || '') + '">i</button> <label><input type="checkbox" data-word-filter="' + esc(c.id) + '"' + (on ? ' checked' : '') + '> ' + esc(T.word_filter || '') + '</label></span>';
+}
 function paintSettings() {
   if (!state) return;
   var url = document.getElementById('server-url');
@@ -1938,7 +2458,7 @@ function paintSettings() {
   syncSelect(document.getElementById('ctx-community'), items, false);
   syncSelect(document.getElementById('share-community'), items, true);
   document.getElementById('community-list').innerHTML = (state.communities || []).map(function (c) {
-    return '<li><strong>' + esc(c.name) + '</strong> <span class="meta">' + esc(short(c.id)) + '</span> <a class="ghost" data-invite="' + esc(c.id) + '" href="/invite-file?id=' + encodeURIComponent(c.id) + '" download="' + esc(c.name) + '.f2finvite">' + esc(T.invite) + '</a> <button type="button" class="ghost" data-leave="' + esc(c.id) + '" data-name="' + esc(c.name) + '" data-creator="' + (c.creator ? '1' : '0') + '">' + esc(T.leave) + '</button>' + wallLine(c) + hookLine(c) + '</li>';
+    return '<li><strong>' + esc(c.name) + '</strong> <span class="meta">' + esc(short(c.id)) + '</span> <a class="ghost" data-invite="' + esc(c.id) + '" href="/invite-file?id=' + encodeURIComponent(c.id) + '" download="' + esc(c.name) + '.f2finvite">' + esc(T.invite) + '</a> <button type="button" class="ghost" data-leave="' + esc(c.id) + '" data-name="' + esc(c.name) + '" data-creator="' + (c.creator ? '1' : '0') + '">' + esc(T.leave) + '</button>' + wallLine(c) + wordFilterLine(c) + hookLine(c) + '</li>';
   }).join('') || '<li class="help">' + esc(T.no_community) + '</li>';
   paintModPolicy();
   document.getElementById('shared-list').innerHTML = (state.shared_dirs || []).map(function (d) {
@@ -2231,11 +2751,21 @@ document.getElementById('form-archive').addEventListener('submit', function (ev)
 document.getElementById('mod-community').addEventListener('change', fillModPolicy);
 document.getElementById('community-list').addEventListener('change', function (ev) {
   var box = ev.target.closest && ev.target.closest('[data-wall-lock]');
+  if (box) {
+    var id = box.getAttribute('data-wall-lock');
+    postJSON('/wall-post', {id: id, mod_only: box.checked}).then(function () {
+      if (!state.wall_mod_only) state.wall_mod_only = {};
+      state.wall_mod_only[id] = box.checked;
+      notice(T.saved);
+    }).catch(function (e) { box.checked = !box.checked; notice(e.message); });
+    return;
+  }
+  box = ev.target.closest && ev.target.closest('[data-word-filter]');
   if (!box) return;
-  var id = box.getAttribute('data-wall-lock');
-  postJSON('/wall-post', {id: id, mod_only: box.checked}).then(function () {
-    if (!state.wall_mod_only) state.wall_mod_only = {};
-    state.wall_mod_only[id] = box.checked;
+  var wid = box.getAttribute('data-word-filter');
+  postJSON('/word-filter', {id: wid, enabled: box.checked}).then(function () {
+    if (!state.word_filter) state.word_filter = {};
+    state.word_filter[wid] = box.checked;
     notice(T.saved);
   }).catch(function (e) { box.checked = !box.checked; notice(e.message); });
 });
@@ -2470,7 +3000,8 @@ function slashChoices(prefix) {
     ['/help', 'cmd_help'],
     ['/peers', 'cmd_peers'],
     ['/status', mod ? 'cmd_status_mod' : 'cmd_status'],
-    ['/diag', 'cmd_diag']
+    ['/diag', 'cmd_diag'],
+    ['/clear', 'cmd_clear']
   ];
   if (!mod) all.splice(3, 0, ['/claim', 'cmd_claim']);
   var p = String(prefix || '').toLowerCase();
@@ -2482,8 +3013,27 @@ function slashChoices(prefix) {
 }
 function isBotCommand(text) {
   var t = String(text || '').trim().toLowerCase();
-  if (t === '/help' || t === '/peers' || t === '/status' || t === '/diag') return true;
+  if (t === '/help' || t === '/peers' || t === '/status' || t === '/diag' || t === '/clear') return true;
   return t === '/claim' || t.indexOf('/claim ') === 0;
+}
+// botBusy stays on this page until POST /bot settles. The 2s poll must not
+// clear it: the reply is stored only after that call returns. One request
+// at a time, so a second click cannot start another generation.
+var botBusy = false;
+var botForm = null;
+function showBotWait(form, on) {
+  var rows = document.querySelectorAll('#form-pm .bot-wait, #form-room .bot-wait');
+  for (var i = 0; i < rows.length; i++) rows[i].hidden = true;
+  if (!on || !state || !state.ollama) return;
+  var row = form && form.querySelector('.bot-wait');
+  if (row) row.hidden = false;
+}
+function releaseBot(form) {
+  botBusy = false;
+  botForm = null;
+  showBotWait(form, false);
+  var submit = form && form.querySelector('button[data-t="send"]');
+  if (submit) submit.disabled = false;
 }
 function sendChat(which, form) {
   hideCmdPop();
@@ -2492,19 +3042,30 @@ function sendChat(which, form) {
   var text = messageWithImage(which, raw);
   if (!String(text || '').trim()) return;
   var done = function () { field.value = ''; clearPending(which); tick(); };
-  if (isBotCommand(raw)) {
+  var command = isBotCommand(raw);
+  var toBot = command || (which === 'pm' && selectedPM === 'bot');
+  if (botBusy && (toBot || form === botForm)) return;
+  if (toBot) {
     if (pendingImage[which]) { notice(T.image_no_bot); return; }
+    var clearing = String(raw || '').trim().toLowerCase() === '/clear';
+    botBusy = true;
+    botForm = form;
+    if (!clearing) showBotWait(form, true);
+    var submit = form.querySelector('button[data-t="send"]');
+    if (submit) submit.disabled = true;
+    var sent = raw;
     var stay = which === 'pm' && selectedPM === 'bot';
-    postJSON('/bot', {community: currentCommunity(), message: raw.trim()}).then(function () {
-      selectedPM = 'bot';
-      if (!stay) showTab('pm');
-      done();
-    }).catch(function (e) { notice(e.message); });
-    return;
-  }
-  if (which === 'pm' && selectedPM === 'bot') {
-    if (pendingImage.pm) { notice(T.image_no_bot); return; }
-    postJSON('/bot', {community: currentCommunity(), message: raw}).then(done).catch(function (e) { notice(e.message); });
+    postJSON('/bot', {community: currentCommunity(), message: command ? raw.trim() : raw}).then(function () {
+      if (field.value === sent) field.value = '';
+      clearPending(which);
+      if (command) {
+        selectedPM = 'bot';
+        if (!stay) showTab('pm');
+      }
+      tick();
+    }).catch(function (e) {
+      notice(e.message === 'context' ? (T.bot_context_kept || e.message) : e.message);
+    }).then(function () { releaseBot(form); });
     return;
   }
   var body = which === 'pm'
@@ -2595,6 +3156,7 @@ document.getElementById('wall-fmt').addEventListener('click', function (ev) {
     case 'codeblock': wrapSelection(el, tick + tick + tick + '\n', '\n' + tick + tick + tick); break;
     case 'quote': prefixLines(el, '> '); break;
     case 'list': prefixLines(el, '- '); break;
+    case 'table': insertTable(el); break;
     case 'spoiler': wrapSelection(el, '||', '||'); break;
     case 'link':
       var start = el.selectionStart, end = el.selectionEnd;
@@ -2617,17 +3179,37 @@ wallTextarea().addEventListener('keydown', function (ev) {
     else form.dispatchEvent(new Event('submit', {cancelable: true, bubbles: true}));
   }
 });
+var wallBusy = false;
 document.getElementById('form-wall').addEventListener('submit', function (ev) {
   ev.preventDefault();
+  if (wallBusy) return;
   if (wallLocked()) { notice(T.wall_locked || ''); return; }
   var field = composerText(ev.target);
   var text = messageWithImage('wall', field.value);
   if (!String(text || '').trim()) return;
-  postJSON('/wall', {community: currentCommunity(), text: text}).then(function () {
+  var form = ev.target;
+  var submit = form.querySelector('button[data-t="send"]');
+  wallBusy = true;
+  if (submit) submit.disabled = true;
+  if (state && state.ollama_up) showWallWait(true);
+  if (state) {
+    if (!state.wall_sync) state.wall_sync = {};
+    state.wall_sync[currentCommunity()] = 'wait';
+    paintWallSync(currentCommunity());
+  }
+  postJSON('/wall', {community: currentCommunity(), text: text}).then(function (body) {
     field.value = '';
     clearPending('wall');
     tick();
-  }).catch(function (e) { notice(e.message); });
+    notice(body === 'warn' ? (T.wall_warned || '') : '');
+  }).catch(function (e) {
+    var key = e.message === 'wall_blocked' ? 'wall_blocked' : (e.message === 'wall_review_down' ? 'wall_review_down' : '');
+    notice(key ? (T[key] || e.message) : e.message);
+  }).then(function () {
+    wallBusy = false;
+    showWallWait(false);
+    if (submit) submit.disabled = false;
+  });
 });
 document.getElementById('wall-older').addEventListener('click', function () {
   fetch('/wall-older?community=' + encodeURIComponent(currentCommunity())).then(function () { tick(); });

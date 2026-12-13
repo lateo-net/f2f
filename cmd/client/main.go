@@ -139,6 +139,8 @@ type Client struct {
 	modPolicy      map[string]communityPolicy
 	wallModOnly    map[string]bool   // community -> members cannot publish
 	wallAuthor     map[string]string // community -> moderator peer id
+	filterWords    bool              // server default for chat word lists; true until /v1/info says otherwise
+	wordFilter     map[string]string // community -> explicit "on" or "off"; absent follows filterWords
 	hookOn         map[string]bool   // last pull: the server still has a workflow address
 	hookPulling    atomic.Bool
 	indexMemory    string
@@ -147,6 +149,13 @@ type Client struct {
 	indexStarted   time.Time
 	indexPaused    atomic.Bool
 	wallLoading    map[string]bool
+	wallRev        map[string]uint64   // local edits since the process started
+	wallAck        map[string]uint64   // revision last confirmed by a server exchange
+	wallUp         map[string]bool     // last finished exchange succeeded
+	wallSeen       map[string]bool     // an exchange has finished at least once
+	wallPushN      map[string]int      // uploads still in flight
+	wallSentRev    map[string]uint64   // revision of the last accepted upload
+	wallSentSum    map[string][32]byte // ciphertext hash of that upload
 	wallHasOlder   map[string]bool     // community -> messages exist before the ones shown
 	wallSum        map[string][32]byte // last downloaded ciphertext, so an unchanged wall stays quiet
 	lastWallReact  time.Time
@@ -227,6 +236,7 @@ func NewClient() (*Client, error) {
 		wallLoading:   make(map[string]bool),
 		wallSum:       make(map[string][32]byte),
 		creatorOf:     make(map[string]bool),
+		filterWords:   true,
 		peerScores:    make(map[string]int64),
 		gitAutoWake:   make(chan struct{}, 1),
 		pm:            make(map[string][]ChatMsg),
@@ -1510,7 +1520,7 @@ func (c *Client) handleChat(from, communityID string, raw []byte) {
 	} else if len(text) > 5 && text[:5] == "CHAT " {
 		text = text[5:]
 	}
-	text = imageutil.SanitizeMessage(text)
+	text = c.maskChat(communityID, imageutil.SanitizeMessage(text))
 	if strings.TrimSpace(text) == "" {
 		return
 	}
@@ -1587,6 +1597,7 @@ func (c *Client) handleWall(from, communityID string, raw []byte) {
 	if len(c.wall[communityID]) > 2000 {
 		c.wall[communityID] = c.wall[communityID][len(c.wall[communityID])-2000:]
 	}
+	c.bumpWallRev(communityID)
 	c.mu.Unlock()
 	c.saveWall(communityID)
 	// push encrypted to server
@@ -1632,6 +1643,7 @@ func (c *Client) postWall(communityID, text string) error {
 		TS:   time.Now().Unix(),
 		PM:   false,
 	})
+	c.bumpWallRev(communityID)
 	c.mu.Unlock()
 	c.saveWall(communityID)
 	var secret string
@@ -1679,10 +1691,12 @@ func (c *Client) syncWall(communityID, secret string, offset int) {
 	url := fmt.Sprintf("%s/v1/wall?community_id=%s&offset=%d&limit=%d", c.config.ServerURL, communityID, offset, wallPageSize)
 	resp, err := httpClient.Get(url)
 	if err != nil {
+		c.noteWallMiss(communityID, offset)
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		c.noteWallMiss(communityID, offset)
 		return
 	}
 	var out struct {
@@ -1698,16 +1712,27 @@ func (c *Client) syncWall(communityID, secret string, offset int) {
 		c.mu.RUnlock()
 		if local > 0 {
 			c.pushWall(communityID, secret)
+		} else {
+			c.mu.Lock()
+			c.alignWallServer(communityID)
+			c.mu.Unlock()
 		}
 		return
 	}
 	blob, _ := base64.StdEncoding.DecodeString(out.Blob)
 	var all []ChatMsg
 	if err := index.DecryptWall(secret, blob, &all); err != nil {
+		c.noteWallMiss(communityID, offset)
 		return
 	}
 	sum := sha256.Sum256(blob)
 	c.mu.Lock()
+	// A message just added is still only local until this blob is the one we uploaded.
+	// Applying an older server copy here would hide that message and paint the dot green.
+	if !c.keepServerWall(communityID, sum) {
+		c.mu.Unlock()
+		return
+	}
 	if c.wallSum == nil {
 		c.wallSum = map[string][32]byte{}
 	}
@@ -1730,6 +1755,8 @@ func (c *Client) syncWall(communityID, secret string, offset int) {
 	} else {
 		delete(c.wallHasOlder, communityID)
 	}
+	// The slice on screen is this download, so it matches the server copy just read.
+	c.alignWallServer(communityID)
 	c.mu.Unlock()
 	c.saveWall(communityID)
 }
@@ -1779,6 +1806,7 @@ func (c *Client) reportWallMessage(communityID string, ts int64) error {
 		}
 		c.wall[communityID][i].Reported = true
 		c.wall[communityID][i].Reports++
+		c.bumpWallRev(communityID)
 		break
 	}
 	c.mu.Unlock()
@@ -1817,25 +1845,16 @@ func (c *Client) botReviewReported(communityID, secret string, ts int64) {
 	if text == "" {
 		return
 	}
-	body := map[string]string{
-		"text":         text,
-		"community_id": communityID,
-		"context":      "reported_wall_message",
-	}
-	b, _ := json.Marshal(body)
-	resp, err := http.Post(c.config.ServerURL+"/v1/moderate-text", "application/json", bytes.NewReader(b))
+	c.mu.RLock()
+	server := c.config.ServerURL
+	c.mu.RUnlock()
+	action, err := c.askWallReview(server, communityID, wallProse(text))
 	if err != nil {
 		log.Printf("LLM review failed: %v", err)
 		return
 	}
-	defer resp.Body.Close()
-	var out struct {
-		Action string `json:"action"`
-		Reason string `json:"reason"`
-	}
-	json.NewDecoder(resp.Body).Decode(&out)
-	log.Printf("LLM review of reported msg: action=%s reason=%s", out.Action, out.Reason)
-	if out.Action == "censor" || out.Action == "ban" {
+	log.Printf("LLM review of reported msg: action=%s", action)
+	if action == "censor" || action == "ban" {
 		c.deleteWallMessage(communityID, ts)
 		log.Printf("bot auto-deleted reported message in %s", communityID[:8])
 	}
@@ -1850,6 +1869,9 @@ func (c *Client) deleteWallMessage(communityID string, ts int64) error {
 		if m.TS != ts {
 			kept = append(kept, m)
 		}
+	}
+	if len(kept) != len(msgs) {
+		c.bumpWallRev(communityID)
 	}
 	c.wall[communityID] = kept
 	c.mu.Unlock()
@@ -1870,13 +1892,22 @@ func (c *Client) deleteWallMessage(communityID string, ts int64) error {
 	return nil
 }
 
+// wallConfirmDelay is how long the dot stays amber after an upload before the client reads the server copy back.
+// The page polls every 2 seconds, so the amber state has to outlast that first refresh.
+const wallConfirmDelay = 2 * time.Second
+
 // pushWall uploads the encrypted wall for one community.
+// A 204 does not turn the dot green: the next read-back does, once the stored blob matches this upload.
 func (c *Client) pushWall(communityID, secret string) {
+	rev := c.beginWallPush(communityID)
+	defer c.endWallPush(communityID)
 	c.mu.RLock()
 	msgs := append([]ChatMsg(nil), c.wall[communityID]...)
+	server := c.config.ServerURL
 	c.mu.RUnlock()
 	blob, err := index.EncryptWall(secret, msgs)
 	if err != nil {
+		c.finishWallExchange(communityID, rev, [32]byte{}, false)
 		return
 	}
 	ts := time.Now().Unix()
@@ -1891,7 +1922,25 @@ func (c *Client) pushWall(communityID, secret string) {
 		"public_key":   base64.StdEncoding.EncodeToString(c.identity.PublicKey),
 	}
 	jb, _ := json.Marshal(body)
-	http.Post(c.config.ServerURL+"/v1/wall", "application/json", bytes.NewReader(jb))
+	resp, err := httpClient.Post(server+"/v1/wall", "application/json", bytes.NewReader(jb))
+	ok := false
+	if err == nil && resp != nil {
+		resp.Body.Close()
+		ok = resp.StatusCode == http.StatusNoContent
+	}
+	sum := sha256.Sum256(blob)
+	c.finishWallExchange(communityID, rev, sum, ok)
+	if !ok {
+		id := communityID
+		if len(id) > 8 {
+			id = id[:8]
+		}
+		log.Printf("wall push %s failed", id)
+		return
+	}
+	time.AfterFunc(wallConfirmDelay, func() {
+		c.syncWall(communityID, secret, 0)
+	})
 }
 
 // saveWall writes one community wall next to the client config so a restart can show it
@@ -1938,7 +1987,7 @@ func (c *Client) loadWalls() {
 
 // broadcastChat sends a room message to connected peers and keeps a local copy.
 func (c *Client) broadcastChat(communityID, text string) error {
-	text = imageutil.SanitizeMessage(text)
+	text = c.maskChat(communityID, imageutil.SanitizeMessage(text))
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("message vide")
 	}
@@ -1977,12 +2026,14 @@ func (c *Client) sendPrivateFile(peerID, path string) error {
 	}
 	// offer
 	offer := fmt.Sprintf("FILEOFFER %s %d", filepath.Base(path), info.Size())
-	return c.sendPM(peerID, offer)
+	return c.sendPM("", peerID, offer)
 }
 
 // sendPM delivers a private message and keeps a local copy of it.
-func (c *Client) sendPM(peerID, text string) error {
-	text = imageutil.SanitizeMessage(text)
+// communityID picks the moderator's word-list choice. An empty id follows the server flag.
+// A file offer passes an empty id: the offer line is not a chat sentence.
+func (c *Client) sendPM(communityID, peerID, text string) error {
+	text = c.maskChat(communityID, imageutil.SanitizeMessage(text))
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("message vide")
 	}
@@ -2017,6 +2068,19 @@ func (c *Client) appendPM(peerID, from, text string) {
 	if len(c.pm[peerID]) > 200 {
 		c.pm[peerID] = c.pm[peerID][len(c.pm[peerID])-200:]
 	}
+}
+
+// clearBotChat drops the private thread with the assistant.
+// Other private threads, the room, and the wall stay. The messages were only in memory.
+func (c *Client) clearBotChat() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.pm, "bot")
+}
+
+// clearCommand reports the exact assistant command that empties its own thread.
+func clearCommand(msg string) bool {
+	return strings.EqualFold(strings.TrimSpace(msg), "/clear")
 }
 
 func (c *Client) dedupByHash(hits []SearchHit) []SearchHit {
@@ -2665,6 +2729,7 @@ func (c *Client) heartbeatLoop() {
 		c.refreshModerator()
 		c.refreshModPolicies()
 		c.refreshWallPosts()
+		c.refreshWordFilters()
 		c.refreshPeers()
 		c.mu.RLock()
 		up := c.serverOK
@@ -3214,8 +3279,21 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "unknown community", http.StatusBadRequest)
 				return
 			}
-			if err := c.postWall(cid, req.Text); err != nil {
+			warn, err := c.postReviewedWall(cid, req.Text)
+			if err != nil {
+				if errors.Is(err, errWallBlocked) {
+					writePlain(w, http.StatusBadRequest, errWallBlocked.Error())
+					return
+				}
+				if errors.Is(err, errWallReviewDown) {
+					writePlain(w, http.StatusServiceUnavailable, errWallReviewDown.Error())
+					return
+				}
 				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if warn {
+				writePlain(w, http.StatusOK, "warn")
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -3255,22 +3333,21 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "bad json", http.StatusBadRequest)
 			return
 		}
+		var cid string
+		c.mu.RLock()
+		for _, comm := range c.config.Communities {
+			if comm.Name == req.Community || comm.ID == req.Community {
+				cid = comm.ID
+				break
+			}
+		}
+		c.mu.RUnlock()
 		if req.To != "" {
-			if err := c.sendPM(req.To, req.Text); err != nil {
+			if err := c.sendPM(cid, req.To, req.Text); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
 		} else {
-			// find community ID
-			var cid string
-			c.mu.RLock()
-			for _, comm := range c.config.Communities {
-				if comm.Name == req.Community || comm.ID == req.Community {
-					cid = comm.ID
-					break
-				}
-			}
-			c.mu.RUnlock()
 			if cid == "" {
 				http.Error(w, "unknown community", http.StatusBadRequest)
 				return
@@ -3456,6 +3533,8 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 		c.handleModPolicy(w, r)
 	case "/wall-post":
 		c.handleWallPost(w, r)
+	case "/word-filter":
+		c.handleWordFilter(w, r)
 	case "/terms-accept":
 		c.handleTermsAccept(w, r)
 	case "/leave":
@@ -3554,6 +3633,35 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
+		if clearCommand(req.Message) {
+			c.clearBotChat()
+			c.mu.RLock()
+			server := c.config.ServerURL
+			lang := c.config.Language
+			var cid string
+			for _, comm := range c.config.Communities {
+				if comm.Name == req.Community || comm.ID == req.Community || req.Community == "" {
+					cid = comm.ID
+					break
+				}
+			}
+			if cid == "" && len(c.config.Communities) > 0 {
+				cid = c.config.Communities[0].ID
+			}
+			c.mu.RUnlock()
+			if cid != "" && server != "" {
+				// The window is already empty. The model context is empty only after the server confirms.
+				if err := client.DropBotMemory(server, cid, lang, c.identity); err != nil {
+					w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+					w.WriteHeader(http.StatusBadGateway)
+					_, _ = io.WriteString(w, "context")
+					return
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]string{"reply": ""})
+			return
+		}
 		var cid, commName, lang string
 		c.mu.RLock()
 		lang = c.config.Language
@@ -3570,6 +3678,9 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 		}
 		server := c.config.ServerURL
 		c.mu.RUnlock()
+		if !botCommand(req.Message) {
+			req.Message = c.maskChat(cid, req.Message)
+		}
 		var reply string
 		var commandRTT time.Duration
 		if cid == "" {
@@ -3591,6 +3702,7 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 		if isDiagQuery(req.Message) {
 			reply = strings.TrimRight(reply, "\n") + "\n" + c.localDiag(commandRTT)
 		}
+		reply = c.maskChat(cid, reply)
 		c.appendPM("bot", c.identity.ID, req.Message)
 		c.appendPM("bot", "bot", reply)
 		w.Header().Set("Content-Type", "application/json")
@@ -3751,10 +3863,10 @@ func (c *Client) localBot(lang, msg string) string {
 	}
 }
 
-// isDiagQuery reports a connection diagnostic, including the older free-text triggers.
+// isDiagQuery reports the connection diagnostic command.
+// A free-text question, even one that asks why, stays a question for the assistant.
 func isDiagQuery(msg string) bool {
-	lower := strings.ToLower(strings.TrimSpace(msg))
-	return lower == "/diag" || strings.Contains(lower, "connexion") || strings.Contains(lower, "pourquoi")
+	return strings.ToLower(strings.TrimSpace(msg)) == "/diag"
 }
 
 // localDiag adds the latency this client can measure and the links it holds.
@@ -3959,6 +4071,7 @@ func main() {
 	mux.HandleFunc("/hook", c.handleUI)
 	mux.HandleFunc("/mod-policy", c.handleUI)
 	mux.HandleFunc("/wall-post", c.handleUI)
+	mux.HandleFunc("/word-filter", c.handleUI)
 	mux.HandleFunc("/terms-accept", c.handleUI)
 	mux.HandleFunc("/transfer", c.handleUI)
 

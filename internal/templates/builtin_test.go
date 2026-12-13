@@ -1,6 +1,9 @@
 package templates
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestBuiltinsLeadTheList checks that light and dark are offered first
 // and that a server copy of the same id is not repeated.
@@ -25,6 +28,21 @@ func TestDarkCSSIsAccepted(t *testing.T) {
 	}
 	if _, _, err := Sanitize("", b.CSS); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(b.CSS, ".reacts button.mine { color: #e8eaed; background: #1e3a5f;") {
+		t.Fatal("dark theme should keep the reaction count readable")
+	}
+	if !strings.Contains(b.CSS, ".bot-wait { color: #e8eaed; }") || !strings.Contains(b.CSS, ".spin { border-color: #4a5260; border-top-color: #8ab4f8; }") {
+		t.Fatal("dark theme should keep the assistant wait line readable")
+	}
+	if !strings.Contains(b.CSS, ".rich th, .rich td { border-color: #4a5260; color: #e8eaed; }") || !strings.Contains(b.CSS, ".rich th { background: #1c1e22; }") {
+		t.Fatal("dark theme should keep assistant tables readable")
+	}
+	if !strings.Contains(b.CSS, ".rich hr, .doc hr { border-top-color: #4a5260; }") {
+		t.Fatal("dark theme should keep horizontal rules visible")
+	}
+	if !strings.Contains(b.CSS, ".tok-k { color: #8ab4f8; }") || !strings.Contains(b.CSS, ".tok-s { color: #81c995; }") || !strings.Contains(b.CSS, ".tok-c { color: #9aa0a6; }") {
+		t.Fatal("dark theme should keep code colors readable")
 	}
 	light, ok := Lookup("light")
 	if !ok || light.CSS != "" || light.Name != "light" {

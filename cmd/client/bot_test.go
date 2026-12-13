@@ -30,6 +30,27 @@ func TestLocalBotDropsFilesAndMemory(t *testing.T) {
 	if strings.Contains(c.localBot("", "/memory"), "mémoire des index") {
 		t.Fatal("/memory should no longer be a command")
 	}
+	if strings.Contains(c.localBot("", "pourquoi le partage est refusé"), "Diagnostic") {
+		t.Fatal("a question must not become a diagnostic")
+	}
+	if !strings.Contains(c.localBot("", "/diag"), "Diagnostic") {
+		t.Fatal("/diag should stay a diagnostic")
+	}
+	if !strings.Contains(help, "/clear") {
+		t.Fatal("/clear should be listed in the help")
+	}
+	c.appendPM("bot", "bot", "bonjour")
+	c.appendPM("bob", "bob", "salut")
+	c.clearBotChat()
+	if len(c.pm["bot"]) != 0 {
+		t.Fatal("the assistant thread should be empty")
+	}
+	if len(c.pm["bob"]) != 1 || c.pm["bob"][0].Text != "salut" {
+		t.Fatal("another conversation should stay")
+	}
+	if !clearCommand(" /Clear ") || clearCommand("/clear maintenant") {
+		t.Fatal("only the exact command clears the thread")
+	}
 	c.mu.Lock()
 	c.serverLatency = 40 * time.Millisecond
 	c.conns["abc"] = nil

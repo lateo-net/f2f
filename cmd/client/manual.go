@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"f2f"
 	"f2f/internal/i18n"
 
 	"github.com/yuin/goldmark"
@@ -37,9 +38,11 @@ type manualDoc struct {
 // readmeOrder is the repository introductions included in the documentation menu.
 var readmeOrder = []string{"README-FR.md", "README.md", "README-EN.md"}
 
-// manualMD renders project markdown. The table extension matches the guides'
-// pipe tables. Raw HTML stays escaped (goldmark's default).
-var manualMD = goldmark.New(goldmark.WithExtensions(extension.Table))
+// manualMD renders project markdown. Tables and strikethrough match the chat
+// and the wall. A line of dashes is a horizontal rule (CommonMark). A line of
+// equals signs under a paragraph is a level-1 title; on its own it is a rule.
+// Raw HTML stays escaped (goldmark's default).
+var manualMD = goldmark.New(goldmark.WithExtensions(extension.Table, extension.Strikethrough))
 
 // isManualRoot reports whether dir contains the user guide used as the project marker.
 func isManualRoot(dir string) bool {
@@ -180,7 +183,12 @@ func manualSortKey(title string) string {
 // project name. The three introductions share the heading "f2f", so they use
 // a language-specific label instead.
 func manualDisplayTitle(path, id, lang string) string {
-	cleaned := stripProjectName(manualTitle(path, ""))
+	return manualLabel(manualTitle(path, ""), id, lang)
+}
+
+// manualLabel turns a heading into the menu label for id.
+func manualLabel(heading, id, lang string) string {
+	cleaned := stripProjectName(heading)
 	switch id {
 	case "README-FR.md":
 		if cleaned == "" {
@@ -229,7 +237,12 @@ func manualTitle(path, fallback string) string {
 	defer f.Close()
 	buf := make([]byte, 8192)
 	n, _ := f.Read(buf)
-	for _, line := range strings.Split(string(buf[:n]), "\n") {
+	return manualTitleText(string(buf[:n]), fallback)
+}
+
+// manualTitleText returns the first Markdown heading in src, or fallback.
+func manualTitleText(src, fallback string) string {
+	for _, line := range strings.Split(src, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "# ") {
 			title := strings.TrimSpace(strings.TrimPrefix(line, "# "))
@@ -336,8 +349,59 @@ func renderManual(root, id string) (string, error) {
 			allowed[doc.ID] = true
 		}
 	}
+	return renderManualSource(id, src, allowed)
+}
+
+// equalsLine reports a paragraph whose only text is three or more '='.
+// A title followed by that line is already a heading, so it is left alone.
+// The text is not logged.
+func equalsLine(n ast.Node, src []byte) bool {
+	p, ok := n.(*ast.Paragraph)
+	if !ok || p.ChildCount() != 1 {
+		return false
+	}
+	chunk, ok := p.FirstChild().(*ast.Text)
+	if !ok || chunk.SoftLineBreak() {
+		return false
+	}
+	raw := strings.TrimSpace(string(chunk.Segment.Value(src)))
+	if len(raw) < 3 {
+		return false
+	}
+	for _, r := range raw {
+		if r != '=' {
+			return false
+		}
+	}
+	return true
+}
+
+// promoteEqualsRules turns a standalone line of '=' into a horizontal rule.
+// Chats and the wall do the same. A setext title stays a heading.
+func promoteEqualsRules(doc ast.Node, src []byte) {
+	var found []ast.Node
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if entering && equalsLine(n, src) {
+			found = append(found, n)
+		}
+		return ast.WalkContinue, nil
+	})
+	for _, n := range found {
+		parent := n.Parent()
+		if parent == nil {
+			continue
+		}
+		parent.InsertBefore(parent, n, ast.NewThematicBreak())
+		parent.RemoveChild(parent, n)
+	}
+}
+
+// renderManualSource turns guide markdown into an HTML fragment.
+// Relative links that stay on the allowlist open inside the Documentation tab.
+func renderManualSource(id string, src []byte, allowed map[string]bool) (string, error) {
 	reader := text.NewReader(src)
 	parsed := manualMD.Parser().Parse(reader)
+	promoteEqualsRules(parsed, src)
 	_ = ast.Walk(parsed, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
@@ -394,28 +458,69 @@ func manualLinkTarget(fromID, dest string, allowed map[string]bool) (string, boo
 	return joined, true
 }
 
+// listEmbeddedManual lists the guides compiled into the client.
+// It is used when no documentation directory sits beside the process.
+func listEmbeddedManual(lang string) ([]manualDoc, error) {
+	var out []manualDoc
+	for _, id := range guides.IDs() {
+		text, ok := guides.Read(id)
+		if !ok {
+			continue
+		}
+		out = append(out, manualDoc{ID: id, Title: manualLabel(manualTitleText(text, ""), id, lang)})
+	}
+	if len(out) == 0 {
+		return nil, errManualDenied
+	}
+	sortManual(out)
+	return out, nil
+}
+
+// renderEmbeddedManual renders one compiled guide.
+func renderEmbeddedManual(id string) (string, error) {
+	cleaned, ok := cleanManualID(id)
+	if !ok {
+		return "", errManualDenied
+	}
+	allowed := map[string]bool{}
+	found := false
+	for _, each := range guides.IDs() {
+		allowed[each] = true
+		if each == cleaned {
+			found = true
+		}
+	}
+	if !found {
+		return "", errManualDenied
+	}
+	text, ok := guides.Read(cleaned)
+	if !ok {
+		return "", errManualDenied
+	}
+	return renderManualSource(cleaned, []byte(text), allowed)
+}
+
 // handleManual serves the guide list, or one rendered guide when id is set.
+// Files beside the process win. The copy compiled into the client is the fallback,
+// so the tab still works when the program is installed without the repository.
 func (c *Client) handleManual(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "GET only", http.StatusMethodNotAllowed)
 		return
 	}
-	root, ok := manualRoot()
+	root, onDisk := manualRoot()
 	id := r.URL.Query().Get("id")
-	if !ok {
-		if id != "" {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte("[]"))
-		return
-	}
 	if id == "" {
 		c.mu.RLock()
 		lang := c.config.Language
 		c.mu.RUnlock()
-		list, err := listManual(root, lang)
+		var list []manualDoc
+		var err error
+		if onDisk {
+			list, err = listManual(root, lang)
+		} else {
+			list, err = listEmbeddedManual(lang)
+		}
 		if err != nil {
 			http.Error(w, "unavailable", http.StatusInternalServerError)
 			return
@@ -424,7 +529,13 @@ func (c *Client) handleManual(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(list)
 		return
 	}
-	html, err := renderManual(root, id)
+	var html string
+	var err error
+	if onDisk {
+		html, err = renderManual(root, id)
+	} else {
+		html, err = renderEmbeddedManual(id)
+	}
 	if err != nil {
 		http.Error(w, "not found", http.StatusNotFound)
 		return

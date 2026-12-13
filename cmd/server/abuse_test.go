@@ -190,6 +190,39 @@ func TestBotHelpFollowsLanguage(t *testing.T) {
 	if !strings.Contains(plain, "/help") || strings.Contains(plain, "questions simples") {
 		t.Fatalf("fallback should only point at /help, got %q", plain)
 	}
+	why := s.handleBotMessage("cid", "alice", "pourquoi le partage est refusé", "fr_FR")
+	if strings.Contains(why, "Diagnostic") {
+		t.Fatalf("a question must not become a diagnostic: %q", why)
+	}
+	s.botMemory["alice"] = []string{"User: secret ancien", "Bot: oui"}
+	s.botMemory["bob"] = []string{"User: reste"}
+	if got := s.handleBotMessage("cid", "alice", "/clear", "fr_FR"); got != "" {
+		t.Fatalf("/clear should not answer: %q", got)
+	}
+	if _, ok := s.botMemory["alice"]; ok {
+		t.Fatal("/clear should drop this peer's assistant memory")
+	}
+	if len(s.botMemory["bob"]) != 1 || s.botMemory["bob"][0] != "User: reste" {
+		t.Fatal("/clear should leave another peer's context in place")
+	}
+	// A reply that started before /clear must not rebuild the context.
+	s.botMemory["alice"] = []string{"User: secret ancien"}
+	epoch := s.botEpoch["alice"]
+	s.forgetAssistantContext("alice")
+	if s.keepBotReply("alice", "je m'en souviens", epoch) {
+		t.Fatal("an in-flight reply should not restore a cleared context")
+	}
+	if _, ok := s.botMemory["alice"]; ok {
+		t.Fatal("the cleared context should stay empty")
+	}
+	next := s.handleBotMessage("cid", "alice", "nouveau sujet", "fr_FR")
+	if strings.Contains(next, "secret") {
+		t.Fatalf("the next reply should not quote the cleared turn: %q", next)
+	}
+	kept := strings.Join(s.botMemory["alice"], "\n")
+	if strings.Contains(kept, "secret") || strings.Contains(kept, "oui") || !strings.Contains(kept, "nouveau sujet") {
+		t.Fatalf("the next prompt context should be only the new turn, got %q", kept)
+	}
 }
 
 // TestBotDiagReportsFreshness counts a recent heartbeat and a late one.
@@ -502,7 +535,7 @@ func TestOllamaStartupLog(t *testing.T) {
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
-	logOllamaStartup(bot.New("", "llama3.2"))
+	logOllamaStartup(bot.New("", "neural-chat:7b"))
 	if !strings.Contains(buf.String(), "[config] ollama not configured") {
 		t.Fatalf("missing URL: %q", buf.String())
 	}

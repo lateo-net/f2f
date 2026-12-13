@@ -13,10 +13,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"f2f/internal/i18n"
 )
 
 const (
@@ -30,6 +33,8 @@ const (
 	maxGitRemoteLen  = 300
 	maxGitBranchLen  = 80
 	maxGitOutput     = 400
+	maxGitSubject    = 120
+	gitCheckRef      = "refs/f2f-check/tip"
 )
 
 // gitUpdateMu allows a single update at a time. A second request is refused
@@ -503,6 +508,7 @@ func (c *Client) runGitCheck() {
 	on := c.config.GitAutoCheck
 	remote := c.config.GitRemote
 	branch := c.config.GitBranch
+	lang := c.config.Language
 	tooSoon := !c.lastGitCheck.IsZero() && time.Since(c.lastGitCheck) < gitUpdateGap
 	c.mu.RUnlock()
 	if !on || tooSoon {
@@ -519,7 +525,7 @@ func (c *Client) runGitCheck() {
 	c.mu.Lock()
 	c.lastGitCheck = time.Now()
 	c.mu.Unlock()
-	c.setGitCheck(checkDeclaredGit(remote, branch))
+	c.setGitCheck(checkDeclaredGit(lang, remote, branch))
 }
 
 // setGitCheck keeps the last comparison note for the settings page.
@@ -529,8 +535,18 @@ func (c *Client) setGitCheck(note string) {
 	c.mu.Unlock()
 }
 
+// gitTip is the ahead/behind count and the two latest subjects.
+// Ahead is how many local commits the remote does not have.
+// Behind is how many remote commits the local branch does not have.
+type gitTip struct {
+	Ahead  int
+	Behind int
+	Local  string
+	Remote string
+}
+
 // checkDeclaredGit compares the declared branch with HEAD and does not write the checkout.
-func checkDeclaredGit(remote, branch string) string {
+func checkDeclaredGit(lang, remote, branch string) string {
 	remote, err := cleanGitRemote(remote, false)
 	if err != nil {
 		return err.Error()
@@ -543,38 +559,90 @@ func checkDeclaredGit(remote, branch string) string {
 	if err != nil {
 		return err.Error()
 	}
-	ahead, err := gitAhead(root, remote, branch, false)
+	tip, err := compareGit(root, remote, branch, false)
 	if err != nil {
 		return err.Error()
 	}
-	if ahead {
-		return "une mise à jour est disponible"
+	return formatGitCheck(lang, tip)
+}
+
+// formatGitCheck builds the settings note: at most three lines.
+// The first line is the count. The next lines are the commit subjects.
+// When both sides are the same commit, one subject line is enough.
+func formatGitCheck(lang string, tip gitTip) string {
+	local := gitSubject(lang, tip.Local)
+	remote := gitSubject(lang, tip.Remote)
+	if tip.Ahead == 0 && tip.Behind == 0 {
+		return i18n.T(lang, "git_check_same") + "\n" + strings.ReplaceAll(i18n.T(lang, "git_check_last"), "{msg}", local)
 	}
-	return "déjà à jour"
+	var status string
+	switch {
+	case tip.Ahead > 0 && tip.Behind > 0:
+		status = strings.ReplaceAll(i18n.T(lang, "git_check_both"), "{ahead}", strconv.Itoa(tip.Ahead))
+		status = strings.ReplaceAll(status, "{behind}", strconv.Itoa(tip.Behind))
+	case tip.Behind > 0:
+		status = strings.ReplaceAll(i18n.T(lang, "git_check_behind"), "{n}", strconv.Itoa(tip.Behind))
+	default:
+		status = strings.ReplaceAll(i18n.T(lang, "git_check_ahead"), "{n}", strconv.Itoa(tip.Ahead))
+	}
+	localLine := strings.ReplaceAll(i18n.T(lang, "git_check_local"), "{msg}", local)
+	remoteLine := strings.ReplaceAll(i18n.T(lang, "git_check_remote"), "{msg}", remote)
+	return status + "\n" + localLine + "\n" + remoteLine
+}
+
+// gitSubject keeps a commit subject on one short line.
+// A newline or a control character must not add a fourth line to the note.
+func gitSubject(lang, subject string) string {
+	subject = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, subject)
+	subject = strings.Join(strings.Fields(subject), " ")
+	if subject == "" {
+		return i18n.T(lang, "git_check_nomsg")
+	}
+	if utf8.RuneCountInString(subject) <= maxGitSubject {
+		return subject
+	}
+	return string([]rune(subject)[:maxGitSubject-1]) + "…"
 }
 
 // gitAhead reports whether the remote branch tip is a different commit from HEAD.
 // allowFile is for tests that point at a local directory. The worktree is not changed.
 func gitAhead(root, remote, branch string, allowFile bool) (bool, error) {
-	remote, err := cleanGitRemote(remote, allowFile)
+	tip, err := compareGit(root, remote, branch, allowFile)
 	if err != nil {
 		return false, err
+	}
+	return tip.Ahead > 0 || tip.Behind > 0, nil
+}
+
+// compareGit counts commits on each side and reads the latest subject.
+// Identical tips stop after ls-remote. A different tip is fetched into
+// refs/f2f-check/tip, then that ref is deleted. FETCH_HEAD, origin, HEAD,
+// and the worktree are left as they were.
+func compareGit(root, remote, branch string, allowFile bool) (gitTip, error) {
+	remote, err := cleanGitRemote(remote, allowFile)
+	if err != nil {
+		return gitTip{}, err
 	}
 	branch, err = cleanGitBranch(branch)
 	if err != nil {
-		return false, err
+		return gitTip{}, err
 	}
 	if _, err := exec.LookPath("git"); err != nil {
-		return false, errors.New("git introuvable")
+		return gitTip{}, errors.New("git introuvable")
 	}
 	hooks, err := os.MkdirTemp("", "f2f-hooks-")
 	if err != nil {
-		return false, err
+		return gitTip{}, err
 	}
 	defer os.RemoveAll(hooks)
 	cfg, err := os.CreateTemp("", "f2f-gitconfig-")
 	if err != nil {
-		return false, err
+		return gitTip{}, err
 	}
 	cfg.Close()
 	defer os.Remove(cfg.Name())
@@ -583,17 +651,62 @@ func gitAhead(root, remote, branch string, allowFile bool) (bool, error) {
 	defer cancel()
 	local, err := runGit(ctx, root, allowFile, hooks, cfg.Name(), "rev-parse", "HEAD")
 	if err != nil {
-		return false, err
+		return gitTip{}, err
+	}
+	if !isGitHash(local) {
+		return gitTip{}, errors.New("mise à jour impossible")
 	}
 	out, err := runGit(ctx, root, allowFile, hooks, cfg.Name(), "ls-remote", remote, "refs/heads/"+branch)
 	if err != nil {
-		return false, err
+		return gitTip{}, err
 	}
 	hash, err := remoteHead(out)
 	if err != nil {
-		return false, err
+		return gitTip{}, err
 	}
-	return hash != strings.TrimSpace(local), nil
+	localSubject, err := runGit(ctx, root, allowFile, hooks, cfg.Name(), "log", "-1", "--format=%s", local)
+	if err != nil {
+		return gitTip{}, err
+	}
+	if hash == local {
+		return gitTip{Local: localSubject, Remote: localSubject}, nil
+	}
+	// The destination ref is fixed. The branch name only selects what to download.
+	if _, err := runGit(ctx, root, allowFile, hooks, cfg.Name(), "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", remote, "refs/heads/"+branch+":"+gitCheckRef); err != nil {
+		deleteGitCheckRef(root, allowFile, hooks, cfg.Name())
+		return gitTip{}, err
+	}
+	defer deleteGitCheckRef(root, allowFile, hooks, cfg.Name())
+	behindText, err := runGit(ctx, root, allowFile, hooks, cfg.Name(), "rev-list", "--count", local+".."+hash)
+	if err != nil {
+		return gitTip{}, err
+	}
+	aheadText, err := runGit(ctx, root, allowFile, hooks, cfg.Name(), "rev-list", "--count", hash+".."+local)
+	if err != nil {
+		return gitTip{}, err
+	}
+	behind, err := strconv.Atoi(behindText)
+	if err != nil {
+		return gitTip{}, errors.New("mise à jour impossible")
+	}
+	ahead, err := strconv.Atoi(aheadText)
+	if err != nil {
+		return gitTip{}, errors.New("mise à jour impossible")
+	}
+	remoteSubject, err := runGit(ctx, root, allowFile, hooks, cfg.Name(), "log", "-1", "--format=%s", hash)
+	if err != nil {
+		return gitTip{}, err
+	}
+	return gitTip{Ahead: ahead, Behind: behind, Local: localSubject, Remote: remoteSubject}, nil
+}
+
+// deleteGitCheckRef removes the temporary tip used to count commits.
+// A missing ref is ignored. A fresh context is used so a timed-out fetch
+// still gets cleaned up.
+func deleteGitCheckRef(root string, allowFile bool, hooks, cfg string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_, _ = runGit(ctx, root, allowFile, hooks, cfg, "update-ref", "-d", gitCheckRef)
 }
 
 // remoteHead reads the first hash from git ls-remote output.

@@ -36,6 +36,93 @@ func TestChatImageFormatsAndEmoticons(t *testing.T) {
 	if !strings.Contains(homePage, "cmd_claim") || !strings.Contains(homePage, "if (!mod)") {
 		t.Fatal("claim should be offered only when this peer is not the moderator")
 	}
+	if !strings.Contains(homePage, "cmd_clear") || !strings.Contains(homePage, "t === '/clear'") || !strings.Contains(homePage, "if (!clearing) showBotWait") {
+		t.Fatal("/clear should be offered and should not show the wait line")
+	}
+	if !strings.Contains(homePage, "var wallBusy") || !strings.Contains(homePage, "wall_blocked") || !strings.Contains(homePage, "wall_review_down") || !strings.Contains(homePage, "body === 'warn'") || !strings.Contains(homePage, `id="wall-sync"`) {
+		t.Fatal("wall review should lock the button and map the server tokens")
+	}
+	if !strings.Contains(homePage, "e.message === 'context'") || !strings.Contains(homePage, "T.bot_context_kept") {
+		t.Fatal("/clear should say when the model context was not reset")
+	}
+}
+
+// TestBotWaitLocksTheComposer checks that a bot request shows a wait line
+// and that the same composer cannot send again until that request ends.
+func TestBotWaitLocksTheComposer(t *testing.T) {
+	if strings.Count(homePage, `class="bot-wait" hidden`) != 2 {
+		t.Fatal("want a wait line on private chat and the room")
+	}
+	if !strings.Contains(homePage, `id="wall-wait"`) || !strings.Contains(homePage, "if (state && state.ollama_up) showWallWait(true)") {
+		t.Fatal("the wall wait line should show only when the model will review the post")
+	}
+	if !strings.Contains(homePage, "#form-pm .bot-wait, #form-room .bot-wait") {
+		t.Fatal("the chat wait lines must not hide the wall one")
+	}
+	if !strings.Contains(homePage, "var botBusy = false") || !strings.Contains(homePage, "if (botBusy && (toBot || form === botForm)) return;") {
+		t.Fatal("a second bot message must wait for the first")
+	}
+	if !strings.Contains(homePage, "function showBotWait") || !strings.Contains(homePage, "!state.ollama") {
+		t.Fatal("the wait line should show only while Ollama is configured")
+	}
+	if !strings.Contains(homePage, "postJSON('/send'") {
+		t.Fatal("ordinary messages must still use /send")
+	}
+	if !strings.Contains(homePage, "function releaseBot") {
+		t.Fatal("the lock must be released when the request ends")
+	}
+}
+
+// TestBotReplyIsFormatted checks that a bot message uses the rich renderer
+// and that other people's messages stay plain text.
+func TestBotReplyIsFormatted(t *testing.T) {
+	if strings.Contains(homePage, "renderMessage(m.text, true)") || strings.Contains(homePage, "m.from === 'bot'\n      ?") {
+		t.Fatal("formatting should not be limited to the assistant")
+	}
+	if !strings.Contains(homePage, `class="text rich">' + renderChatBody(m.text)`) || !strings.Contains(homePage, "function renderWallBody") || !strings.Contains(homePage, "return renderChatBody(raw)") {
+		t.Fatal("chats and the wall should share one formatted renderer")
+	}
+	if !strings.Contains(homePage, `data-copy="msg"`) || !strings.Contains(homePage, `data-copy="code"`) || !strings.Contains(homePage, "function chatCopySource") {
+		t.Fatal("chat messages and code blocks should have a copy button")
+	}
+	if !strings.Contains(homePage, "T.copy_msg") || !strings.Contains(homePage, "T.copy_code") || !strings.Contains(homePage, "T.copied") || !strings.Contains(homePage, "T.copy_failed") {
+		t.Fatal("copy buttons should use locale strings")
+	}
+	if !strings.Contains(homePage, "function highlightCode") || !strings.Contains(homePage, "var codeColorCap = 16000") || !strings.Contains(homePage, "code.textContent") {
+		t.Fatal("fenced code should be colored without changing the copied text")
+	}
+	if !strings.Contains(homePage, ".tok-k") || !strings.Contains(homePage, ".tok-s") || !strings.Contains(homePage, ".tok-c") || !strings.Contains(homePage, "'tok-k'") {
+		t.Fatal("code colors need token classes")
+	}
+	if !strings.Contains(homePage, `class="text rich"`) || !strings.Contains(homePage, `.msg .text.rich { white-space: normal; }`) {
+		t.Fatal("formatted replies need the rich text rules")
+	}
+	if !strings.Contains(homePage, "function isHeading") || !strings.Contains(homePage, "function isRule") || !strings.Contains(homePage, "function isEqualsLine") || !strings.Contains(homePage, "<hr>") {
+		t.Fatal("a line of dashes or equals signs should become a horizontal rule")
+	}
+	if !strings.Contains(homePage, "'<h1>' + prev.slice(3, -4) + '</h1>'") {
+		t.Fatal("an equals line under a paragraph should make a level-1 title")
+	}
+	if !strings.Contains(homePage, ".rich hr, .doc hr") {
+		t.Fatal("the rule should be visible in messages and in the guides")
+	}
+	if !strings.Contains(homePage, "function isTableStart") || !strings.Contains(homePage, "<table>") || !strings.Contains(homePage, ".rich table") {
+		t.Fatal("pipe tables should render in chats and on the wall")
+	}
+	if strings.Contains(homePage, "if (!headings) return false") {
+		t.Fatal("tables and titles should not be reserved to the assistant")
+	}
+	if !strings.Contains(homePage, `data-fmt="table"`) || !strings.Contains(homePage, "function insertTable") || !strings.Contains(homePage, "case 'table': insertTable(el)") {
+		t.Fatal("the wall format bar should insert a markdown table")
+	}
+	if !strings.Contains(homePage, "var maxRows = 20") || !strings.Contains(homePage, "var maxCols = 8") {
+		t.Fatal("a pasted table should stay within a small row and column cap")
+	}
+	br := strings.Index(homePage, `&lt;br\s*\/?&gt;`)
+	restore := strings.Index(homePage, `saved[Number(i)]`)
+	if br < 0 || restore < 0 || br > restore {
+		t.Fatal("a literal br should become a line break, and one inside code should stay text")
+	}
 }
 
 // TestRemoveImageStaysHiddenUntilPrepared checks that the remove control

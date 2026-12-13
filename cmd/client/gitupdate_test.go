@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // TestCleanGitRemoteAndBranch checks the remote and branch filters.
@@ -203,6 +204,96 @@ func TestGitAheadLeavesTheWorktree(t *testing.T) {
 	if err != nil || string(body) != "v1\n" {
 		t.Fatalf("body %q err %v", body, err)
 	}
+}
+
+// TestGitCompareNote checks the three-line summary and that the checkout stays put.
+func TestGitCompareNote(t *testing.T) {
+	if !strings.Contains(homePage, "#git-status { white-space: pre-line; }") {
+		t.Fatal("the git note should keep its line breaks")
+	}
+	same := formatGitCheck("fr_FR", gitTip{Local: "v1\nencore", Remote: "v1\nencore"})
+	if strings.Count(same, "\n") != 1 || !strings.Contains(same, "Déjà à jour.") || !strings.Contains(same, "Dernier commit : v1 encore") {
+		t.Fatalf("same: %q", same)
+	}
+	behind := formatGitCheck("en_US", gitTip{Behind: 2, Local: "", Remote: "remote"})
+	if strings.Count(behind, "\n") != 2 || !strings.Contains(behind, "2 commit(s) behind") || !strings.Contains(behind, "Local: (no message)") || !strings.Contains(behind, "Remote: remote") {
+		t.Fatalf("behind: %q", behind)
+	}
+	if n := utf8.RuneCountInString(gitSubject("fr_FR", strings.Repeat("a", 200))); n != maxGitSubject {
+		t.Fatalf("subject len %d", n)
+	}
+
+	origin, work := gitPair(t)
+	head := gitOutput(t, work, "rev-parse", "HEAD")
+	fetchBefore, _ := os.ReadFile(filepath.Join(work, ".git", "FETCH_HEAD"))
+	tip, err := compareGit(work, origin, "main", true)
+	if err != nil || tip.Ahead != 0 || tip.Behind != 0 || tip.Local != "v1" {
+		t.Fatalf("tip=%+v err=%v", tip, err)
+	}
+	assertGitUntouched(t, work, head, fetchBefore)
+
+	if err := os.WriteFile(filepath.Join(origin, "hello.txt"), []byte("v2\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, origin, "add", "hello.txt")
+	gitTest(t, origin, "commit", "-m", "v2")
+	tip, err = compareGit(work, origin, "main", true)
+	if err != nil || tip.Ahead != 0 || tip.Behind != 1 || tip.Local != "v1" || tip.Remote != "v2" {
+		t.Fatalf("tip=%+v err=%v", tip, err)
+	}
+	note := formatGitCheck("fr_FR", tip)
+	if strings.Count(note, "\n") != 2 || !strings.Contains(note, "En retard de 1 commit(s)") || !strings.Contains(note, "Local : v1") || !strings.Contains(note, "Distant : v2") {
+		t.Fatalf("note %q", note)
+	}
+	body, err := os.ReadFile(filepath.Join(work, "hello.txt"))
+	if err != nil || string(body) != "v1\n" {
+		t.Fatalf("body %q err %v", body, err)
+	}
+	assertGitUntouched(t, work, head, fetchBefore)
+
+	gitTest(t, work, "commit", "--allow-empty", "-m", "chez moi")
+	head = gitOutput(t, work, "rev-parse", "HEAD")
+	tip, err = compareGit(work, origin, "main", true)
+	if err != nil || tip.Ahead != 1 || tip.Behind != 1 || tip.Local != "chez moi" || tip.Remote != "v2" {
+		t.Fatalf("diverged tip=%+v err=%v", tip, err)
+	}
+	both := formatGitCheck("fr_FR", tip)
+	if strings.Count(both, "\n") != 2 || !strings.Contains(both, "En avance de 1 commit(s) et en retard de 1 commit(s)") {
+		t.Fatalf("both %q", both)
+	}
+	assertGitUntouched(t, work, head, fetchBefore)
+}
+
+// assertGitUntouched checks that a comparison did not move HEAD, FETCH_HEAD, origin, or the temporary ref.
+func assertGitUntouched(t *testing.T, work, head string, fetchBefore []byte) {
+	t.Helper()
+	if gitOutput(t, work, "rev-parse", "HEAD") != head {
+		t.Fatal("HEAD moved")
+	}
+	if gitOutput(t, work, "remote") != "origin" {
+		t.Fatal("a remote was added")
+	}
+	fetchAfter, _ := os.ReadFile(filepath.Join(work, ".git", "FETCH_HEAD"))
+	if string(fetchAfter) != string(fetchBefore) {
+		t.Fatal("FETCH_HEAD changed")
+	}
+	cmd := exec.Command("git", "show-ref", "--verify", "--quiet", gitCheckRef)
+	cmd.Dir = work
+	if err := cmd.Run(); err == nil {
+		t.Fatal("the temporary ref was left behind")
+	}
+}
+
+// gitOutput returns trimmed git stdout.
+func gitOutput(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // TestGitAutoCheckOffByDefault stores the checkbox only after it is turned on.

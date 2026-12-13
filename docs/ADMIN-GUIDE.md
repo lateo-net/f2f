@@ -1,6 +1,6 @@
 # Guide administrateur f2f
 
-Ce document s’adresse à la personne qui déploie et administre le serveur f2f.
+Ce document s’adresse à la personne qui déploie et administre le serveur f2f. f2f signifie friend to friend (d’ami à ami), et non face to face.
 
 ## Rôle de l’admin
 
@@ -34,11 +34,12 @@ Aucun flag métier n’est nécessaire (seul `-config` ou `F2F_CONFIG`).
   "listen": ":8080",
   "db": "/var/lib/f2f/f2f.db",
   "ollama_url": "http://127.0.0.1:11434",
-  "ollama_model": "neural-chat",
+  "ollama_model": "neural-chat:7b",
   "mod_level": "warn",
   "index_ttl_hours": 48,
   "max_clients": 32,
   "allow_create": true,
+  "filter_words": true,
   "blocklist": "/etc/f2f/blocklist.txt",
   "auto_bluetack_level1": false,
   "blocklists": []
@@ -135,6 +136,14 @@ Dès **80 %** de ce budget, le serveur l’écrit dans ses logs (puis au plus to
 
 Désactivé par défaut. Si c’est activé, un message du mur qu’un membre signale est envoyé à l’assistant du serveur (Ollama, si configuré). Le client n’a pas ce réglage : le mur est chiffré, donc seul le client qui signale peut transmettre le texte, et il le fait uniquement parce que le serveur l’exige.
 
+### Filtre de mots dans les chats
+
+```json
+"filter_words": false
+```
+
+Activé si la clé est absente. `false` demande aux clients de ne pas masquer les grossièretés du salon, du chat privé et de l’assistant. Le modérateur d’une communauté peut imposer l’inverse depuis sa liste de communautés : sa case l’emporte, dans les deux sens. Le journal de démarrage dit `[config] word filter on` ou `off`. `GET /v1/info` publie `filter_words`. Le texte des messages n’est pas journalisé : le masquage se fait dans le client. Quand un mot est remplacé, le client ajoute une ligne en italique qui le dit.
+
 ## Modération
 
 ### Actions de modération (créateur)
@@ -154,19 +163,21 @@ Un membre peut quitter (`POST /v1/community/leave`, payload signé `leave`). S�
 
 ## Bot Ollama (expérimental)
 
-L’intégration Ollama est **expérimentale**. Elle est entièrement optionnelle : sans `ollama_url`, le bot reste présent mais sans capacités LLM. Au démarrage, dans le bloc de configuration, le journal dit `[config] ollama not configured` s’il n’y a pas d’adresse, `[config] ollama ok` avec l’adresse et le modèle si le service répond, ou `[config] ollama not responding` si l’adresse est là mais le service ne répond pas. La ligne `[config] text moderation` est le filtrage des textes (`off`, `warn`, `censor`, `ban`). `off` n’évalue rien. Avec un endpoint, l’évaluation passe par Ollama (`via ollama`). Sans endpoint, elle utilise une courte liste de mots-clés (`via keywords`). Quand le service répondait au démarrage, le serveur le revérifie chaque minute. Il écrit `ollama: unreachable` quand il cesse de répondre, puis `ollama: reachable again` quand il répond de nouveau. `/status` suit le même état (`Ollama : en échec` ou l’adresse).
+L’intégration Ollama est **expérimentale**. Elle est entièrement optionnelle : sans `ollama_url`, le bot reste présent mais sans capacités LLM. `ollama_model` est le nom que connaît Ollama. Sans cette clé, le serveur demande `neural-chat:7b`. Un essai peut nommer un petit modèle, par exemple `ministral-3:3b`. En production, `neural-chat:7b` convient, ainsi qu’un modèle plus grand (jusqu’à environ 20 milliards de paramètres) si sa fenêtre de contexte couvre le prompt. Au démarrage, dans le bloc de configuration, le journal dit `[config] ollama not configured` s’il n’y a pas d’adresse, `[config] ollama ok` avec l’adresse et le modèle si le service répond, ou `[config] ollama not responding` si l’adresse est là mais le service ne répond pas. La ligne `[config] text moderation` est le filtrage des textes (`off`, `warn`, `censor`, `ban`). `off` n’évalue rien. Avec un endpoint, l’évaluation passe par Ollama (`via ollama`). Sans endpoint, elle utilise une courte liste de mots-clés (`via keywords`). Quand le service répondait au démarrage, le serveur le revérifie chaque minute. Il écrit `ollama: unreachable` quand il cesse de répondre, puis `ollama: reachable again` quand il répond de nouveau. `/status` suit le même état (`Ollama : en échec` ou l’adresse).
 
 Quand elle est activée :
-- Assistance conversationnelle
+- Assistance conversationnelle. Le modèle reçoit, en entier, au plus deux sections des guides compilés dans le serveur qui correspondent à la question (guide utilisateur, installation du client, webhooks ; guide du modérateur si l’auteur est modérateur). Le guide administrateur n’est pas envoyé au modèle. Ces sections servent aux questions sur f2f. Une autre question reçoit une réponse normale, sans être ramenée vers les guides. Pour f2f, une commande absente du passage n’est pas inventée.
 - Évaluation de contenu (selon le prompt)
 - Analyse périodique des anomalies (échecs d’auth + métriques)
 
 Configuration :
 
-- `off` : aucune modération
-- `warn` : avertissement
-- `censor` : message bloqué
-- `ban` : action plus sévère
+- `off` : le mur n’est pas évalué
+- `warn` : le message du mur est publié, l’auteur est prévenu
+- `censor` : le message du mur n’est pas publié
+- `ban` : le message du mur n’est pas publié. Le membre n’est pas exclu. L’exclusion reste `POST /v1/mod`
+
+Cette évaluation a lieu quand le service Ollama répond (`ollama_up`). Le salon et le chat privé ne l’utilisent pas : le client y masque `filters/badwords-fr` ou `filters/badwords-en`, selon la langue de son interface, si `filter_words` est actif et si le modérateur ne l’a pas coupé. Son choix explicite l’emporte aussi quand le serveur a mis `filter_words` à `false`.
 
 ### Prompt personnalisé (`mod_prompt`)
 
@@ -179,8 +190,8 @@ Si le créateur d’une communauté définit son propre niveau / prompt, **le pl
 
 ### Endpoint utile
 
-- `POST /v1/moderate-text` — évaluation d’un texte (utilisé par les clients et le bot)
-- `GET` et `POST /v1/community/mod` — le modérateur lit ou remplace le niveau et la règle de sa communauté. La signature couvre les deux. Le texte de la règle n’est pas journalisé. Le client l’édite dans **Paramètres**. Sans `ollama_url`, le formulaire de règle est inactif et le POST est refusé. `GET` et `POST /v1/community/wall-post` règlent qui publie sur le mur : `wallpost|mod` réserve la publication au modérateur, `wallpost|all` la rouvre. La lecture est signée par n’importe quel pair (`wallpost-read`) et renvoie aussi l’identifiant du modérateur. Le serveur ne voit toujours pas le texte du mur. Un membre qui pousse un blob peut y glisser un message, mais les clients qui ont lu le réglage ne l’affichent pas et n’en ajoutent pas. Les réactions et les avis relayés par le modérateur restent. `GET /v1/info` indique `ollama` (adresse renseignée) et `ollama_up` (endpoint qui a répondu), sans publier l’adresse. Dans la liste des participants, **LLM** à côté du bot est vert seulement dans ce second cas.
+- `POST /v1/moderate-text` — évaluation d’un texte, signée sur l’empreinte SHA-256 de ce texte. 4 000 caractères au plus. Une adresse : 1 requête / 2 s, rafale de 4. Le texte et la règle ne sont pas journalisés. Si le service est configuré mais ne répond pas, l’action est `unavailable` et le client ne publie pas le message du mur. Sans `ollama_url`, la route retombe sur une courte liste de mots-clés.
+- `GET` et `POST /v1/community/mod` — le modérateur lit ou remplace le niveau et la règle de sa communauté. La signature couvre les deux. Le texte de la règle n’est pas journalisé. Le client l’édite dans **Paramètres**. Sans `ollama_url`, le formulaire de règle est inactif et le POST est refusé. `GET` et `POST /v1/community/wall-post` règlent qui publie sur le mur : `wallpost|mod` réserve la publication au modérateur, `wallpost|all` la rouvre. La lecture est signée par n’importe quel pair (`wallpost-read`) et renvoie aussi l’identifiant du modérateur. Le serveur ne voit toujours pas le texte du mur. Un membre qui pousse un blob peut y glisser un message, mais les clients qui ont lu le réglage ne l’affichent pas et n’en ajoutent pas. Les réactions et les avis relayés par le modérateur restent. `GET` et `POST /v1/community/word-filter` règlent le masquage des grossièretés dans le salon et le chat privé. La lecture est signée `wordfilter-read`. L’écriture, réservée au modérateur, est signée `wordfilter|on` ou `wordfilter|off`. Sans réglage de communauté, les clients suivent `filter_words` (vrai par défaut). Un `on` ou un `off` explicite l’emporte sur le serveur. `GET /v1/info` indique `ollama` (adresse renseignée) et `ollama_up` (endpoint qui a répondu), sans publier l’adresse. Il indique aussi `filter_words`. Dans la liste des participants, **LLM** à côté du bot est vert seulement dans ce second cas.
 
 ## Blocklist
 

@@ -1,0 +1,77 @@
+# Profanity and insults masked in the room, private chat, and the assistant thread.
+# One line is one word or one phrase.
+# Case and accents are ignored. The word must be whole: "ass" does not match "class".
+# An apostrophe or a hyphen splits words, so "son-of-a-bitch" follows the line "son of a bitch".
+# Blank lines and lines starting with # are ignored.
+# The filters/ directory is compiled into the client. Only the file of the interface language is applied:
+# badwords-fr when the interface is French, badwords-en when it is English.
+# The server turns this mask on by default (filter_words). The community moderator has the last word.
+# Started from the project, the client reads the directory at startup. A change applies
+# on the next client start, without a rebuild.
+# Delete a line to drop a word. At most six words per line.
+
+fuck
+fucks
+fucking
+fucker
+fuckers
+motherfucker
+motherfuckers
+shit
+shits
+shitty
+bullshit
+shithead
+ass
+asses
+asshole
+assholes
+arse
+arsehole
+arseholes
+bitch
+bitches
+bastard
+bastards
+cunt
+cunts
+dick
+dicks
+dickhead
+dickheads
+cock
+cocks
+pussy
+whore
+whores
+slut
+sluts
+wanker
+wankers
+twat
+twats
+prick
+pricks
+tits
+piss
+pissed
+crap
+douche
+douchebag
+douchebags
+jackass
+bollocks
+nigger
+niggers
+nigga
+fag
+fags
+faggot
+faggots
+retard
+retards
+fuck you
+fuck off
+son of a bitch
+piece of shit
+piss off

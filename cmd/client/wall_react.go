@@ -184,6 +184,7 @@ func (c *Client) reactWallMessage(communityID, name string, ts int64) error {
 		}
 		c.wall[communityID][i].Reactions = next
 		c.lastWallReact = time.Now()
+		c.bumpWallRev(communityID)
 		found = true
 		break
 	}

@@ -70,18 +70,24 @@ Ton client recopie les avis sur le mur chiffré. S’il est fermé, ils attenden
 
 La section **Modération du texte** n’apparaît que si tu modères au moins une communauté. Tu y choisis la communauté, un niveau et la règle.
 
-| Niveau | Effet |
+| Niveau | Effet sur le mur, quand le badge LLM est vert |
 |--------|--------|
 | **Désactivée** | Rien n’est évalué pour cette communauté |
-| **Avertir** | Le message passe, avec un avertissement |
-| **Censurer** | Le message est bloqué |
-| **Bannir** | Action plus sévère |
+| **Avertir** | Le message est publié, et l’auteur voit un avertissement |
+| **Censurer** | Le message n’est pas publié |
+| **Bannir** | Le message n’est pas publié. Le membre reste. L’exclusion d’un pair reste le bouton **Ban** |
 
-La règle fait au plus 2 000 caractères. Un texte vide efface la règle de la communauté. Elle n’est pas le secret, et elle n’est pas écrite dans les journaux.
+La règle fait au plus 2 000 caractères. Un texte vide efface la règle de la communauté. Elle n’est pas le secret, et elle n’est pas écrite dans les journaux. Le texte du mur non plus.
 
-Sans `ollama_url` sur le serveur, le formulaire est inactif et l’enregistrement est refusé. Le badge **LLM** à côté du bot, vert seulement quand le service répond, est un autre indicateur : le formulaire dépend de l’adresse configurée, pas de ce badge.
+Sans `ollama_url` sur le serveur, le formulaire est inactif et l’enregistrement est refusé. Le badge **LLM** à côté du bot, vert seulement quand le service répond, est un autre indicateur : le formulaire dépend de l’adresse configurée, pas de ce badge. La relecture d’une publication n’a lieu que lorsque ce badge est vert. Le bouton d’envoi attend la réponse. Si l’appel n’aboutit pas, le message n’est pas publié.
 
-Si l’administrateur a défini un niveau plus strict, ou une règle dans `mod_prompt`, c’est le plus strict des deux qui s’applique. Sans endpoint compatible Ollama, le niveau effectif retombe sur une courte liste de mots-clés.
+Si l’administrateur a défini un niveau plus strict, ou une règle dans `mod_prompt`, c’est le plus strict des deux qui s’applique. Le modèle doit répondre par le mot YES ou NO (NON est aussi compris). Un mot plus long qui contient ces lettres ne compte pas. Sans endpoint compatible Ollama, une relecture de message signalé retombe sur une courte liste de mots-clés. Le salon et le chat privé ne passent pas par cette règle : chaque client masque le fichier `filters/badwords-fr` ou `filters/badwords-en` selon la langue de son interface, comme décrit dans le [Guide utilisateur](USER-GUIDE.md).
+
+Dans la liste des communautés, **Filtrer les grossièretés** concerne ce masquage, pas le mur. La case est cochée quand le filtre s’applique. Le serveur l’active par défaut. Ton choix est enregistré et l’emporte : tu peux couper le filtre alors que le serveur l’a laissé, ou le rallumer alors que l’administrateur l’a coupé (`"filter_words": false`). Les autres membres appliquent ce choix. Quand un mot est masqué, le message gagne une ligne en italique qui le dit. Un client modifié peut ignorer la case : le serveur ne voit pas le texte du salon.
+
+L’avis de départ, l’avis de transfert de rôle et les avis de forge ne sont pas envoyés au modèle. Un avis de forge se supprime comme un autre message du mur. Les faire passer un par un bloquerait la copie : chaque vérification attend la réponse du modèle.
+
+Le mur reste chiffré. Un client modifié peut publier sans cette relecture. Le serveur ne lit pas le message.
 
 ### Exemples de règles
 

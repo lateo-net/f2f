@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"f2f"
 	"f2f/internal/blocklist"
 	"f2f/internal/bot"
 	"f2f/internal/i18n"
@@ -80,12 +81,14 @@ type Server struct {
 	communities    map[string]*Community
 	ollama         *bot.Connector
 	botMemory      map[string][]string
+	botEpoch       map[string]uint64 // bumps on /clear so an in-flight reply cannot restore that peer
 	store          *storage.Store
 	metrics        *storage.MetricsStore
 	modLevel       string
 	bl             *blocklist.List
 	lockouts       map[string]*lockout
 	ipLimiter      map[string]*rate.Limiter
+	modTextLimit   map[string]*rate.Limiter // POST /v1/moderate-text, separate from the index budget
 	peerScore      map[string]int
 	createCount    map[string][]int64
 	maxCreates     int
@@ -96,6 +99,7 @@ type Server struct {
 	powChallenges  map[string]time.Time
 	allowCreate    bool
 	reviewReported bool
+	filterWords    bool // chat word lists; a per-community setting can override this either way
 	persistIndexes bool
 	terms          string // public terms text; empty means none. Set once at startup.
 	termsHash      string // hex SHA-256 of terms; empty when terms is empty
@@ -1182,32 +1186,80 @@ func (s *Server) handleBotMessage(cid, peerID, msg, lang string) string {
 		return s.botStatus(cid, peerID)
 	case lower == "/claim" || strings.HasPrefix(lower, "/claim "):
 		return s.botClaim(cid, peerID)
-	case lower == "/diag" || strings.Contains(lower, "connexion") || strings.Contains(lower, "pourquoi"):
+	case lower == "/diag":
 		return s.botDiag(cid, peerID)
+	case lower == "/clear":
+		// Drops this peer's recent turns, which are the context the next prompt would send.
+		// The chat window itself stays on the client. Other peers are untouched.
+		s.forgetAssistantContext(peerID)
+		return ""
 	}
 
-	// Conversation memory
-	s.mu.Lock()
-	hist := s.botMemory[peerID]
-	hist = append(hist, "User: "+msg)
-	if len(hist) > 10 {
-		hist = hist[len(hist)-10:]
-	}
-	s.botMemory[peerID] = hist
-	s.mu.Unlock()
+	// Conversation memory. The copy is this call's context even if /clear lands later.
+	hist, epoch := s.rememberUserTurn(peerID, msg)
 
-	// Try Ollama if configured
+	// Try Ollama if configured. A /clear during the call must not put these turns back.
 	if s.ollama.Enabled() {
 		if reply, err := s.callOllama(cid, peerID, msg, hist); err == nil {
-			s.mu.Lock()
-			s.botMemory[peerID] = append(s.botMemory[peerID], "Bot: "+reply)
-			s.mu.Unlock()
+			s.keepBotReply(peerID, reply, epoch)
 			return reply
 		}
 	}
 
 	// Without a working Ollama call there is no free-form answer, only the commands above.
 	return "Je suis l'assistant f2f (mode basique, Ollama non disponible). Utilise /help pour les commandes."
+}
+
+// forgetAssistantContext drops one peer's recent assistant turns.
+// That text is the context pasted into the next prompt when the model is connected.
+// The epoch moves forward so a reply already being generated cannot write the turns back.
+// The message is not logged. Other peers stay as they are.
+func (s *Server) forgetAssistantContext(peerID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.botMemory, peerID)
+	if s.botEpoch == nil {
+		s.botEpoch = map[string]uint64{}
+	}
+	s.botEpoch[peerID]++
+}
+
+// rememberUserTurn stores this peer's line and reports the context generation.
+// The history is a copy capped at ten lines, so a later /clear cannot change this call's prompt.
+func (s *Server) rememberUserTurn(peerID, msg string) (hist []string, epoch uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.botMemory == nil {
+		s.botMemory = map[string][]string{}
+	}
+	if s.botEpoch == nil {
+		s.botEpoch = map[string]uint64{}
+	}
+	epoch = s.botEpoch[peerID]
+	prev := s.botMemory[peerID]
+	hist = make([]string, len(prev), len(prev)+1)
+	copy(hist, prev)
+	hist = append(hist, "User: "+msg)
+	if len(hist) > 10 {
+		hist = hist[len(hist)-10:]
+	}
+	s.botMemory[peerID] = append([]string(nil), hist...)
+	return hist, epoch
+}
+
+// keepBotReply appends the model line only when /clear has not run since epoch.
+// A cleared context stays empty. The reply text is not logged.
+func (s *Server) keepBotReply(peerID, reply string, epoch uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.botEpoch[peerID] != epoch {
+		return false
+	}
+	if s.botMemory == nil {
+		s.botMemory = map[string][]string{}
+	}
+	s.botMemory[peerID] = append(s.botMemory[peerID], "Bot: "+reply)
+	return true
 }
 
 // botStatus describes the process, the host, and the optional assistant.
@@ -1519,7 +1571,10 @@ func (s *Server) callOllama(cid, peerID, msg string, hist []string) (string, err
 	if len(cid) > 8 {
 		short = cid[:8]
 	}
-	prompt := bot.BuildPrompt(short, history, msg)
+	// The sections are chosen here, next to the model call, and sent whole.
+	// A client cannot substitute another text. Only the member guides are
+	// eligible, plus the moderator guide when this peer moderates the community.
+	prompt := bot.BuildPrompt(short, history, msg, guides.Excerpt(msg, s.isCreator(cid, peerID)))
 	return s.ollama.Generate(prompt)
 }
 
@@ -1828,13 +1883,37 @@ func (s *Server) handleModerateText(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// The text is capped with the wall prose (4000 runes) plus the signature fields.
+	body, tooBig, err := readBody(r.Body, 48*1024)
+	if err != nil || tooBig {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
 	var req struct {
 		Text        string `json:"text"`
 		CommunityID string `json:"community_id"`
+		PeerID      string `json:"peer_id"`
+		Timestamp   int64  `json:"timestamp"`
+		Signature   string `json:"signature"`
+		PublicKey   string `json:"public_key"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
-
+	if json.Unmarshal(body, &req) != nil || !validModerateText(req.Text) {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
 	cid := req.CommunityID
+	if len(cid) >= 8 && !s.checkAuthAllowed(w, r, cid) {
+		return
+	}
+	if !verifyModSignature(cid, req.PeerID, req.PublicKey, req.Signature, req.Timestamp, protocol.ModeratePayload(req.Text)) {
+		s.denyMod(w, r, cid)
+		return
+	}
+	if !s.allowModerate(clientIP(r)) {
+		http.Error(w, "rate limit", http.StatusTooManyRequests)
+		return
+	}
+
 	commLevel := s.store.GetSetting("mod_"+cid, "off")
 	commPrompt := s.store.GetSetting("modprompt_"+cid, "")
 	adminPrompt := s.store.GetSetting("mod_prompt", "Is this message appropriate? Answer only YES or NO.")
@@ -1851,20 +1930,31 @@ func (s *Server) handleModerateText(w http.ResponseWriter, r *http.Request) {
 
 	action := "allow"
 	reason := ""
-
-	if s.ollama.Enabled() && modRank(effective) > 0 {
+	rank := modRank(effective)
+	switch {
+	case rank > 0 && s.ollama != nil && s.ollama.Enabled() && s.ollama.Up():
+		// The message is appended for the model only. It is not written to the log.
 		prompt := fmt.Sprintf("%s\n\nMessage: %s\n\nAnswer only YES or NO.", policyPrompt, req.Text)
-		if reply, err := s.ollama.Generate(prompt); err == nil {
-			if strings.Contains(strings.ToUpper(reply), "NO") {
-				action = effective
-				reason = "ne respecte pas la politique définie"
-			}
+		reply, err := s.ollama.Generate(prompt)
+		if err != nil {
+			action = "unavailable"
+			break
 		}
-	} else if containsBad(req.Text) && modRank(effective) > 0 {
+		if modelSaysNo(reply) {
+			action = effective
+			reason = "ne respecte pas la politique définie"
+		}
+	case rank > 0 && s.ollama != nil && s.ollama.Enabled():
+		// The address is set but the service has not answered. Do not guess with keywords.
+		action = "unavailable"
+	case rank > 0 && containsBad(req.Text):
 		action = effective
 		reason = "mot-clé détecté"
 	}
 
+	if action != "allow" && len(cid) >= 8 {
+		log.Printf("moderate %s action=%s", cid[:8], action)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{
 		"action":    action,
@@ -1898,6 +1988,7 @@ type Config struct {
 	MaxClients     int      `json:"max_clients"` // clients, and therefore indexes, allowed in one community
 	AllowCreate    bool     `json:"allow_create"`
 	ReviewReported bool     `json:"review_reported"`
+	FilterWords    bool     `json:"filter_words"` // chat word lists; preset true, so only an explicit false turns them off
 	AllowPrivate   bool     `json:"allow_private"`
 	PersistIndexes bool     `json:"persist_indexes"` // default false (in-memory preferred)
 	Blocklist      string   `json:"blocklist"`
@@ -1910,12 +2001,13 @@ func loadConfig(path string) Config {
 	cfg := Config{
 		Listen:         ":8080",
 		DB:             "f2f.db",
-		OllamaModel:    "llama3.2",
+		OllamaModel:    "neural-chat:7b",
 		IndexTTLHours:  48,
 		MaxClients:     defaultMaxClients,
 		ModPrompt:      "Is this message appropriate for a general audience? Answer only YES or NO.",
 		AutoBluetackL1: false, // off by default (air-gap friendly)
 		Terms:          defaultTerms,
+		FilterWords:    true, // omitted key stays on; "filter_words": false is the off switch
 	}
 	if path == "" {
 		return cfg
@@ -2452,6 +2544,7 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]any{
 		"allow_create":         s.allowCreate,
 		"review_reported":      s.reviewReported,
+		"filter_words":         s.filterWords,
 		"index_memory":         level,
 		"index_memory_percent": pct,
 		"ollama":               s.ollama.Enabled(),
@@ -2598,6 +2691,7 @@ func main() {
 	s.terms = termsText
 	s.termsHash = termsHash
 	s.reviewReported = cfg.ReviewReported
+	s.filterWords = cfg.FilterWords
 	s.maxClients = cfg.MaxClients
 	if s.maxClients <= 0 {
 		s.maxClients = defaultMaxClients
@@ -2638,6 +2732,7 @@ func main() {
 	mux.HandleFunc("/v1/moderate-text", s.handleModerateText)
 	mux.HandleFunc("/v1/community/mod", s.handleSetCommunityMod)
 	mux.HandleFunc("/v1/community/wall-post", s.handleWallPost)
+	mux.HandleFunc("/v1/community/word-filter", s.handleWordFilter)
 	mux.HandleFunc("/v1/blocklist/update", s.handleBlocklistUpdate)
 	mux.HandleFunc("/v1/relay", s.handleRelay)
 	mux.HandleFunc("/v1/index", s.handleIndex)
@@ -2716,6 +2811,11 @@ func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, 
 	log.Printf("[config] %s", moderation)
 	log.Printf("[config] community creation %s", create)
 	log.Printf("[config] reported-wall review %s", review)
+	words := "off"
+	if cfg.FilterWords {
+		words = "on"
+	}
+	log.Printf("[config] word filter %s", words)
 	log.Printf("[config] private ranges %s", private)
 	log.Printf("[config] file indexes %s, %d per community", indexes, maxClients)
 	log.Printf("[config] local blocklist %s", block)

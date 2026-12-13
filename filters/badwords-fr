@@ -1,0 +1,169 @@
+# Mots et insultes masqués dans le salon, le chat privé et la conversation avec l'assistant.
+# Une ligne = un mot, ou une expression (plusieurs mots).
+# La casse et les accents sont ignorés. Le mot doit être entier : "con" ne prend pas "connaissance".
+# Une apostrophe ou un tiret sépare les mots, donc "casse-couilles" suit la ligne "casse couilles".
+# Les lignes vides et celles qui commencent par # sont ignorées.
+# Ce dossier filters/ est compilé dans le client. Seul le fichier de la langue de l'interface est appliqué :
+# badwords-fr quand l'interface est en français, badwords-en quand elle est en anglais.
+# Le serveur active ce masquage par défaut (filter_words). Le modérateur de la communauté a le dernier mot.
+# Lancé depuis le projet, le client lit le dossier au démarrage : une modification est prise en compte
+# sans recompilation, après un redémarrage du client.
+# Effacer une ligne retire le mot. Six mots au plus par ligne.
+
+merde
+merdes
+putain
+putains
+putain de merde
+connard
+connards
+connasse
+connasses
+con
+cons
+conne
+connes
+salaud
+salauds
+salope
+salopes
+salopard
+salopards
+encule
+enculé
+encules
+enculés
+enculée
+enculées
+enculer
+bite
+bites
+couille
+couilles
+foutre
+nique
+niquer
+niqué
+niquée
+niqués
+niquées
+pute
+putes
+bordel
+chier
+chie
+chié
+chiasse
+chieur
+chieuse
+chieurs
+chieuses
+emmerde
+emmerdes
+emmerdé
+emmerder
+emmerdeur
+emmerdeurs
+emmerdeuse
+emmerdeuses
+batard
+bâtard
+batards
+bâtards
+enfoire
+enfoiré
+enfoires
+enfoirés
+enfoirée
+enfoirées
+trouduc
+trouducs
+fdp
+ntm
+tg
+pd
+pede
+pédé
+pedes
+pédés
+pedale
+pédale
+pedales
+pédales
+tapette
+tapettes
+tarlouze
+tarlouzes
+tantouze
+tantouzes
+lopette
+lopettes
+gouine
+gouines
+travelo
+travelos
+petasse
+pétasse
+petasses
+pétasses
+grognasse
+grognasses
+raclure
+raclures
+bouffon
+bouffons
+abruti
+abrutis
+abrutie
+abruties
+debile
+débile
+debiles
+débiles
+branleur
+branleurs
+branleuse
+branleuses
+fumier
+fumiers
+ordure
+ordures
+charogne
+charognes
+pourriture
+pourritures
+crevure
+crevures
+ducon
+ducons
+pouffiasse
+pouffiasses
+trainee
+traînée
+trainees
+traînées
+garce
+garces
+teub
+teubs
+burne
+burnes
+roulure
+roulures
+saloperie
+saloperies
+ta gueule
+ferme ta gueule
+nique ta mere
+nique ta race
+fils de pute
+fille de pute
+va te faire foutre
+va te faire enculer
+trou du cul
+casse couilles
+tete de noeud
+sac a merde
+encule de ta mere
+ta mere la pute
+je t emmerde

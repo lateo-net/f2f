@@ -71,11 +71,19 @@ section.card, .dropdown, .chat, .thread, .composer, .preview { background: #262a
 input, select, textarea, .fake-field { background: #1c1e22; color: #e8eaed; border: 1px solid #3a404a; }
 .fake-field { color: #9aa0a6; }
 button.ghost, a.ghost, button.pick, .person { background: #2a2e35; color: #e8eaed; border-color: #4a5260; }
+.reacts button { color: #e8eaed; background: #2a2e35; border-color: #4a5260; }
+.reacts button.mine { color: #e8eaed; background: #1e3a5f; border-color: #8ab4f8; }
 .person.active { background: #1e3a5f; }
 .llm { color: #b8c0cc; }
 .llm i { background: #6b7280; }
 .llm.on, .llm.on i { color: #81c995; background: #81c995; }
 .llm.on { background: transparent; }
+.bot-wait { color: #e8eaed; }
+.spin { border-color: #4a5260; border-top-color: #8ab4f8; }
+.wall-sync { background: #6b7280; }
+.wall-sync.ok { background: #81c995; }
+.wall-sync.wait { background: #fdd663; }
+.wall-sync.off { background: #f28b82; }
 #cmd-pop { background: #262a31; color: #e8eaed; border-color: #4a5260; }
 #cmd-pop button.on { background: #1e3a5f; }
 #cmd-pop span { color: #b8c0cc; }
@@ -83,7 +91,15 @@ button.ghost, a.ghost, button.pick, .person { background: #2a2e35; color: #e8eae
 #terms-box { background: rgba(0, 0, 0, .55); }
 .bar { background: #3a404a; }
 .rich pre.code, .rich code, .msg-img { background: #1c1e22; color: #e8eaed; }
+.tok-k { color: #8ab4f8; }
+.tok-s { color: #81c995; }
+.tok-n { color: #fdd663; }
+.tok-c { color: #9aa0a6; }
+.tok-t { color: #f28b82; }
 .rich blockquote { border-color: #5c6570; color: #c5ccd6; }
+.rich th, .rich td { border-color: #4a5260; color: #e8eaed; }
+.rich th { background: #1c1e22; }
+.rich hr, .doc hr { border-top-color: #4a5260; }
 .spoiler { background: #0e0f11; }
 .spoiler.open { background: #2a2e35; color: #e8eaed; }
 fieldset.soon { border-color: #5c6570; }

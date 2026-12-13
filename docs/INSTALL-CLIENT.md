@@ -1,6 +1,6 @@
 # Installation du client f2f
 
-Client friend-to-friend multi-communautés.  
+Client f2f (friend to friend, d’ami à ami, et non face to face), multi-communautés.  
 Tourne en arrière-plan, UI web sur localhost.
 
 ## Prérequis
@@ -50,7 +50,7 @@ Ce dossier contient `f2f-config.json` (communautés, partages, clé du pair), `f
 
 - Découverte via serveur centralisé
 - Connexions P2P chiffrées + fallback DIAL / relay
-- Interface en onglets : Mur, Chat privé, Chat room, Transferts, Paramètres, Documentation. Avec une communauté déjà connue, l’accueil est le Mur. L’onglet Documentation lit les fichiers Markdown du dépôt quand ils sont à côté du programme.
+- Interface en onglets : Mur, Chat privé, Chat room, Transferts, Paramètres, Documentation. Avec une communauté déjà connue, l’accueil est le Mur. L’onglet Documentation lit les fichiers Markdown du dépôt quand ils sont à côté du programme, et sinon la copie compilée dans le client.
 - Le bandeau indique si le serveur répond. Sans serveur, la découverte des membres et le mur sont indisponibles. Si l’administrateur a publié des conditions d’utilisation, elles s’affichent une fois avant d’utiliser l’interface, et un bouton à droite du titre permet de les relire.
 - Live chat + mur permanent
 - Recherche et téléchargement de fichiers

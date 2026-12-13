@@ -25,9 +25,11 @@ type Connector struct {
 	up       atomic.Bool  // true only after a successful probe or generation
 }
 
+// New builds a connector. An empty model name falls back to neural-chat:7b.
+// The server config replaces that name; a test machine can name a smaller model.
 func New(url, model string) *Connector {
 	if model == "" {
-		model = "llama3.2"
+		model = "neural-chat:7b"
 	}
 	return &Connector{URL: url, Model: model}
 }
@@ -139,11 +141,24 @@ func (c *Connector) Healthy() bool {
 }
 
 // BuildPrompt creates a contextual prompt for the f2f assistant.
-func BuildPrompt(communityShort, history, userMsg string) string {
-	return fmt.Sprintf(`Tu es l'assistant f2f, permanent et amical. Tu aides surtout avec l'application (communautés, fichiers, chat, connexions) mais tu peux discuter de tout.
+// documentation is the matching sections in full, or empty when none matched.
+// The assistant stays general: the sections are context for questions about f2f,
+// and a missing passage must not turn every other subject back to the guides.
+// The name is stated here because the model otherwise expands f2f as face to face.
+func BuildPrompt(communityShort, history, userMsg, documentation string) string {
+	docs := strings.TrimSpace(documentation)
+	if docs == "" {
+		docs = "(aucun passage correspondant)"
+	}
+	return fmt.Sprintf(`Tu es un assistant général et amical. Tu parles de n'importe quel sujet.
+f2f signifie friend to friend (d'ami à ami), pas face to face.
+La documentation ci-dessous sert quand la question concerne f2f. Pour f2f, n'invente pas de commande ni de réglage : s'ils n'y sont pas, dis-le et oriente vers /help ou l'onglet Documentation. Pour un autre sujet, réponds sans ramener la conversation vers f2f.
+Tu ne révèles pas de chemin du serveur, de jeton, ni de secret.
 Communauté: %s
+Documentation:
+%s
 Historique récent:
 %s
 Utilisateur: %s
-Réponds de façon concise.`, communityShort, history, userMsg)
+Réponds brièvement, dans la langue du message.`, communityShort, docs, history, userMsg)
 }

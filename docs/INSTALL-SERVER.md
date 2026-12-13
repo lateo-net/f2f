@@ -1,6 +1,6 @@
 # Installation du serveur f2f
 
-Serveur de découverte, signaling, rôles, bot optionnel et blocklist.
+Serveur de découverte, signaling, rôles, bot optionnel et blocklist. f2f signifie friend to friend (d’ami à ami), et non face to face.
 
 ## Prérequis
 
@@ -34,7 +34,9 @@ Principaux champs :
 - `listen` : adresse d’écoute (défaut `:8080`)
 - `db` : chemin SQLite
 - `ollama_url` : vide = bot sans LLM (intégration expérimentale)
+- `ollama_model` : nom du modèle connu d’Ollama. Sans cette clé, le serveur prend `neural-chat:7b`. Un essai peut utiliser un petit modèle, par exemple `ministral-3:3b`. En production, `neural-chat:7b` convient, ou un modèle plus grand (jusqu’à environ 20 milliards de paramètres) dont la fenêtre de contexte couvre le prompt.
 - `mod_level` : `off` | `warn` | `censor` | `ban`
+- `filter_words` : masquage des grossièretés dans les chats. Absent ou `true` l’active. `false` le coupe, sauf si le modérateur d’une communauté le rallume
 - `blocklist` : fichier local (format PeerGuardian ou texte)
 - `auto_bluetack_level1` : `false` par défaut (air-gap friendly)
 - `blocklists` : URLs supplémentaires (optionnel)

@@ -58,6 +58,28 @@ func TestManualRootListsAndRenders(t *testing.T) {
 	if !strings.Contains(tableHTML, "<table>") || !strings.Contains(tableHTML, "<td>protocole</td>") {
 		t.Fatalf("table was not rendered: %s", tableHTML)
 	}
+	ruleDoc := "# Guide\n\nAvant\n\n---\n\nAprès ~~fini~~\n"
+	if err := os.WriteFile(filepath.Join(docs, "USER-GUIDE.md"), []byte(ruleDoc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ruleHTML, err := renderManual(root, "docs/USER-GUIDE.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ruleHTML, "<hr>") || !strings.Contains(ruleHTML, "<del>fini</del>") {
+		t.Fatalf("rule or strike was not rendered: %s", ruleHTML)
+	}
+	equalsDoc := "# Guide\n\nTitre\n=====\n\n=====\n"
+	if err := os.WriteFile(filepath.Join(docs, "USER-GUIDE.md"), []byte(equalsDoc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	equalsHTML, err := renderManual(root, "docs/USER-GUIDE.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(equalsHTML, "<h1>Titre</h1>") || !strings.Contains(equalsHTML, "<hr>") || strings.Contains(equalsHTML, "=====") {
+		t.Fatalf("equals line was not rendered: %s", equalsHTML)
+	}
 	if _, err := renderManual(root, "../secret.md"); err == nil {
 		t.Fatal("parent path was accepted")
 	}
@@ -210,5 +232,34 @@ func TestManualTitlesAndLinks(t *testing.T) {
 	}
 	if stripProjectName("Guide d’élaboration d’un template f2f (expérimental)") != "Guide d’élaboration d’un template (expérimental)" {
 		t.Fatal("project name was not removed from the template guide title")
+	}
+}
+
+// TestEmbeddedManualWhenTheTreeIsMissing checks that the compiled guides
+// still fill the Documentation tab when the process is not inside the repository.
+func TestEmbeddedManualWhenTheTreeIsMissing(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if _, ok := manualRoot(); ok {
+		t.Fatal("a temporary directory should not be a manual root")
+	}
+	list, err := listEmbeddedManual("fr_FR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, doc := range list {
+		if doc.ID == "docs/USER-GUIDE.md" && doc.Title == "Guide utilisateur" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("embedded list = %+v", list)
+	}
+	html, err := renderEmbeddedManual("docs/USER-GUIDE.md")
+	if err != nil || !strings.Contains(html, "Guide utilisateur") {
+		t.Fatalf("embedded render: %v %s", err, html)
+	}
+	if _, err := renderEmbeddedManual("../secret.md"); err == nil {
+		t.Fatal("parent path was accepted")
 	}
 }

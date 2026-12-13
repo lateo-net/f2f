@@ -2,7 +2,7 @@
 
 [Français](README-FR.md)
 
-Secure, lightweight, multi-community friend-to-friend application.
+Secure, lightweight, multi-community friend-to-friend application. f2f means friend to friend, not face to face.
 
 Born from nostalgia and inspired by [WASTE](https://waste.sourceforge.net/), but with:
 

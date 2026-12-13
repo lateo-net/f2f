@@ -49,15 +49,22 @@ Puis commit. Le workflow produira automatiquement les nouveaux binaires.
 
 ## Build local (hors CI)
 
-```bash
-# Linux amd64
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o f2f-server ./cmd/server
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o f2f-client ./cmd/client
+`scripts/build.sh` compile le client et le serveur pour les cibles du tableau, avec `CGO_ENABLED=0` et `-ldflags="-s -w"`, comme le workflow. Chaque plateforme a son dossier :
 
-# FreeBSD
-GOOS=freebsd GOARCH=amd64 CGO_ENABLED=0 go build -o f2f-server ./cmd/server
-GOOS=freebsd GOARCH=amd64 CGO_ENABLED=0 go build -o f2f-client ./cmd/client
+```text
+builds/linux-amd64/f2f-client
+builds/linux-amd64/f2f-server
+builds/windows-amd64/f2f-client.exe
+builds/windows-amd64/f2f-server.exe
+builds/SHA256SUMS
 ```
+
+```bash
+scripts/build.sh
+scripts/build.sh linux-amd64 freebsd-arm64
+```
+
+Sans argument, les cinq cibles sont construites. Un nom limite la construction à cette plateforme. Le dossier de la plateforme est recréé à chaque fois. `builds/` est ignoré par git.
 
 ## Artifacts
 

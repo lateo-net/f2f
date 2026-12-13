@@ -16,7 +16,7 @@ func TestWorkflowWallText(t *testing.T) {
 	if workflowWallText("  ") != "" {
 		t.Fatal("blank should stay blank")
 	}
-	for _, part := range []string{`data-hook="on"`, `data-hook="off"`, `data-hook="rotate"`, `'/hook'`, `id="form-mod-policy"`, `id="mod-prompt"`, `id="mod-policy-off"`, `function wallLine`, `data-wall-lock`, `form-wall').hidden = none || locked`, `data-section="moderation"`, `function botLLM`, `class="llm`} {
+	for _, part := range []string{`data-hook="on"`, `data-hook="off"`, `data-hook="rotate"`, `'/hook'`, `id="form-mod-policy"`, `id="mod-prompt"`, `id="mod-policy-off"`, `function wallLine`, `data-wall-lock`, `data-word-filter`, `form-wall').hidden = none || locked`, `data-section="moderation"`, `function botLLM`, `class="llm`} {
 		if !strings.Contains(homePage, part) {
 			t.Fatalf("missing %s", part)
 		}

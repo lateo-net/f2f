@@ -2,7 +2,7 @@
 
 [Français](README-FR.md) · [English](README-EN.md)
 
-Secure friend-to-friend application.\
+Secure friend-to-friend application. f2f means friend to friend, not face to face.\
 Centralized discovery, encrypted P2P, multi-community isolation.
 
 Designed to be simple to deploy and usable on both the Internet and air-gapped networks.
