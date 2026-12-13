@@ -1,6 +1,6 @@
 # Guide utilisateur f2f
 
-Bienvenue dans f2f. Ce nom signifie friend to friend (d’ami à ami), et non face to face. C’est une application sécurisée et simple pour échanger avec des personnes que tu connais.
+Bienvenue dans f2f. Ce nom signifie friend to friend (d’ami à ami). C’est une application sécurisée et simple pour échanger avec des personnes que tu connais.
 
 ## Principes importants
 

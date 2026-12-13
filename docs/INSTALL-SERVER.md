@@ -1,6 +1,6 @@
 # Installation du serveur f2f
 
-Serveur de découverte, signaling, rôles, bot optionnel et blocklist. f2f signifie friend to friend (d’ami à ami), et non face to face.
+Serveur de découverte, signaling, rôles, bot optionnel et blocklist. f2f signifie friend to friend (d’ami à ami).
 
 ## Prérequis
 

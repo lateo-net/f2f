@@ -1,6 +1,6 @@
 # Guide administrateur f2f
 
-Ce document s’adresse à la personne qui déploie et administre le serveur f2f. f2f signifie friend to friend (d’ami à ami), et non face to face.
+Ce document s’adresse à la personne qui déploie et administre le serveur f2f.
 
 ## Rôle de l’admin
 

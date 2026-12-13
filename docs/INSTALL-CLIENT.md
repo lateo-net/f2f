@@ -1,6 +1,6 @@
 # Installation du client f2f
 
-Client f2f (friend to friend, d’ami à ami, et non face to face), multi-communautés.  
+Client f2f (friend to friend, d’ami à ami), multi-communautés.  
 Tourne en arrière-plan, UI web sur localhost.
 
 ## Prérequis
