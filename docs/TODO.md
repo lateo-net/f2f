@@ -1,10 +1,11 @@
 # TODO f2f
 
 Légende : 
-- [x] = fait. 
-- [~] = partiellement fait. 
-- [ ] = à faire.
-- [?] = peut-être.
+
+> [x] = fait. \
+> [~] = partiellement fait. \
+> [ ] = à faire. \
+> [?] = peut-être. 
 
 
 ## Fait
