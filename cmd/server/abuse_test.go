@@ -15,6 +15,7 @@ import (
 
 	"f2f/internal/bot"
 	"f2f/internal/storage"
+	"f2f/internal/version"
 )
 
 // TestIndexLevelWarnsBeforeFull checks the 80% warning and the full refusal line.
@@ -159,6 +160,16 @@ func TestBotStatusReportsHostPressure(t *testing.T) {
 	}
 	if !strings.Contains(creator, "Services : aucun échec.") || !strings.Contains(creator, "Mémoire vive") {
 		t.Fatalf("creator status: %q", creator)
+	}
+	if !strings.HasPrefix(creator, "Serveur OK | "+version.Current()+"\n") {
+		t.Fatalf("version line: %q", creator)
+	}
+	memAt, svcAt := strings.Index(creator, "Mémoire vive"), strings.Index(creator, "Services")
+	if memAt < 0 || svcAt < 0 || memAt > svcAt {
+		t.Fatalf("memory should precede services: %q", creator)
+	}
+	if strings.Contains(strings.Split(creator, "\n")[0], "Ollama") || !strings.Contains(creator, "\nOllama : désactivé\n") {
+		t.Fatalf("ollama should be its own line: %q", creator)
 	}
 	if member := quiet.handleBotMessage("cid", "bob", "/status", ""); !strings.Contains(member, "Charge : warn") || strings.Contains(member, "Mémoire vive") {
 		t.Fatalf("member status: %q", member)

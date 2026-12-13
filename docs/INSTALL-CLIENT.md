@@ -11,8 +11,10 @@ Tourne en arrière-plan, UI web sur localhost.
 ## Compilation
 
 ```bash
-go build -o f2f-client ./cmd/client
+go build -ldflags="-s -w $(bash scripts/version-ldflags.sh)" -o f2f-client ./cmd/client
 ```
+
+`scripts/build.sh` et l’intégration continue gravent la même version (commit, date, `clean` ou `dirty`). Un `go build` ou un `go run` lancé dans le dépôt la lit dans git au démarrage. Un binaire copié hors du dépôt sans ces options journalise `unknown unknown unknown`. Après une présence acceptée, le client écrit une fois la version du serveur (`server version`).
 
 La mise à jour depuis un dépôt git déclaré est expérimentale et désactivée dans les paramètres. Le détail est dans le guide utilisateur.
 
@@ -96,7 +98,7 @@ systemctl --user enable --now f2f-client
 ### FreeBSD
 
 ```bash
-go build -o f2f-client ./cmd/client
+go build -ldflags="-s -w $(bash scripts/version-ldflags.sh)" -o f2f-client ./cmd/client
 sudo cp f2f-client /usr/local/bin/
 # Notifications : pkg install libnotify (optionnel, notify-send)
 ```

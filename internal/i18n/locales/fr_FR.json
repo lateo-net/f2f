@@ -175,11 +175,11 @@
   "message_placeholder": "Écrire un message",
   "send": "Envoyer",
   "you": "Moi",
-  "bot_list_hint": "Assistant permanent. Tape `help` pour afficher l'aide.",
-  "cmd_help": "cette aide",
-  "cmd_peers": "pairs en ligne dans ta communauté",
-  "cmd_status": "état du serveur (charge, disque, services)",
-  "cmd_status_mod": "état du serveur, et mémoire des index",
+  "bot_list_hint": "Assistant permanent.",
+  "cmd_help": "commandes utilisables",
+  "cmd_peers": "pairs en ligne dans ta communauté, avec leur version",
+  "cmd_status": "état du serveur, et sa version",
+  "cmd_status_mod": "état du serveur, sa version, et mémoire des index",
   "cmd_claim": "prendre le rôle de modérateur s'il est libre",
   "cmd_diag": "diagnostic de connexion",
   "cmd_clear": "vider la conversation et le contexte de l'assistant",
@@ -267,5 +267,5 @@
   "docs_lang_fr": "français",
   "docs_lang_en": "anglais",
   "docs_license": "Licence",
-  "bot_help": "Commandes disponibles :\n/help — cette aide\n/peers — pairs en ligne dans ta communauté\n/status — état du serveur (charge, disque, services), d'Ollama, et mémoire (modérateur de la communauté)\n/claim — prendre le rôle de modérateur si la communauté n'en a plus\n/diag — diagnostic de connexion (présence, latence, liaisons)\n/clear — vider la conversation avec l'assistant, et son contexte si le modèle est relié\nTu peux aussi discuter normalement si le connecteur Ollama est actif."
+  "bot_help": "Commandes disponibles :\n`/help` — commandes utilisables\n`/peers` — pairs en ligne dans ta communauté, avec leur version\n`/status` — état du serveur, sa version, et l'endpoint d'inférence\n`/claim` — prendre le rôle de modérateur si la communauté n'en a plus\n`/diag` — diagnostic de connexion (présence, latence, liaisons)\n`/clear` — vider la conversation avec l'assistant, et son contexte si le modèle est relié\n\n\n> Tu peux aussi discuter normalement si le connecteur Ollama est actif."
 }

@@ -185,6 +185,20 @@ func (c *Client) reactWallMessage(communityID, name string, ts int64) error {
 		c.wall[communityID][i].Reactions = next
 		c.lastWallReact = time.Now()
 		c.bumpWallRev(communityID)
+		on := false
+		for _, id := range next[name] {
+			if id == c.identity.ID {
+				on = true
+				break
+			}
+		}
+		// The server log is replayed, so the record says on or off, not "toggle".
+		plain, _ := json.Marshal(struct {
+			TS   int64  `json:"ts"`
+			Name string `json:"name"`
+			On   bool   `json:"on"`
+		}{ts, name, on})
+		c.enqueueWallJob(communityID, wallJob{Kind: "react", Plain: plain, Rev: c.wallRev[communityID]})
 		found = true
 		break
 	}

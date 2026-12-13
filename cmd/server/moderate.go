@@ -18,20 +18,33 @@ func validModerateText(text string) bool {
 		strings.TrimSpace(text) != "" && utf8.RuneCountInString(text) <= maxModerateRunes
 }
 
-// modelSaysNo reports a refusal from the model.
-// The prompt asks for YES or NO. A French model often answers NON.
-// The word must be whole: NOTICE and NOT are not a refusal.
+// moderateVerdictTail is appended after the administrator's rule.
+// It fixes the polarity (YES means the message is allowed) and tells a small
+// model not to invent bans that the rule does not state. Doubt stays allowed.
+const moderateVerdictTail = "Applique uniquement cette règle. N'ajoute aucune autre interdiction. En cas de doute, YES. Réponds par un seul mot : YES si le message respecte la règle, NO s'il la viole clairement."
+
+// modelSaysNo reports a refusal from the first word of the reply.
+// The prompt asks for one word, YES or NO. A French model often answers NON.
+// Only that first word counts: a later NON, or NOTICE and NOT, is not a refusal.
+// An empty or unclear reply is allowed.
 func modelSaysNo(reply string) bool {
-	for _, field := range strings.Fields(reply) {
-		field = strings.TrimFunc(field, func(r rune) bool {
-			return !unicode.IsLetter(r)
-		})
-		switch strings.ToUpper(field) {
-		case "NO", "NON":
-			return true
-		}
+	reply = strings.TrimSpace(reply)
+	if reply == "" {
+		return false
 	}
-	return false
+	field := reply
+	if i := strings.IndexAny(reply, " \t\r\n"); i >= 0 {
+		field = reply[:i]
+	}
+	field = strings.TrimFunc(field, func(r rune) bool {
+		return !unicode.IsLetter(r)
+	})
+	switch strings.ToUpper(field) {
+	case "NO", "NON":
+		return true
+	default:
+		return false
+	}
 }
 
 // allowModerate bounds POST /v1/moderate-text.

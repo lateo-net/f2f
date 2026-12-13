@@ -29,6 +29,7 @@ import (
 	"f2f/internal/protocol"
 	"f2f/internal/storage"
 	"f2f/internal/templates"
+	"f2f/internal/version"
 	"golang.org/x/time/rate"
 )
 
@@ -38,6 +39,7 @@ type PeerInfo struct {
 	PublicKey string `json:"public_key"` // base64
 	Name      string `json:"name,omitempty"`
 	LastSeen  int64  `json:"last_seen"`
+	Version   string `json:"-"` // claimed build, logs only; not sent to other members
 	pub       ed25519.PublicKey
 }
 
@@ -77,39 +79,42 @@ type lockout struct {
 // Presence is in-memory. Creator, bans, and the encrypted wall are persisted in SQLite.
 // A workflow notice is short plaintext in that database until the moderator's client publishes it.
 type Server struct {
-	mu             sync.RWMutex
-	communities    map[string]*Community
-	ollama         *bot.Connector
-	botMemory      map[string][]string
-	botEpoch       map[string]uint64 // bumps on /clear so an in-flight reply cannot restore that peer
-	store          *storage.Store
-	metrics        *storage.MetricsStore
-	modLevel       string
-	bl             *blocklist.List
-	lockouts       map[string]*lockout
-	ipLimiter      map[string]*rate.Limiter
-	modTextLimit   map[string]*rate.Limiter // POST /v1/moderate-text, separate from the index budget
-	peerScore      map[string]int
-	createCount    map[string][]int64
-	maxCreates     int
-	indexBytes     int64
-	maxClients     int // indexes kept per community, one per allowed client
-	indexLevel     string
-	indexLevelLog  time.Time
-	powChallenges  map[string]time.Time
-	allowCreate    bool
-	reviewReported bool
-	filterWords    bool // chat word lists; a per-community setting can override this either way
-	persistIndexes bool
-	terms          string // public terms text; empty means none. Set once at startup.
-	termsHash      string // hex SHA-256 of terms; empty when terms is empty
-	dataDir        string // volume checked by /status; no path is shown to members
-	blockFails     int    // configured blocklists that failed to load
-	wallFetches    map[string]*wallFetch
-	ollamaWatched  atomic.Bool // startup probe succeeded; a watcher tracks later changes
-	hookMu         sync.Mutex
-	hookOK         map[string][]time.Time // community -> accepted workflow notices, last hour
-	hookFail       map[string][]time.Time // address -> guessed tokens, last minute
+	mu              sync.RWMutex
+	communities     map[string]*Community
+	ollama          *bot.Connector
+	botMemory       map[string][]string
+	botEpoch        map[string]uint64 // bumps on /clear so an in-flight reply cannot restore that peer
+	store           *storage.Store
+	metrics         *storage.MetricsStore
+	modLevel        string
+	bl              *blocklist.List
+	lockouts        map[string]*lockout
+	ipLimiter       map[string]*rate.Limiter
+	modTextLimit    map[string]*rate.Limiter // POST /v1/moderate-text, separate from the index budget
+	peerScore       map[string]int
+	createCount     map[string][]int64
+	maxCreates      int
+	indexBytes      int64
+	maxClients      int // indexes kept per community, one per allowed client
+	indexLevel      string
+	indexLevelLog   time.Time
+	powChallenges   map[string]time.Time
+	allowCreate     bool
+	reviewReported  bool
+	filterWords     bool // chat word lists; a per-community setting can override this either way
+	persistIndexes  bool
+	terms           string // public terms text; empty means none. Set once at startup.
+	termsHash       string // hex SHA-256 of terms; empty when terms is empty
+	dataDir         string // volume checked by /status; no path is shown to members
+	blockFails      int    // configured blocklists that failed to load
+	wallFetches     map[string]*wallFetch
+	writeLimiter    map[string]*rate.Limiter // wall, relay, and signal writes; not the index budget
+	wallPeerLimiter map[string]*rate.Limiter // wall appends per signing key
+	ollamaWatched   atomic.Bool              // startup probe succeeded; a watcher tracks later changes
+	hookMu          sync.Mutex
+	hookOK          map[string][]time.Time // community -> accepted workflow notices, last hour
+	hookFail        map[string][]time.Time // address -> guessed tokens, last minute
+	verSeen         map[string]time.Time   // rejected presence already logged this minute
 }
 
 // NewServer creates a server with the given configuration.
@@ -124,21 +129,23 @@ func NewServer(ollamaURL, ollamaModel, dbPath, modLevel, blockFile string, extra
 	}
 	metrics, _ := storage.OpenMetrics(dbPath + ".metrics")
 	s := &Server{
-		communities:    make(map[string]*Community),
-		ollama:         bot.New(ollamaURL, ollamaModel),
-		botMemory:      make(map[string][]string),
-		store:          store,
-		metrics:        metrics,
-		modLevel:       modLevel,
-		lockouts:       make(map[string]*lockout),
-		ipLimiter:      make(map[string]*rate.Limiter),
-		peerScore:      make(map[string]int),
-		createCount:    make(map[string][]int64),
-		maxCreates:     5,
-		powChallenges:  make(map[string]time.Time),
-		allowCreate:    allowCreate,
-		persistIndexes: persistIndexes,
-		dataDir:        filepath.Dir(dbPath),
+		communities:     make(map[string]*Community),
+		ollama:          bot.New(ollamaURL, ollamaModel),
+		botMemory:       make(map[string][]string),
+		store:           store,
+		metrics:         metrics,
+		modLevel:        modLevel,
+		lockouts:        make(map[string]*lockout),
+		ipLimiter:       make(map[string]*rate.Limiter),
+		writeLimiter:    make(map[string]*rate.Limiter),
+		wallPeerLimiter: make(map[string]*rate.Limiter),
+		peerScore:       make(map[string]int),
+		createCount:     make(map[string][]int64),
+		maxCreates:      5,
+		powChallenges:   make(map[string]time.Time),
+		allowCreate:     allowCreate,
+		persistIndexes:  persistIndexes,
+		dataDir:         filepath.Dir(dbPath),
 	}
 	s.reloadBlocklists(blockFile, extraLists, autoLevel1, allowPrivate)
 	s.ensureBuiltinTemplates()
@@ -491,6 +498,7 @@ type PresenceReq struct {
 	Endpoint    string `json:"endpoint"`
 	PublicKey   string `json:"public_key"`
 	Name        string `json:"name,omitempty"`
+	Version     string `json:"version,omitempty"` // claimed build; not part of the signature
 	Timestamp   int64  `json:"timestamp"`
 	Signature   string `json:"signature"`
 }
@@ -767,14 +775,25 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	var req PresenceReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	raw, tooBig, err := readBody(r.Body, maxPresenceBody)
+	if err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
+	if tooBig {
+		http.Error(w, "presence too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	var req PresenceReq
+	if json.Unmarshal(raw, &req) != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	claimed := version.Clip(req.Version)
 
 	pubBytes, err := base64.StdEncoding.DecodeString(req.PublicKey)
 	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
+		s.logRejected(req.PeerID, req.CommunityID, claimed, "bad public key")
 		http.Error(w, "bad public key", http.StatusBadRequest)
 		return
 	}
@@ -782,11 +801,13 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 
 	sig, err := base64.StdEncoding.DecodeString(req.Signature)
 	if err != nil {
+		s.logRejected(req.PeerID, req.CommunityID, claimed, "bad signature")
 		http.Error(w, "bad signature", http.StatusBadRequest)
 		return
 	}
 
 	if !s.checkAuthAllowed(w, r, req.CommunityID) {
+		s.logRejected(req.PeerID, req.CommunityID, claimed, "too many failures")
 		return
 	}
 	name, nameOK := protocol.CleanNickname(req.Name)
@@ -795,8 +816,9 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	payload := protocol.PresenceBody(req.Endpoint, req.PublicKey, name)
-	if !protocol.Verify(pub, req.CommunityID, req.PeerID, req.Timestamp, payload, sig) {
-		s.failAuth(w, r, req.CommunityID)
+	if !protocol.Verify(pub, req.CommunityID, req.PeerID, req.Timestamp, payload, sig) || !samePeer(pub, req.PeerID) {
+		s.logRejected(req.PeerID, req.CommunityID, claimed, "invalid signature")
+		s.rejectSig(w, r, req.CommunityID)
 		return
 	}
 	s.clearFailures(clientIP(r), req.CommunityID)
@@ -805,11 +827,13 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	if c.banned[req.PeerID] {
 		c.mu.Unlock()
+		s.logRejected(req.PeerID, req.CommunityID, claimed, "banned")
 		http.Error(w, "banned", http.StatusForbidden)
 		return
 	}
 	if _, known := c.peers[req.PeerID]; !known && len(c.peers) >= s.clientLimit() {
 		c.mu.Unlock()
+		s.logRejected(req.PeerID, req.CommunityID, claimed, "community is full")
 		http.Error(w, "community is full", http.StatusTooManyRequests)
 		return
 	}
@@ -824,10 +848,13 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 		Endpoint:  req.Endpoint,
 		PublicKey: req.PublicKey,
 		Name:      name,
+		Version:   claimed,
 		LastSeen:  time.Now().Unix(),
 		pub:       pub,
 	})
 
+	// The header is the server's own version. A rejected presence never reaches this line.
+	w.Header().Set(version.Header, version.Current())
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -839,22 +866,22 @@ func shortID(id string) string {
 	return id
 }
 
-// notePeer records a heartbeat. A first sight, a new endpoint, or a new
-// nickname is logged and pushed. A plain heartbeat only refreshes LastSeen.
+// notePeer records a heartbeat. A first sight, a new endpoint, a new
+// nickname, or a new version is logged and pushed. A plain heartbeat only refreshes LastSeen.
 func (s *Server) notePeer(c *Community, cid string, next *PeerInfo) {
 	c.mu.Lock()
 	prev := c.peers[next.PeerID]
 	joined := prev == nil
-	changed := joined || prev.Endpoint != next.Endpoint || prev.Name != next.Name
+	changed := joined || prev.Endpoint != next.Endpoint || prev.Name != next.Name || prev.Version != next.Version
 	c.peers[next.PeerID] = next
 	c.mu.Unlock()
 	if !changed {
 		return
 	}
 	if joined {
-		log.Printf("peer %s joined %s", shortID(next.PeerID), shortID(cid))
+		log.Printf("peer %s joined %s version %s", shortID(next.PeerID), shortID(cid), next.Version)
 	} else {
-		log.Printf("peer %s updated in %s", shortID(next.PeerID), shortID(cid))
+		log.Printf("peer %s updated in %s version %s", shortID(next.PeerID), shortID(cid), next.Version)
 	}
 	s.publishPeer(c, peerEvent{
 		PeerID:   next.PeerID,
@@ -1067,13 +1094,26 @@ type SignalMsg struct {
 // simple in-memory signal inbox per community per peer
 func (s *Server) handleSignal(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
+		if !s.allowWrite(clientIP(r)) {
+			http.Error(w, "rate limit", http.StatusTooManyRequests)
+			return
+		}
+		raw, tooBig, err := readBody(r.Body, maxSignalBody)
+		if err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		if tooBig {
+			http.Error(w, "signal too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		var req SignalReq
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if json.Unmarshal(raw, &req) != nil {
 			http.Error(w, "bad json", http.StatusBadRequest)
 			return
 		}
 		pubBytes, err := base64.StdEncoding.DecodeString(req.PublicKey)
-		if err != nil {
+		if err != nil || len(pubBytes) != ed25519.PublicKeySize {
 			http.Error(w, "bad public key", http.StatusBadRequest)
 			return
 		}
@@ -1084,42 +1124,67 @@ func (s *Server) handleSignal(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		payload := []byte(req.To + "|" + req.Payload)
-		if !protocol.Verify(pub, req.CommunityID, req.From, req.Timestamp, payload, sig) {
-			http.Error(w, "invalid signature", http.StatusUnauthorized)
+		if !protocol.Verify(pub, req.CommunityID, req.From, req.Timestamp, payload, sig) || !samePeer(pub, req.From) {
+			s.rejectSig(w, r, req.CommunityID)
 			return
 		}
-		c := s.getOrCreate(req.CommunityID)
+		c := s.existingCommunity(req.CommunityID)
+		if !s.admit(w, c, req.From) {
+			return
+		}
 		c.mu.Lock()
-		c.signals[req.To] = append(c.signals[req.To], SignalMsg{
+		c.signals[req.To] = clipSignals(append(c.signals[req.To], SignalMsg{
 			From:    req.From,
 			Payload: req.Payload,
 			TS:      time.Now().Unix(),
-		})
-		// keep only last 20
-		if len(c.signals[req.To]) > 20 {
-			c.signals[req.To] = c.signals[req.To][len(c.signals[req.To])-20:]
-		}
+		}))
 		c.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if r.Method == http.MethodGet {
-		// poll signals for self
+		// An unknown community has nothing to drain and must not be created.
 		q := r.URL.Query()
 		cid := q.Get("community_id")
 		peerID := q.Get("peer_id")
-		// (signature verification omitted for brevity in this stub; add same as /peers in production)
 		s.mu.RLock()
 		c, ok := s.communities[cid]
 		s.mu.RUnlock()
 		if !ok {
+			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode([]SignalMsg{})
+			return
+		}
+		ts, _ := strconv.ParseInt(q.Get("timestamp"), 10, 64)
+		pubBytes, err := base64.StdEncoding.DecodeString(q.Get("public_key"))
+		if err != nil || len(pubBytes) != ed25519.PublicKeySize {
+			http.Error(w, "bad public key", http.StatusBadRequest)
+			return
+		}
+		sig, err := base64.StdEncoding.DecodeString(q.Get("signature"))
+		if err != nil {
+			http.Error(w, "bad signature", http.StatusBadRequest)
+			return
+		}
+		pub := ed25519.PublicKey(pubBytes)
+		if !s.checkAuthAllowed(w, r, cid) {
+			return
+		}
+		if !protocol.Verify(pub, cid, peerID, ts, []byte("signal-poll"), sig) || !samePeer(pub, peerID) {
+			s.rejectSig(w, r, cid)
+			return
+		}
+		s.clearFailures(clientIP(r), cid)
+		if !s.admit(w, c, peerID) {
 			return
 		}
 		c.mu.Lock()
 		msgs := c.signals[peerID]
 		c.signals[peerID] = nil
 		c.mu.Unlock()
+		if msgs == nil {
+			msgs = []SignalMsg{}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(msgs)
 		return
@@ -1263,27 +1328,34 @@ func (s *Server) keepBotReply(peerID, reply string, epoch uint64) bool {
 }
 
 // botStatus describes the process, the host, and the optional assistant.
-// Load, disk space, and failed services are shown to every member.
+// The first line is the server version. Load and disk follow, then RAM for
+// the community creator, then Ollama on its own line, then the other services.
 // Paths and raw errors stay out: they would map the machine.
-// The RAM figures remain reserved to the community creator.
 func (s *Server) botStatus(cid, peerID string) string {
 	var b strings.Builder
-	b.WriteString("Serveur OK | ")
-	switch {
-	case !s.ollama.Enabled():
-		b.WriteString("Ollama : désactivé")
-	case s.ollama.LastError() != "":
-		b.WriteString("Ollama : en échec")
-	default:
-		b.WriteString("Ollama : " + s.ollama.URL + " (" + s.ollama.Model + ")")
-	}
-	b.WriteString("\n")
+	fmt.Fprintf(&b, "Serveur OK | %s\n", version.Current())
 	b.WriteString(s.botHostStatus())
 	if s.isCreator(cid, peerID) {
-		b.WriteString("\n")
 		b.WriteString(s.botIndexMemory())
+		b.WriteByte('\n')
 	}
+	b.WriteString(s.botOllamaLine())
+	b.WriteByte('\n')
+	b.WriteString(s.botServiceLine())
 	return b.String()
+}
+
+// botOllamaLine is the assistant endpoint, alone, without a path or a raw error.
+// A configured address that last failed is "en échec". No address is "désactivé".
+func (s *Server) botOllamaLine() string {
+	switch {
+	case s.ollama == nil || !s.ollama.Enabled():
+		return "Ollama : désactivé"
+	case s.ollama.LastError() != "":
+		return "Ollama : en échec"
+	default:
+		return "Ollama : " + s.ollama.URL + " (" + s.ollama.Model + ")"
+	}
 }
 
 // capacityLevel is ok, warn, or crit for remaining RAM or disk space.
@@ -1337,9 +1409,9 @@ func levelLine(label, level, detail string) string {
 	return fmt.Sprintf("%s : %s", label, level)
 }
 
-// botHostStatus reports the 1-minute load, a coarse disk level, and which
-// optional services last failed. Unknown figures are omitted.
-// The measured number is written only when the level is crit.
+// botHostStatus reports the 1-minute load and a coarse disk level.
+// Unknown figures are omitted. The measured number is written only when the level is crit.
+// Each present line ends with a newline, so the next block can follow directly.
 func (s *Server) botHostStatus() string {
 	var b strings.Builder
 	if load, cpus, ok := readLoad(); ok && cpus > 0 {
@@ -1357,8 +1429,14 @@ func (s *Server) botHostStatus() string {
 			b.WriteByte('\n')
 		}
 	}
+	return b.String()
+}
+
+// botServiceLine names the optional services that last failed.
+// Ollama is included when it is configured and down. The line does not repeat its detail.
+func (s *Server) botServiceLine() string {
 	var down []string
-	if s.ollama.Enabled() && s.ollama.LastError() != "" {
+	if s.ollama != nil && s.ollama.Enabled() && s.ollama.LastError() != "" {
 		down = append(down, "Ollama")
 	}
 	if s.store != nil && s.store.Ping() != nil {
@@ -1371,11 +1449,9 @@ func (s *Server) botHostStatus() string {
 		down = append(down, "listes de blocage")
 	}
 	if len(down) == 0 {
-		b.WriteString("Services : aucun échec.")
-	} else {
-		b.WriteString("Services en échec : " + strings.Join(down, ", ") + ".")
+		return "Services : aucun échec."
 	}
-	return b.String()
+	return "Services en échec : " + strings.Join(down, ", ") + "."
 }
 
 // botLanguage keeps a known UI locale. A missing, unknown, or oversized value
@@ -1495,6 +1571,8 @@ func (s *Server) botMemoryReport(cid, peerID string) string {
 	return s.botIndexMemory()
 }
 
+// botPeers lists who is online. Each line adds the version that peer announced.
+// An empty claim is shown as unknown. The text is not a proof of the binary.
 func (s *Server) botPeers(cid string) string {
 	s.mu.RLock()
 	c, ok := s.communities[cid]
@@ -1510,7 +1588,15 @@ func (s *Server) botPeers(cid string) string {
 	var b strings.Builder
 	b.WriteString("Pairs en ligne :\n")
 	for id, p := range c.peers {
-		fmt.Fprintf(&b, "- %s @ %s (vu il y a %ds)\n", id[:8], p.Endpoint, time.Now().Unix()-p.LastSeen)
+		ver := p.Version
+		if ver == "" {
+			ver = "unknown"
+		}
+		short := id
+		if len(short) > 8 {
+			short = short[:8]
+		}
+		fmt.Fprintf(&b, "- %s @ %s (vu il y a %ds) version %s\n", short, p.Endpoint, time.Now().Unix()-p.LastSeen, ver)
 	}
 	return b.String()
 }
@@ -1916,7 +2002,7 @@ func (s *Server) handleModerateText(w http.ResponseWriter, r *http.Request) {
 
 	commLevel := s.store.GetSetting("mod_"+cid, "off")
 	commPrompt := s.store.GetSetting("modprompt_"+cid, "")
-	adminPrompt := s.store.GetSetting("mod_prompt", "Is this message appropriate? Answer only YES or NO.")
+	adminPrompt := s.store.GetSetting("mod_prompt", "Refuse only explicit sex, violence, threats, and hate. Everything else is allowed, including announcements and jokes.")
 	effective := strictest(s.modLevel, commLevel)
 
 	// choose the prompt from the stricter source
@@ -1934,8 +2020,10 @@ func (s *Server) handleModerateText(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case rank > 0 && s.ollama != nil && s.ollama.Enabled() && s.ollama.Up():
 		// The message is appended for the model only. It is not written to the log.
-		prompt := fmt.Sprintf("%s\n\nMessage: %s\n\nAnswer only YES or NO.", policyPrompt, req.Text)
-		reply, err := s.ollama.Generate(prompt)
+		// The rule stays the administrator's. The tail only fixes polarity:
+		// a small model otherwise answers NO for an ordinary announcement.
+		prompt := policyPrompt + "\n\n" + moderateVerdictTail + "\nMessage: " + req.Text
+		reply, err := s.ollama.GenerateShort(prompt)
 		if err != nil {
 			action = "unavailable"
 			break
@@ -2004,7 +2092,7 @@ func loadConfig(path string) Config {
 		OllamaModel:    "neural-chat:7b",
 		IndexTTLHours:  48,
 		MaxClients:     defaultMaxClients,
-		ModPrompt:      "Is this message appropriate for a general audience? Answer only YES or NO.",
+		ModPrompt:      "Refuse only explicit sex, violence, threats, and hate. Everything else is allowed, including announcements and jokes.",
 		AutoBluetackL1: false, // off by default (air-gap friendly)
 		Terms:          defaultTerms,
 		FilterWords:    true, // omitted key stays on; "filter_words": false is the off switch
@@ -2030,6 +2118,19 @@ func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if !s.allowWrite(clientIP(r)) {
+		http.Error(w, "rate limit", http.StatusTooManyRequests)
+		return
+	}
+	raw, tooBig, err := readBody(r.Body, maxRelayBody)
+	if err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	if tooBig {
+		http.Error(w, "relay too large", http.StatusRequestEntityTooLarge)
+		return
+	}
 	var req struct {
 		CommunityID string `json:"community_id"`
 		From        string `json:"from"`
@@ -2039,37 +2140,48 @@ func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 		Signature   string `json:"signature"`
 		PublicKey   string `json:"public_key"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if json.Unmarshal(raw, &req) != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
-	pubBytes, _ := base64.StdEncoding.DecodeString(req.PublicKey)
-	pub := ed25519.PublicKey(pubBytes)
-	sig, _ := base64.StdEncoding.DecodeString(req.Signature)
-	if !protocol.Verify(pub, req.CommunityID, req.From, req.Timestamp, []byte(req.Payload), sig) {
-		s.failAuth(w, r, req.CommunityID)
+	pubBytes, err := base64.StdEncoding.DecodeString(req.PublicKey)
+	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
+		http.Error(w, "bad public key", http.StatusBadRequest)
 		return
 	}
-	// store as a special signal for the recipient(s)
-	c := s.getOrCreate(req.CommunityID)
+	pub := ed25519.PublicKey(pubBytes)
+	sig, err := base64.StdEncoding.DecodeString(req.Signature)
+	if err != nil {
+		http.Error(w, "bad signature", http.StatusBadRequest)
+		return
+	}
+	if !protocol.Verify(pub, req.CommunityID, req.From, req.Timestamp, []byte(req.Payload), sig) || !samePeer(pub, req.From) {
+		s.rejectSig(w, r, req.CommunityID)
+		return
+	}
+	// Fan-out stays the same. The community must already exist from presence.
+	c := s.existingCommunity(req.CommunityID)
+	if !s.admit(w, c, req.From) {
+		return
+	}
 	c.mu.Lock()
 	if req.To == "" {
 		// broadcast to all known peers except sender
 		for id := range c.peers {
 			if id != req.From {
-				c.signals[id] = append(c.signals[id], SignalMsg{
+				c.signals[id] = clipSignals(append(c.signals[id], SignalMsg{
 					From:    req.From,
 					Payload: "RELAY " + req.Payload,
 					TS:      time.Now().Unix(),
-				})
+				}))
 			}
 		}
 	} else {
-		c.signals[req.To] = append(c.signals[req.To], SignalMsg{
+		c.signals[req.To] = clipSignals(append(c.signals[req.To], SignalMsg{
 			From:    req.From,
 			Payload: "RELAY " + req.Payload,
 			TS:      time.Now().Unix(),
-		})
+		}))
 	}
 	c.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
@@ -2117,8 +2229,8 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		pubBytes, _ := base64.StdEncoding.DecodeString(req.PublicKey)
 		pub := ed25519.PublicKey(pubBytes)
 		sig, _ := base64.StdEncoding.DecodeString(req.Signature)
-		if !protocol.Verify(pub, req.CommunityID, req.PeerID, req.Timestamp, []byte(req.Blob), sig) {
-			s.failAuth(w, r, req.CommunityID)
+		if !protocol.Verify(pub, req.CommunityID, req.PeerID, req.Timestamp, []byte(req.Blob), sig) || !samePeer(pub, req.PeerID) {
+			s.rejectSig(w, r, req.CommunityID)
 			return
 		}
 		blob, err := base64.StdEncoding.DecodeString(req.Blob)
@@ -2126,7 +2238,10 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "index too large", http.StatusRequestEntityTooLarge)
 			return
 		}
-		c := s.getOrCreate(req.CommunityID)
+		c := s.existingCommunity(req.CommunityID)
+		if !s.admit(w, c, req.PeerID) {
+			return
+		}
 		if code := s.putIndex(c, req.CommunityID, req.PeerID, blob); code != 0 {
 			http.Error(w, "index refused", code)
 			return
@@ -2161,8 +2276,9 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	payload := []byte("GET /v1/index")
-	if !protocol.Verify(ed25519.PublicKey(pubBytes), cid, peerID, ts, payload, sig) {
-		s.failAuth(w, r, cid)
+	pub := ed25519.PublicKey(pubBytes)
+	if !protocol.Verify(pub, cid, peerID, ts, payload, sig) || !samePeer(pub, peerID) {
+		s.rejectSig(w, r, cid)
 		return
 	}
 	s.clearFailures(clientIP(r), cid)
@@ -2175,11 +2291,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{})
 		return
 	}
-	c.mu.RLock()
-	banned := c.banned[peerID]
-	c.mu.RUnlock()
-	if banned {
-		http.Error(w, "banned", http.StatusForbidden)
+	if !s.admit(w, c, peerID) {
 		return
 	}
 	blobs := map[string][]byte{}
@@ -2204,10 +2316,6 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(out)
 }
-
-// maxWallBytes caps one encrypted wall. The client keeps at most 2000 messages,
-// images included, so a few dozen megabytes is enough and a huge body is refused.
-const maxWallBytes = 32 << 20
 
 // wallFetch remembers recent GET /v1/wall times for one address and community.
 type wallFetch struct {
@@ -2274,86 +2382,6 @@ func (s *Server) noteWallFetch(cid, ip string) {
 		}
 		log.Printf("wall reload %s from %s: %d %s in 1 min", shortID(cid), ip, n, word)
 	}
-}
-
-// handleWall stores or returns one encrypted wall.
-// A GET is logged at most once a minute, and called spam when it repeats too fast.
-// The blob stays out of that line.
-func (s *Server) handleWall(w http.ResponseWriter, r *http.Request) {
-	cid := r.URL.Query().Get("community_id")
-	if cid == "" && r.Method == http.MethodPost {
-		var req struct {
-			CommunityID string `json:"community_id"`
-			Blob        string `json:"blob"` // base64 encrypted wall
-			Timestamp   int64  `json:"timestamp"`
-			Signature   string `json:"signature"`
-			PublicKey   string `json:"public_key"`
-			PeerID      string `json:"peer_id"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "bad json", http.StatusBadRequest)
-			return
-		}
-		pubBytes, _ := base64.StdEncoding.DecodeString(req.PublicKey)
-		pub := ed25519.PublicKey(pubBytes)
-		sig, _ := base64.StdEncoding.DecodeString(req.Signature)
-		if !protocol.Verify(pub, req.CommunityID, req.PeerID, req.Timestamp, []byte(req.Blob), sig) {
-			s.failAuth(w, r, req.CommunityID)
-			return
-		}
-		blob, _ := base64.StdEncoding.DecodeString(req.Blob)
-		if len(blob) > maxWallBytes {
-			http.Error(w, "wall too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		c := s.getOrCreate(req.CommunityID)
-		c.mu.Lock()
-		c.wall = append([]byte(nil), blob...)
-		c.mu.Unlock()
-		if err := s.store.SaveWall(req.CommunityID, blob); err != nil {
-			log.Printf("wall save %s: %v", req.CommunityID[:min(8, len(req.CommunityID))], err)
-			http.Error(w, "wall not stored", http.StatusInternalServerError)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	// GET with optional offset/limit for progressive loading
-	offset := 0
-	limit := 50
-	fmt.Sscanf(r.URL.Query().Get("offset"), "%d", &offset)
-	fmt.Sscanf(r.URL.Query().Get("limit"), "%d", &limit)
-	if limit <= 0 || limit > 200 {
-		limit = 50
-	}
-	s.noteWallFetch(cid, clientIP(r))
-
-	c := s.getOrCreate(cid)
-	c.mu.RLock()
-	blob := c.wall
-	c.mu.RUnlock()
-	if len(blob) == 0 {
-		stored, err := s.store.LoadWall(cid)
-		if err != nil {
-			log.Printf("wall load %s: %v", cid[:min(8, len(cid))], err)
-		} else if len(stored) > 0 {
-			c.mu.Lock()
-			if len(c.wall) == 0 {
-				c.wall = stored
-			}
-			blob = c.wall
-			c.mu.Unlock()
-		}
-	}
-
-	// For progressive loading we still return the full encrypted blob;
-	// the client decrypts and slices. (Server never sees cleartext.)
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{
-		"blob":   base64.StdEncoding.EncodeToString(blob),
-		"offset": offset,
-		"limit":  limit,
-	})
 }
 
 func validateSecretStrength(secret string) error {

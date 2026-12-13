@@ -1,0 +1,273 @@
+package main
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"f2f/internal/protocol"
+	"f2f/internal/storage"
+)
+
+// wallChainFixture is a server and a long community id for wall-chain tests.
+func wallChainFixture(t *testing.T) (*Server, string) {
+	t.Helper()
+	st, err := storage.Open(filepath.Join(t.TempDir(), "f2f.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	s := &Server{
+		store:       st,
+		communities: map[string]*Community{},
+		lockouts:    map[string]*lockout{},
+		peerScore:   map[string]int{},
+	}
+	return s, "abcdef0123456789abcdef0123456789"
+}
+
+// announcePresence is the only join path the wall will accept afterwards.
+func announcePresence(t *testing.T, s *Server, cid string, id *protocol.PeerIdentity) {
+	t.Helper()
+	ts := time.Now().Unix()
+	pub := base64.StdEncoding.EncodeToString(id.PublicKey)
+	sig := id.Sign(cid, id.ID, ts, protocol.PresenceBody("127.0.0.1:1", pub, ""))
+	body, _ := json.Marshal(map[string]any{
+		"community_id": cid,
+		"peer_id":      id.ID,
+		"endpoint":     "127.0.0.1:1",
+		"public_key":   pub,
+		"timestamp":    ts,
+		"signature":    base64.StdEncoding.EncodeToString(sig),
+	})
+	rec := httptest.NewRecorder()
+	s.handlePresence(rec, httptest.NewRequest(http.MethodPost, "/v1/presence", bytes.NewReader(body)))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("presence: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// postChain appends one opaque record and returns the recorder.
+func postChain(s *Server, cid string, id *protocol.PeerIdentity, kind, prev string, raw []byte) *httptest.ResponseRecorder {
+	b64 := base64.StdEncoding.EncodeToString(raw)
+	ts := time.Now().Unix()
+	sig := id.Sign(cid, id.ID, ts, protocol.WallAppendPayload(prev, kind, b64))
+	body, _ := json.Marshal(map[string]any{
+		"community_id": cid,
+		"peer_id":      id.ID,
+		"kind":         kind,
+		"prev":         prev,
+		"body":         b64,
+		"timestamp":    ts,
+		"signature":    base64.StdEncoding.EncodeToString(sig),
+		"public_key":   base64.StdEncoding.EncodeToString(id.PublicKey),
+	})
+	rec := httptest.NewRecorder()
+	s.handleWall(rec, httptest.NewRequest(http.MethodPost, "/v1/wall", bytes.NewReader(body)))
+	return rec
+}
+
+// postDrop asks the server to hide one record.
+func postDrop(s *Server, cid string, id *protocol.PeerIdentity, hash string) *httptest.ResponseRecorder {
+	ts := time.Now().Unix()
+	sig := id.Sign(cid, id.ID, ts, protocol.WallDropPayload(hash))
+	body, _ := json.Marshal(map[string]any{
+		"community_id": cid,
+		"peer_id":      id.ID,
+		"kind":         "drop",
+		"hash":         hash,
+		"timestamp":    ts,
+		"signature":    base64.StdEncoding.EncodeToString(sig),
+		"public_key":   base64.StdEncoding.EncodeToString(id.PublicKey),
+	})
+	rec := httptest.NewRecorder()
+	s.handleWall(rec, httptest.NewRequest(http.MethodPost, "/v1/wall", bytes.NewReader(body)))
+	return rec
+}
+
+type wallChainView struct {
+	Tip     string `json:"tip"`
+	Legacy  string `json:"legacy"`
+	Records []struct {
+		Hash   string `json:"hash"`
+		PeerID string `json:"peer_id"`
+		Body   string `json:"body"`
+		Kind   string `json:"kind"`
+	} `json:"records"`
+}
+
+// getChain reads the unsigned wall document.
+func getChain(t *testing.T, s *Server, cid string) wallChainView {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	s.handleWall(rec, httptest.NewRequest(http.MethodGet, "/v1/wall?community_id="+cid, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get: %d %s", rec.Code, rec.Body.String())
+	}
+	var view wallChainView
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	return view
+}
+
+// TestWallChainAppendDropAndLock covers admission, the chain, and a reserved wall.
+func TestWallChainAppendDropAndLock(t *testing.T) {
+	s, cid := wallChainFixture(t)
+	author, err := protocol.NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := protocol.NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := postChain(s, cid, author, "msg", "", []byte("one")); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "not a member") {
+		t.Fatalf("absent: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(s.communities) != 0 {
+		t.Fatal("a wall write created a community")
+	}
+	if err := s.store.SetCreator(cid, author.ID); err != nil {
+		t.Fatal(err)
+	}
+	announcePresence(t, s, cid, author)
+	announcePresence(t, s, cid, other)
+	first := postChain(s, cid, author, "msg", "", []byte("one"))
+	if first.Code != http.StatusOK {
+		t.Fatalf("append: %d %s", first.Code, first.Body.String())
+	}
+	var created struct {
+		Hash string `json:"hash"`
+		Tip  string `json:"tip"`
+	}
+	if err := json.Unmarshal(first.Body.Bytes(), &created); err != nil || created.Hash == "" || created.Tip != created.Hash {
+		t.Fatalf("created: %s", first.Body.String())
+	}
+	stale := postChain(s, cid, other, "react", "", []byte("two"))
+	if stale.Code != http.StatusConflict || !strings.HasPrefix(stale.Body.String(), "conflict\n"+created.Hash) {
+		t.Fatalf("conflict: %d %s", stale.Code, stale.Body.String())
+	}
+	if view := getChain(t, s, cid); len(view.Records) != 1 || view.Tip != created.Hash {
+		t.Fatalf("after conflict: %+v", view)
+	}
+	if rec := postDrop(s, cid, other, created.Hash); rec.Code != http.StatusForbidden {
+		t.Fatalf("other drop: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := postDrop(s, cid, author, created.Hash); rec.Code != http.StatusOK {
+		t.Fatalf("author drop: %d %s", rec.Code, rec.Body.String())
+	}
+	view := getChain(t, s, cid)
+	if len(view.Records) != 0 || view.Tip != created.Hash {
+		t.Fatalf("hidden record still served or tip moved: %+v", view)
+	}
+	second := postChain(s, cid, other, "msg", created.Hash, []byte("three"))
+	if second.Code != http.StatusOK {
+		t.Fatalf("second: %d %s", second.Code, second.Body.String())
+	}
+	var again struct {
+		Hash string `json:"hash"`
+	}
+	json.Unmarshal(second.Body.Bytes(), &again)
+	if rec := postDrop(s, cid, author, again.Hash); rec.Code != http.StatusOK {
+		t.Fatalf("moderator drop: %d %s", rec.Code, rec.Body.String())
+	}
+	blobPost, _ := json.Marshal(map[string]any{
+		"community_id": cid,
+		"peer_id":      author.ID,
+		"blob":         base64.StdEncoding.EncodeToString([]byte("entire-wall")),
+		"timestamp":    time.Now().Unix(),
+		"signature":    base64.StdEncoding.EncodeToString(author.Sign(cid, author.ID, time.Now().Unix(), []byte("entire-wall"))),
+		"public_key":   base64.StdEncoding.EncodeToString(author.PublicKey),
+	})
+	rec := httptest.NewRecorder()
+	s.handleWall(rec, httptest.NewRequest(http.MethodPost, "/v1/wall", bytes.NewReader(blobPost)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("old blob: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := s.store.SetSetting(wallPostSetting(cid), "mod"); err != nil {
+		t.Fatal(err)
+	}
+	tip := getChain(t, s, cid).Tip
+	if rec := postChain(s, cid, other, "msg", tip, []byte("nope")); rec.Code != http.StatusForbidden {
+		t.Fatalf("locked member: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := postChain(s, cid, other, "react", tip, []byte("ok")); rec.Code != http.StatusOK {
+		t.Fatalf("locked react: %d %s", rec.Code, rec.Body.String())
+	}
+	tip = getChain(t, s, cid).Tip
+	if rec := postChain(s, cid, author, "msg", tip, []byte("yes")); rec.Code != http.StatusOK {
+		t.Fatalf("locked moderator: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestWallChainRejectsOversizeAndBan checks the generous record cap and a banned key.
+func TestWallChainRejectsOversizeAndBan(t *testing.T) {
+	s, cid := wallChainFixture(t)
+	id, err := protocol.NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	announcePresence(t, s, cid, id)
+	prev := maxWallRecord
+	maxWallRecord = 4
+	t.Cleanup(func() { maxWallRecord = prev })
+	if rec := postChain(s, cid, id, "msg", "", []byte("too-big")); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversize: %d %s", rec.Code, rec.Body.String())
+	}
+	s.mu.RLock()
+	c := s.communities[cid]
+	s.mu.RUnlock()
+	c.mu.Lock()
+	c.banned[id.ID] = true
+	c.mu.Unlock()
+	if rec := postChain(s, cid, id, "msg", "", []byte("x")); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "banned") {
+		t.Fatalf("banned wall: %d %s", rec.Code, rec.Body.String())
+	}
+	ts := time.Now().Unix()
+	sig := id.Sign(cid, id.ID, ts, []byte("hello"))
+	body, _ := json.Marshal(map[string]any{
+		"community_id": cid,
+		"from":         id.ID,
+		"to":           "",
+		"payload":      "hello",
+		"timestamp":    ts,
+		"signature":    base64.StdEncoding.EncodeToString(sig),
+		"public_key":   base64.StdEncoding.EncodeToString(id.PublicKey),
+	})
+	rec := httptest.NewRecorder()
+	s.handleRelay(rec, httptest.NewRequest(http.MethodPost, "/v1/relay", bytes.NewReader(body)))
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "banned") {
+		t.Fatalf("banned relay: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestRelayNeedsPresence checks that a relay does not create a community.
+func TestRelayNeedsPresence(t *testing.T) {
+	s, cid := wallChainFixture(t)
+	id, err := protocol.NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := time.Now().Unix()
+	sig := id.Sign(cid, id.ID, ts, []byte("hello"))
+	body, _ := json.Marshal(map[string]any{
+		"community_id": cid,
+		"from":         id.ID,
+		"payload":      "hello",
+		"timestamp":    ts,
+		"signature":    base64.StdEncoding.EncodeToString(sig),
+		"public_key":   base64.StdEncoding.EncodeToString(id.PublicKey),
+	})
+	rec := httptest.NewRecorder()
+	s.handleRelay(rec, httptest.NewRequest(http.MethodPost, "/v1/relay", bytes.NewReader(body)))
+	if rec.Code != http.StatusForbidden || len(s.communities) != 0 {
+		t.Fatalf("relay: %d communities=%d", rec.Code, len(s.communities))
+	}
+}

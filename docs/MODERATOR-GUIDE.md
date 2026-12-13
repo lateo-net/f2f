@@ -40,7 +40,7 @@ Le mur est chiffré. Le serveur ne lit pas les messages à l’intérieur, donc 
 
 Si les index de fichiers occupent 80 % ou plus de la mémoire que le serveur leur réserve, un bandeau te le dit. Les autres membres ne le voient pas.
 
-`/status`, dans le chat avec le bot, ajoute pour toi seul :
+`/status`, dans le chat avec le bot, commence par la version du serveur. Il ajoute pour toi seul, avant la ligne des services :
 
 - la mémoire vive du serveur, au même format que la charge et le disque (`ok`, `warn` ou `crit` ; le chiffre n’est écrit qu’en `crit`) ;
 - à la ligne suivante, l’espace pris par les index quand ils sont en mémoire.
@@ -81,7 +81,7 @@ La règle fait au plus 2 000 caractères. Un texte vide efface la règle de la c
 
 Sans `ollama_url` sur le serveur, le formulaire est inactif et l’enregistrement est refusé. Le badge **LLM** à côté du bot, vert seulement quand le service répond, est un autre indicateur : le formulaire dépend de l’adresse configurée, pas de ce badge. La relecture d’une publication n’a lieu que lorsque ce badge est vert. Le bouton d’envoi attend la réponse. Si l’appel n’aboutit pas, le message n’est pas publié.
 
-Si l’administrateur a défini un niveau plus strict, ou une règle dans `mod_prompt`, c’est le plus strict des deux qui s’applique. Le modèle doit répondre par le mot YES ou NO (NON est aussi compris). Un mot plus long qui contient ces lettres ne compte pas. Sans endpoint compatible Ollama, une relecture de message signalé retombe sur une courte liste de mots-clés. Le salon et le chat privé ne passent pas par cette règle : chaque client masque le fichier `filters/badwords-fr` ou `filters/badwords-en` selon la langue de son interface, comme décrit dans le [Guide utilisateur](USER-GUIDE.md).
+Si l’administrateur a défini un niveau plus strict, ou une règle dans `mod_prompt`, c’est le plus strict des deux qui s’applique. Le modèle doit répondre par un seul mot : YES si le message respecte la règle, NO s’il la viole (NON est aussi compris). Seul ce premier mot compte. Une réponse floue laisse passer le message, et la consigne lui demande de ne pas inventer d’interdiction absente de la règle. Sans endpoint compatible Ollama, une relecture de message signalé retombe sur une courte liste de mots-clés. Le salon et le chat privé ne passent pas par cette règle : chaque client masque le fichier `filters/badwords-fr` ou `filters/badwords-en` selon la langue de son interface, comme décrit dans le [Guide utilisateur](USER-GUIDE.md).
 
 Dans la liste des communautés, **Filtrer les grossièretés** concerne ce masquage, pas le mur. La case est cochée quand le filtre s’applique. Le serveur l’active par défaut. Ton choix est enregistré et l’emporte : tu peux couper le filtre alors que le serveur l’a laissé, ou le rallumer alors que l’administrateur l’a coupé (`"filter_words": false`). Les autres membres appliquent ce choix. Quand un mot est masqué, le message gagne une ligne en italique qui le dit. Un client modifié peut ignorer la case : le serveur ne voit pas le texte du salon.
 

@@ -11,9 +11,11 @@ Serveur de découverte, signaling, rôles, bot optionnel et blocklist. f2f signi
 ## Compilation
 
 ```bash
-go build -o f2f-server ./cmd/server
+go build -ldflags="-s -w $(bash scripts/version-ldflags.sh)" -o f2f-server ./cmd/server
 sudo cp f2f-server /usr/local/bin/
 ```
+
+`scripts/build.sh` et l’intégration continue gravent la même version. Un `go build` ou un `go run` lancé dans le dépôt la lit dans git au démarrage. Un binaire copié hors du dépôt sans ces options journalise `unknown unknown unknown`.
 
 ## Utilisateur et répertoires
 
@@ -90,7 +92,7 @@ curl http://127.0.0.1:8080/health
 ## Mise à jour
 
 ```bash
-go build -o f2f-server ./cmd/server
+go build -ldflags="-s -w $(bash scripts/version-ldflags.sh)" -o f2f-server ./cmd/server
 sudo systemctl stop f2f-server
 sudo cp f2f-server /usr/local/bin/
 sudo systemctl start f2f-server

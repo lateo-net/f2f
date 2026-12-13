@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"f2f/internal/protocol"
@@ -51,11 +52,18 @@ func SendSignal(serverURL, communityID, to, payload string, id *protocol.PeerIde
 }
 
 // PollSignals retrieves and clears pending signals for this peer.
+// The poll is signed (payload signal-poll). The server only drains an inbox
+// for a key that is already present in the community.
 func PollSignals(serverURL, communityID string, id *protocol.PeerIdentity) ([]map[string]any, error) {
+	ts := time.Now().Unix()
+	sig := id.Sign(communityID, id.ID, ts, []byte("signal-poll"))
 	u, _ := url.Parse(serverURL + "/v1/signal")
 	q := u.Query()
 	q.Set("community_id", communityID)
 	q.Set("peer_id", id.ID)
+	q.Set("timestamp", strconv.FormatInt(ts, 10))
+	q.Set("signature", base64.StdEncoding.EncodeToString(sig))
+	q.Set("public_key", base64.StdEncoding.EncodeToString(id.PublicKey))
 	u.RawQuery = q.Encode()
 
 	resp, err := http.Get(u.String())

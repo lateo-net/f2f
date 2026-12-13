@@ -49,7 +49,7 @@ Puis commit. Le workflow produira automatiquement les nouveaux binaires.
 
 ## Build local (hors CI)
 
-`scripts/build.sh` compile le client et le serveur pour les cibles du tableau, avec `CGO_ENABLED=0` et `-ldflags="-s -w"`, comme le workflow. Chaque plateforme a son dossier :
+`scripts/build.sh` compile le client et le serveur pour les cibles du tableau, avec `CGO_ENABLED=0`, comme le workflow. Les options `-ldflags` combinent `-s -w` et `scripts/version-ldflags.sh` (commit court, date du commit, `clean` ou `dirty`). Chaque plateforme a son dossier :
 
 ```text
 builds/linux-amd64/f2f-client

@@ -59,7 +59,7 @@ Légende : [x] = fait. [~] = partiellement fait. [ ] = non fait.
 
 ## À faire — Serveur
 
-- [ ] Quotas mémoire hors recherche (taille max du mur, nombre de signals)
+- [~] Quotas mémoire hors recherche (taille max du mur, nombre de signals) — plafonds généreux sur presence, signal, relais et mur ; le mur est une chaîne d’ajouts (48 Mio / 4 000 enregistrements) et non plus un blob remplaçable ; la file de signaux reste à 20
 - [ ] Endpoint admin pour recharger la blocklist à chaud
 - [ ] En complément de la logique de blocklist, ajouter une logique de whitelist
 - [~] Bot Ollama (**expérimental**) — assistance, et relecture du mur quand le service répond. L’analyse d’anomalies n’est pas branchée. Optionnel, non requis.

@@ -56,10 +56,12 @@ build_target() {
 	rm -rf "$dir"
 	mkdir -p "$dir"
 	echo "==> $name"
+	local ldflags
+	ldflags="-s -w $(bash "$root/scripts/version-ldflags.sh")"
 	GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 \
-		go build -ldflags="-s -w" -o "$dir/f2f-server$ext" ./cmd/server
+		go build -ldflags="$ldflags" -o "$dir/f2f-server$ext" ./cmd/server
 	GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 \
-		go build -ldflags="-s -w" -o "$dir/f2f-client$ext" ./cmd/client
+		go build -ldflags="$ldflags" -o "$dir/f2f-client$ext" ./cmd/client
 }
 
 # write_sums écrit builds/SHA256SUMS pour tous les binaires présents.

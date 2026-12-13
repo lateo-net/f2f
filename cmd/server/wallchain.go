@@ -1,0 +1,287 @@
+package main
+
+import (
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"log"
+	"net/http"
+
+	"f2f/internal/protocol"
+	"f2f/internal/storage"
+)
+
+// wallKinds are the only append kinds. drop is a separate signed action.
+func wallKindOK(kind string) bool {
+	switch kind {
+	case "msg", "react", "report", "delete":
+		return true
+	default:
+		return false
+	}
+}
+
+// hexHash accepts the lowercase SHA-256 hex this server itself produces.
+func hexHash(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'f':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// handleWall appends one opaque record, hides one, or lists the chain.
+// A POST that still carries a whole-wall blob is refused: one member must
+// not be able to replace everyone else's history.
+// GET stays unsigned. noteWallFetch logs the reload, never the ciphertext.
+func (s *Server) handleWall(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		s.postWallRecord(w, r)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	cid := r.URL.Query().Get("community_id")
+	s.noteWallFetch(cid, clientIP(r))
+	legacy := s.legacyWall(cid)
+	var tip string
+	var recs []storage.WallRecord
+	if s.store != nil && cid != "" {
+		var err error
+		tip, recs, err = s.store.ListWallRecords(cid)
+		if err != nil {
+			log.Printf("wall list %s: %v", shortID(cid), err)
+			http.Error(w, "wall unavailable", http.StatusInternalServerError)
+			return
+		}
+	}
+	if recs == nil {
+		recs = []storage.WallRecord{}
+	}
+	out := make([]map[string]string, 0, len(recs))
+	for _, rec := range recs {
+		out = append(out, map[string]string{
+			"hash":    rec.Hash,
+			"peer_id": rec.PeerID,
+			"prev":    rec.Prev,
+			"kind":    rec.Kind,
+			"body":    base64.StdEncoding.EncodeToString(rec.Body),
+		})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{
+		"tip":     tip,
+		"legacy":  base64.StdEncoding.EncodeToString(legacy),
+		"records": out,
+	})
+}
+
+// legacyWall is the old single ciphertext, if one was stored before the chain.
+// A read error yields nil so the new records can still be served.
+func (s *Server) legacyWall(cid string) []byte {
+	if cid == "" {
+		return nil
+	}
+	c := s.getOrCreate(cid)
+	c.mu.RLock()
+	blob := c.wall
+	c.mu.RUnlock()
+	if len(blob) > 0 || s.store == nil {
+		return blob
+	}
+	stored, err := s.store.LoadWall(cid)
+	if err != nil {
+		log.Printf("wall legacy %s: %v", shortID(cid), err)
+		return nil
+	}
+	if len(stored) == 0 {
+		return nil
+	}
+	c.mu.Lock()
+	if len(c.wall) == 0 {
+		c.wall = stored
+	}
+	blob = c.wall
+	c.mu.Unlock()
+	return blob
+}
+
+// postWallRecord verifies one signed append or drop and writes it outside the community lock.
+func (s *Server) postWallRecord(w http.ResponseWriter, r *http.Request) {
+	if !s.allowWrite(clientIP(r)) {
+		http.Error(w, "rate limit", http.StatusTooManyRequests)
+		return
+	}
+	body, tooBig, err := readBody(r.Body, maxWallRequest)
+	if err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	if tooBig {
+		http.Error(w, "wall too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	var req struct {
+		CommunityID string `json:"community_id"`
+		PeerID      string `json:"peer_id"`
+		Kind        string `json:"kind"`
+		Prev        string `json:"prev"`
+		Body        string `json:"body"`
+		Hash        string `json:"hash"`
+		Timestamp   int64  `json:"timestamp"`
+		Signature   string `json:"signature"`
+		PublicKey   string `json:"public_key"`
+	}
+	if json.Unmarshal(body, &req) != nil || req.CommunityID == "" || req.PeerID == "" {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	// The historical whole-blob write has no kind. Refuse it before any store.
+	if req.Kind == "" {
+		http.Error(w, "wall append required", http.StatusBadRequest)
+		return
+	}
+	if len(req.CommunityID) < 8 || len(req.CommunityID) > 128 {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	pubBytes, err := base64.StdEncoding.DecodeString(req.PublicKey)
+	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
+		http.Error(w, "bad public key", http.StatusBadRequest)
+		return
+	}
+	sig, err := base64.StdEncoding.DecodeString(req.Signature)
+	if err != nil {
+		http.Error(w, "bad signature", http.StatusBadRequest)
+		return
+	}
+	pub := ed25519.PublicKey(pubBytes)
+	if !s.checkAuthAllowed(w, r, req.CommunityID) {
+		return
+	}
+	var payload []byte
+	if req.Kind == "drop" {
+		payload = protocol.WallDropPayload(req.Hash)
+	} else if wallKindOK(req.Kind) {
+		payload = protocol.WallAppendPayload(req.Prev, req.Kind, req.Body)
+	} else {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if !protocol.Verify(pub, req.CommunityID, req.PeerID, req.Timestamp, payload, sig) || !samePeer(pub, req.PeerID) {
+		s.rejectSig(w, r, req.CommunityID)
+		return
+	}
+	s.clearFailures(clientIP(r), req.CommunityID)
+	c := s.existingCommunity(req.CommunityID)
+	if !s.admit(w, c, req.PeerID) {
+		return
+	}
+	if !s.allowPeerWall(req.PeerID) {
+		http.Error(w, "rate limit", http.StatusTooManyRequests)
+		return
+	}
+	if s.store == nil {
+		http.Error(w, "wall unavailable", http.StatusInternalServerError)
+		return
+	}
+	if req.Kind == "drop" {
+		s.dropWallRecord(w, req.CommunityID, req.PeerID, req.Hash)
+		return
+	}
+	if req.Prev != "" && !hexHash(req.Prev) {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	raw, err := base64.StdEncoding.DecodeString(req.Body)
+	if err != nil || len(raw) == 0 {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if len(raw) > maxWallRecord {
+		http.Error(w, "wall too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if req.Kind == "msg" && s.wallMsgBlocked(req.CommunityID, req.PeerID) {
+		http.Error(w, "wall locked", http.StatusForbidden)
+		return
+	}
+	hash, tip, state, err := s.store.AppendWallRecord(req.CommunityID, req.PeerID, req.Prev, req.Kind, raw, maxWallCount, maxWallChain)
+	if err != nil {
+		log.Printf("wall append %s: %v", shortID(req.CommunityID), err)
+		http.Error(w, "wall not stored", http.StatusInternalServerError)
+		return
+	}
+	switch state {
+	case "conflict":
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusConflict)
+		// The tip is a hash, not ciphertext. The client needs it to retry.
+		_, _ = io.WriteString(w, "conflict\n"+tip)
+	case "full":
+		http.Error(w, "wall full", http.StatusRequestEntityTooLarge)
+	default:
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"hash": hash, "tip": tip})
+	}
+}
+
+// wallMsgBlocked is true when this community reserved messages for the moderator.
+// Reactions, reports, and deletions stay allowed: the server cannot see which
+// message they point at, and the honest client checks that.
+func (s *Server) wallMsgBlocked(cid, peerID string) bool {
+	if s.store == nil {
+		return false
+	}
+	if s.store.GetSetting(wallPostSetting(cid), "all") != "mod" {
+		return false
+	}
+	return peerID != s.creatorPeer(cid)
+}
+
+// dropWallRecord hides one record when the signer wrote it or is the moderator.
+// A second drop of the same hash succeeds and leaves the tip where it is.
+func (s *Server) dropWallRecord(w http.ResponseWriter, cid, peerID, hash string) {
+	if !hexHash(hash) {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	owner, hidden, found, err := s.store.LookupWallRecord(cid, hash)
+	if err != nil {
+		log.Printf("wall drop %s: %v", shortID(cid), err)
+		http.Error(w, "wall unavailable", http.StatusInternalServerError)
+		return
+	}
+	if !found {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	if owner != peerID && s.creatorPeer(cid) != peerID {
+		http.Error(w, "not allowed", http.StatusForbidden)
+		return
+	}
+	if !hidden {
+		if err := s.store.HideWallRecord(cid, hash); err != nil {
+			log.Printf("wall drop %s: %v", shortID(cid), err)
+			http.Error(w, "wall not stored", http.StatusInternalServerError)
+			return
+		}
+	}
+	tip, err := s.store.WallTip(cid)
+	if err != nil {
+		log.Printf("wall drop %s: %v", shortID(cid), err)
+		http.Error(w, "wall unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"hash": hash, "tip": tip})
+}

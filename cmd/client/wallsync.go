@@ -66,8 +66,8 @@ func (c *Client) endWallPush(id string) {
 }
 
 // finishWallExchange records one finished upload.
-// Success remembers the ciphertext hash but does not turn the dot green:
-// a later download must see that same blob. A newer local edit keeps the previous hash.
+// Success remembers the hash of the chain tip but does not turn the dot green:
+// a later download must see that same tip. A newer local edit keeps the previous hash.
 // A failure does not wipe a newer success.
 func (c *Client) finishWallExchange(id string, rev uint64, sum [32]byte, ok bool) {
 	c.mu.Lock()

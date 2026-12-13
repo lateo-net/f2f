@@ -14,7 +14,7 @@ func wallPostSetting(cid string) string {
 
 // handleWallPost reads or writes who may publish on the encrypted wall.
 // GET is signed by any peer. POST is the moderator only.
-// Reactions stay in the wall blob either way: this flag is not a write lock on the blob.
+// Reactions stay allowed either way: the flag only blocks kind msg from other members.
 func (s *Server) handleWallPost(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:

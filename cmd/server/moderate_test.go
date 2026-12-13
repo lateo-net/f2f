@@ -20,10 +20,10 @@ import (
 
 // TestModelSaysNoOnlyOnAWholeWord checks NOTICE and NOT are not refusals, and NON is.
 func TestModelSaysNoOnlyOnAWholeWord(t *testing.T) {
-	if modelSaysNo("NOTICE") || modelSaysNo("NOT really") || modelSaysNo("YES") {
-		t.Fatal("a longer word was taken as a refusal")
+	if modelSaysNo("NOTICE") || modelSaysNo("NOT really") || modelSaysNo("YES") || modelSaysNo("YES. NON n'est pas la réponse") {
+		t.Fatal("a longer word or a later NON was taken as a refusal")
 	}
-	if !modelSaysNo("NO") || !modelSaysNo("No.") || !modelSaysNo("NON, ce n'est pas acceptable") {
+	if !modelSaysNo("NO") || !modelSaysNo("No.") || !modelSaysNo("NON, ce n'est pas acceptable") || !modelSaysNo("**NO**") {
 		t.Fatal("a real refusal was missed")
 	}
 }

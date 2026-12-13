@@ -175,11 +175,11 @@
   "message_placeholder": "Write a message",
   "send": "Send",
   "you": "Me",
-  "bot_list_hint": "Permanent assistant. Type `/help` to show the help.",
-  "cmd_help": "this help",
-  "cmd_peers": "peers online in your community",
-  "cmd_status": "server state (load, disk, services)",
-  "cmd_status_mod": "server state, and index memory",
+  "bot_list_hint": "Permanent assistant.",
+  "cmd_help": "usable commands",
+  "cmd_peers": "peers online in your community, with their version",
+  "cmd_status": "server state, and its version",
+  "cmd_status_mod": "server state, its version, and index memory",
   "cmd_claim": "take the moderator role when it is free",
   "cmd_diag": "connection diagnostic",
   "cmd_clear": "clear the assistant conversation and its context",
@@ -267,5 +267,5 @@
   "docs_lang_fr": "French",
   "docs_lang_en": "English",
   "docs_license": "License",
-  "bot_help": "Available commands:\n/help — this help\n/peers — peers online in your community\n/status — server state (load, disk, services), Ollama, and memory (community moderator)\n/claim — take the moderator role when the community has none\n/diag — connection diagnostic (presence, latency, links)\n/clear — clear the conversation with the assistant, and its context when the model is connected\nYou can also chat normally if the Ollama connector is active."
+  "bot_help": "Available commands:\n`/help` — usable commands\n`/peers` — peers online in your community, with their version\n`/status` — server state, its version, and the inference endpoint\n`/claim` — take the moderator role when the community no longer has one\n`/diag` — connection diagnostic (presence, latency, links)\n`/clear` — clear the conversation with the assistant, and its context when the model is connected\n\n\n> You can also chat normally if the Ollama connector is active."
 }

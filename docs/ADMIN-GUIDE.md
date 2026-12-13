@@ -16,7 +16,7 @@ Voir `INSTALL-SERVER.md` pour la procédure complète (compilation, utilisateur,
 
 Résumé :
 ```bash
-go build -o f2f-server ./cmd/server
+go build -ldflags="-s -w $(bash scripts/version-ldflags.sh)" -o f2f-server ./cmd/server
 sudo cp f2f-server /usr/local/bin/
 sudo cp examples/f2f-server.service.example.txt /etc/systemd/system/f2f-server.service
 sudo systemctl enable --now f2f-server
@@ -126,7 +126,7 @@ La recherche elle-même ne passe pas par le serveur : le texte cherché reste en
 
 Il n’y a pas de plafond fixe en octets par index : une bibliothèque de photos ou de musique en produit un gros. La somme de tous les index peut atteindre **la moitié de la RAM encore disponible** sur la machine. Ce chiffre est recalculé à chaque envoi. Au-delà, l’envoi est refusé.
 
-Dès **80 %** de ce budget, le serveur l’écrit dans ses logs (puis au plus toutes les 10 minutes tant que ça dure, et à chaque refus). Le créateur d’une communauté, qui est le modérateur, voit le même avertissement dans son client. Il peut aussi interroger le bot : `/status` ajoute ces lignes pour lui seul. La réponse donne l’utilisation de la RAM de la machine, puis, à la ligne, l’espace pris par les index quand ils sont en mémoire. Les autres membres ne reçoivent pas le chiffre. La même commande indique à tout membre la charge sur une minute et le disque, chacun en `ok`, `warn` ou `crit`. La mémoire vive du créateur suit les mêmes trois niveaux. Pour le disque et la mémoire vive, `warn` est en dessous de 20 % libre ou de 2 Gio, et `crit` en dessous de 10 % libre ou d’1 Gio. Pour la charge, `warn` commence à un point par cœur et `crit` à deux. Le chiffre n’est écrit qu’en `crit`. Les services en échec (Ollama s’il est configuré, base SQLite, listes de blocage demandées) sont aussi indiqués. Le chemin du disque et le texte brut de l’erreur ne sont pas donnés. `GET /v1/info` expose `index_memory` (`ok`, `high` ou `full`) et `index_memory_percent`.
+Dès **80 %** de ce budget, le serveur l’écrit dans ses logs (puis au plus toutes les 10 minutes tant que ça dure, et à chaque refus). Le créateur d’une communauté, qui est le modérateur, voit le même avertissement dans son client. Il peut aussi interroger le bot : `/status` ajoute ces lignes pour lui seul. La réponse donne l’utilisation de la RAM de la machine, puis, à la ligne, l’espace pris par les index quand ils sont en mémoire. Les autres membres ne reçoivent pas le chiffre. La même commande commence par la version du serveur, puis indique à tout membre la charge sur une minute et le disque, chacun en `ok`, `warn` ou `crit`. La mémoire vive du créateur suit les mêmes trois niveaux et est écrite avant les services. Ollama a sa propre ligne. Pour le disque et la mémoire vive, `warn` est en dessous de 20 % libre ou de 2 Gio, et `crit` en dessous de 10 % libre ou d’1 Gio. Pour la charge, `warn` commence à un point par cœur et `crit` à deux. Le chiffre n’est écrit qu’en `crit`. Les services en échec (Ollama s’il est configuré, base SQLite, listes de blocage demandées) sont aussi indiqués. Le chemin du disque et le texte brut de l’erreur ne sont pas donnés. `GET /v1/info` expose `index_memory` (`ok`, `high` ou `full`) et `index_memory_percent`.
 
 ### Relecture des messages signalés
 
@@ -181,7 +181,7 @@ Cette évaluation a lieu quand le service Ollama répond (`ollama_up`). Le salon
 
 ### Prompt personnalisé (`mod_prompt`)
 
-L’admin décrit la politique attendue. Le LLM (si activé) utilise ce texte pour évaluer les messages.  
+L’admin décrit la politique attendue. Le LLM (si activé) utilise ce texte pour évaluer les messages. La consigne ajoutée ensuite précise que YES signifie « autorisé », que le modèle ne doit pas inventer d’autre interdiction, et qu’un doute laisse passer le message. Sans `mod_prompt`, la règle par défaut refuse le sexe explicite, la violence, les menaces et la haine, et laisse passer le reste, y compris une annonce.  
 Exemples dans `MODERATOR-GUIDE.md`.
 
 ### Règle la plus stricte
@@ -191,7 +191,7 @@ Si le créateur d’une communauté définit son propre niveau / prompt, **le pl
 ### Endpoint utile
 
 - `POST /v1/moderate-text` — évaluation d’un texte, signée sur l’empreinte SHA-256 de ce texte. 4 000 caractères au plus. Une adresse : 1 requête / 2 s, rafale de 4. Le texte et la règle ne sont pas journalisés. Si le service est configuré mais ne répond pas, l’action est `unavailable` et le client ne publie pas le message du mur. Sans `ollama_url`, la route retombe sur une courte liste de mots-clés.
-- `GET` et `POST /v1/community/mod` — le modérateur lit ou remplace le niveau et la règle de sa communauté. La signature couvre les deux. Le texte de la règle n’est pas journalisé. Le client l’édite dans **Paramètres**. Sans `ollama_url`, le formulaire de règle est inactif et le POST est refusé. `GET` et `POST /v1/community/wall-post` règlent qui publie sur le mur : `wallpost|mod` réserve la publication au modérateur, `wallpost|all` la rouvre. La lecture est signée par n’importe quel pair (`wallpost-read`) et renvoie aussi l’identifiant du modérateur. Le serveur ne voit toujours pas le texte du mur. Un membre qui pousse un blob peut y glisser un message, mais les clients qui ont lu le réglage ne l’affichent pas et n’en ajoutent pas. Les réactions et les avis relayés par le modérateur restent. `GET` et `POST /v1/community/word-filter` règlent le masquage des grossièretés dans le salon et le chat privé. La lecture est signée `wordfilter-read`. L’écriture, réservée au modérateur, est signée `wordfilter|on` ou `wordfilter|off`. Sans réglage de communauté, les clients suivent `filter_words` (vrai par défaut). Un `on` ou un `off` explicite l’emporte sur le serveur. `GET /v1/info` indique `ollama` (adresse renseignée) et `ollama_up` (endpoint qui a répondu), sans publier l’adresse. Il indique aussi `filter_words`. Dans la liste des participants, **LLM** à côté du bot est vert seulement dans ce second cas.
+- `GET` et `POST /v1/community/mod` — le modérateur lit ou remplace le niveau et la règle de sa communauté. La signature couvre les deux. Le texte de la règle n’est pas journalisé. Le client l’édite dans **Paramètres**. Sans `ollama_url`, le formulaire de règle est inactif et le POST est refusé. `GET` et `POST /v1/community/wall-post` règlent qui publie sur le mur : `wallpost|mod` réserve la publication au modérateur, `wallpost|all` la rouvre. La lecture est signée par n’importe quel pair (`wallpost-read`) et renvoie aussi l’identifiant du modérateur. Le serveur ne voit toujours pas le texte du mur. Il refuse l’écriture d’un pair qui n’est pas présent, et, quand le mur est réservé, un message qui n’est pas du modérateur. Les clients honnêtes n’affichent pas non plus ce message. Les réactions et les avis relayés par le modérateur restent. `GET` et `POST /v1/community/word-filter` règlent le masquage des grossièretés dans le salon et le chat privé. La lecture est signée `wordfilter-read`. L’écriture, réservée au modérateur, est signée `wordfilter|on` ou `wordfilter|off`. Sans réglage de communauté, les clients suivent `filter_words` (vrai par défaut). Un `on` ou un `off` explicite l’emporte sur le serveur. `GET /v1/info` indique `ollama` (adresse renseignée) et `ollama_up` (endpoint qui a répondu), sans publier l’adresse. Il indique aussi `filter_words`. Dans la liste des participants, **LLM** à côté du bot est vert seulement dans ce second cas.
 
 ## Blocklist
 
@@ -380,7 +380,7 @@ Messages importants :
 
 ## Journal
 
-Le serveur écrit une ligne quand un pair apparaît dans une communauté, quand son adresse ou son pseudonyme change, quand il part (quitter, exclusion, ou plus aucune présence depuis ~90 s), et quand un index de fichiers chiffré est reçu (pair, communauté, taille). Un renouvellement de présence identique ne produit pas de ligne.
+Le serveur écrit une ligne quand un pair apparaît dans une communauté, quand son adresse, son pseudonyme ou sa version change, quand il part (quitter, exclusion, ou plus aucune présence depuis ~90 s), et quand un index de fichiers chiffré est reçu (pair, communauté, taille). Un renouvellement de présence identique ne produit pas de ligne. La version est le commit court, la date, puis `clean` ou `dirty`. Elle figure aussi sur un refus (signature, bannissement, communauté pleine), au plus une fois par minute pour le même pair, la même raison et la même annonce. La version du serveur n’est envoyée qu’après acceptation, dans l’en-tête `X-F2f-Version`. Un binaire compilé hors du dépôt sans `scripts/version-ldflags.sh` annonce `unknown unknown unknown`.
 
 ## Maintenance
 
@@ -391,13 +391,13 @@ sudo cp /var/lib/f2f/f2f.db /var/lib/f2f/f2f.db.bak
 
 ### Mise à jour
 ```bash
-go build -o f2f-server ./cmd/server
+go build -ldflags="-s -w $(bash scripts/version-ldflags.sh)" -o f2f-server ./cmd/server
 sudo systemctl stop f2f-server
 sudo cp f2f-server /usr/local/bin/
 sudo systemctl start f2f-server
 ```
 
-La base SQLite (créateurs, bans, settings, templates, mur chiffré, webhooks de workflow) est conservée. Au démarrage, le serveur applique les mises à niveau manquantes et l’écrit dans les logs (`database migration N applied`). Une base ancienne reçoit ainsi les tables `templates`, `walls`, `hooks` et `hook_events` sans être recréée. Le mur n’est plus seulement en mémoire : il survit à un redémarrage. La migration 4 ajoute la file d’avis GitHub / Forgejo. Le serveur n’y stocke que l’empreinte du jeton, mais le texte de l’avis reste lisible jusqu’à ce que le client du modérateur le publie sur le mur chiffré. Un rechargement (`GET /v1/wall`, environ deux fois par minute) écrit une ligne `wall reload` au plus une fois par minute : adresse, communauté, nombre de lectures sur la minute. Si une adresse en demande plus de 12 en une minute pour la même communauté, la ligne devient `wall reload spam`. Elle n’est répétée qu’une fois par minute. Le contenu chiffré n’y figure pas. Les avis de workflow s’écrivent `hook {communauté} queued` ou `hook rejected`, sans le jeton ni le texte.
+La base SQLite (créateurs, bans, settings, templates, mur chiffré, webhooks de workflow) est conservée. Au démarrage, le serveur applique les mises à niveau manquantes et l’écrit dans les logs (`database migration N applied`). Une base ancienne reçoit ainsi les tables `templates`, `walls`, `hooks`, `hook_events` et `wall_records` sans être recréée. Le mur n’est plus seulement en mémoire : il survit à un redémarrage. La migration 4 ajoute la file d’avis GitHub / Forgejo. La migration 5 ajoute la chaîne d’enregistrements du mur. L’ancien blob de la table `walls` est conservé et renvoyé comme préfixe. Le serveur n’y stocke que l’empreinte du jeton, mais le texte de l’avis reste lisible jusqu’à ce que le client du modérateur le publie sur le mur chiffré. Un rechargement (`GET /v1/wall`, environ deux fois par minute) écrit une ligne `wall reload` au plus une fois par minute : adresse, communauté, nombre de lectures sur la minute. Si une adresse en demande plus de 12 en une minute pour la même communauté, la ligne devient `wall reload spam`. Elle n’est répétée qu’une fois par minute. Le contenu chiffré n’y figure pas. Les avis de workflow s’écrivent `hook {communauté} queued` ou `hook rejected`, sans le jeton ni le texte.
 
 ## Dépannage
 

@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"f2f/internal/protocol"
+	"f2f/internal/version"
 )
 
 type PresencePayload struct {
@@ -17,13 +19,15 @@ type PresencePayload struct {
 	Endpoint    string `json:"endpoint"`
 	PublicKey   string `json:"public_key"`
 	Name        string `json:"name,omitempty"`
+	Version     string `json:"version,omitempty"`
 	Timestamp   int64  `json:"timestamp"`
 	Signature   string `json:"signature"`
 }
 
 // SendPresence registers or heartbeats with the server for one community.
 // name is the nickname covered by the signature when it is not empty.
-func SendPresence(serverURL, communityID, endpoint, name string, id *protocol.PeerIdentity) error {
+// The returned version is the server's, and only when the presence was accepted.
+func SendPresence(serverURL, communityID, endpoint, name string, id *protocol.PeerIdentity) (string, error) {
 	ts := time.Now().Unix()
 	pubB64 := base64.StdEncoding.EncodeToString(id.PublicKey)
 	payload := protocol.PresenceBody(endpoint, pubB64, name)
@@ -35,6 +39,7 @@ func SendPresence(serverURL, communityID, endpoint, name string, id *protocol.Pe
 		Endpoint:    endpoint,
 		PublicKey:   pubB64,
 		Name:        name,
+		Version:     version.Current(),
 		Timestamp:   ts,
 		Signature:   base64.StdEncoding.EncodeToString(sig),
 	}
@@ -44,11 +49,11 @@ func SendPresence(serverURL, communityID, endpoint, name string, id *protocol.Pe
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := DoWithRetry(req, 3)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("presence failed: %s", resp.Status)
+		return "", fmt.Errorf("presence failed: %s", resp.Status)
 	}
-	return nil
+	return strings.TrimSpace(resp.Header.Get(version.Header)), nil
 }

@@ -83,7 +83,22 @@ func (c *Connector) noteOK() {
 }
 
 // Generate sends a prompt and returns the model response.
+// The body stays model, prompt, and stream, so the assistant is not given sampling options.
 func (c *Connector) Generate(prompt string) (string, error) {
+	return c.generate(prompt, nil)
+}
+
+// GenerateShort asks for a few tokens at temperature zero.
+// Text review uses it so a small model answers YES or NO instead of a paragraph.
+func (c *Connector) GenerateShort(prompt string) (string, error) {
+	return c.generate(prompt, map[string]any{
+		"temperature": 0,
+		"num_predict": 8,
+	})
+}
+
+// generate posts one completion. options is omitted when empty.
+func (c *Connector) generate(prompt string, options map[string]any) (string, error) {
 	if !c.Enabled() {
 		return "", fmt.Errorf("ollama disabled")
 	}
@@ -91,6 +106,9 @@ func (c *Connector) Generate(prompt string) (string, error) {
 		"model":  c.Model,
 		"prompt": prompt,
 		"stream": false,
+	}
+	if len(options) > 0 {
+		body["options"] = options
 	}
 	b, _ := json.Marshal(body)
 	client := &http.Client{Timeout: 30 * time.Second}

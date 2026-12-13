@@ -157,10 +157,15 @@ type Client struct {
 	wallSentRev    map[string]uint64   // revision of the last accepted upload
 	wallSentSum    map[string][32]byte // ciphertext hash of that upload
 	wallHasOlder   map[string]bool     // community -> messages exist before the ones shown
-	wallSum        map[string][32]byte // last downloaded ciphertext, so an unchanged wall stays quiet
+	wallSum        map[string][32]byte // last downloaded tip hash, so an unchanged wall stays quiet
+	wallTip        map[string]string   // community -> chain tip the next append must name
+	wallQueue      map[string][]wallJob
+	wallSeeded     map[string]bool // local history already copied onto an empty chain
+	wallFlush      sync.Mutex      // one wall upload at a time, including the synchronous leave push
 	lastWallReact  time.Time
 	termsHash      string // hex SHA-256 from the last /v1/info that also returned a matching text
 	termsText      string // public terms for termsHash; empty when the server publishes none
+	serverVer      string // last server version logged after an accepted presence
 }
 
 type Download struct {
@@ -193,6 +198,8 @@ type ChatMsg struct {
 	Reported  bool                `json:"reported,omitempty"`
 	Reports   int                 `json:"reports,omitempty"`
 	Reactions map[string][]string `json:"reactions,omitempty"` // emoji shortcode -> peer ids
+	Pending   bool                `json:"pending,omitempty"`   // shown locally, not yet in the server chain
+	Rec       string              `json:"rec,omitempty"`       // server record hash, when this post was appended
 }
 
 type PeerView struct {
@@ -1586,10 +1593,11 @@ func (c *Client) handleWall(from, communityID string, raw []byte) {
 		return
 	}
 	msg := ChatMsg{
-		From: from,
-		Text: text,
-		TS:   time.Now().Unix(),
-		PM:   false,
+		From:    from,
+		Text:    text,
+		TS:      time.Now().Unix(),
+		PM:      false,
+		Pending: true,
 	}
 	c.mu.Lock()
 	c.wall[communityID] = append(c.wall[communityID], msg)
@@ -1597,20 +1605,10 @@ func (c *Client) handleWall(from, communityID string, raw []byte) {
 	if len(c.wall[communityID]) > 2000 {
 		c.wall[communityID] = c.wall[communityID][len(c.wall[communityID])-2000:]
 	}
-	c.bumpWallRev(communityID)
 	c.mu.Unlock()
 	c.saveWall(communityID)
-	// push encrypted to server
-	var secret string
-	for _, comm := range c.config.Communities {
-		if comm.ID == communityID {
-			secret = comm.Secret
-			break
-		}
-	}
-	if secret != "" {
-		go c.pushWall(communityID, secret)
-	}
+	// The author is the only client that appends this text. Re-uploading it
+	// here would put the receiver's key on someone else's message.
 	log.Printf("wall from %s [%s]: %s", from[:8], communityID[:8], briefText(text))
 }
 
@@ -1623,7 +1621,7 @@ func (c *Client) postWall(communityID, text string) error {
 	if c.memberWallBlocked(communityID) {
 		return fmt.Errorf("mur réservé au modérateur")
 	}
-	msg := []byte("WALL " + text)
+	wire := []byte("WALL " + text)
 	c.mu.RLock()
 	conns := make(map[string]*session.SecureConn, len(c.conns))
 	for k, v := range c.conns {
@@ -1632,18 +1630,26 @@ func (c *Client) postWall(communityID, text string) error {
 	c.mu.RUnlock()
 
 	for _, sec := range conns {
-		sec.WriteMessage(msg)
+		sec.WriteMessage(wire)
 	}
 
-	// store locally too
+	// store locally too. The queue is filled before return so a following
+	// synchronous pushWall (leave, transfer) waits for this notice.
 	c.mu.Lock()
-	c.wall[communityID] = append(c.wall[communityID], ChatMsg{
-		From: c.identity.ID,
-		Text: text,
-		TS:   time.Now().Unix(),
-		PM:   false,
-	})
+	msg := ChatMsg{
+		From:    c.identity.ID,
+		Text:    text,
+		TS:      time.Now().Unix(),
+		PM:      false,
+		Pending: true,
+	}
+	c.wall[communityID] = append(c.wall[communityID], msg)
+	if len(c.wall[communityID]) > 2000 {
+		c.wall[communityID] = c.wall[communityID][len(c.wall[communityID])-2000:]
+	}
 	c.bumpWallRev(communityID)
+	plain, _ := json.Marshal(ChatMsg{From: msg.From, Text: msg.Text, TS: msg.TS})
+	c.enqueueWallJob(communityID, wallJob{Kind: "msg", Plain: plain, Rev: c.wallRev[communityID]})
 	c.mu.Unlock()
 	c.saveWall(communityID)
 	var secret string
@@ -1677,16 +1683,16 @@ func (c *Client) setWallLoading(communityID string, on bool) {
 	delete(c.wallLoading, communityID)
 }
 
-// syncWall downloads one encrypted wall. The loading flag stays set until the
+// syncWall downloads the wall chain. The loading flag stays set until the
 // request finishes, including when the server has nothing stored yet.
-// A line is written only when the ciphertext differs from the previous copy,
-// which means the wall changed and this download replaces it.
+// A line is written only when the tip hash differs from the previous copy.
+// Pending local posts are flushed first, so a queue left by a refused write
+// is tried again after presence.
 func (c *Client) syncWall(communityID, secret string, offset int) {
 	c.setWallLoading(communityID, true)
 	defer c.setWallLoading(communityID, false)
-	id := communityID
-	if len(id) > 8 {
-		id = id[:8]
+	if secret != "" {
+		c.pushWall(communityID, secret)
 	}
 	url := fmt.Sprintf("%s/v1/wall?community_id=%s&offset=%d&limit=%d", c.config.ServerURL, communityID, offset, wallPageSize)
 	resp, err := httpClient.Get(url)
@@ -1699,66 +1705,18 @@ func (c *Client) syncWall(communityID, secret string, offset int) {
 		c.noteWallMiss(communityID, offset)
 		return
 	}
-	var out struct {
-		Blob   string
-		Offset int
-		Limit  int
-	}
-	json.NewDecoder(resp.Body).Decode(&out)
-	if out.Blob == "" {
-		// The server forgot the wall (restart before it was stored). Put the local copy back.
-		c.mu.RLock()
-		local := len(c.wall[communityID])
-		c.mu.RUnlock()
-		if local > 0 {
-			c.pushWall(communityID, secret)
-		} else {
-			c.mu.Lock()
-			c.alignWallServer(communityID)
-			c.mu.Unlock()
-		}
-		return
-	}
-	blob, _ := base64.StdEncoding.DecodeString(out.Blob)
-	var all []ChatMsg
-	if err := index.DecryptWall(secret, blob, &all); err != nil {
+	// The chain cap is 48 MiB of ciphertext. Stop past that so a huge body is not buffered.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 52<<20))
+	if err != nil {
 		c.noteWallMiss(communityID, offset)
 		return
 	}
-	sum := sha256.Sum256(blob)
-	c.mu.Lock()
-	// A message just added is still only local until this blob is the one we uploaded.
-	// Applying an older server copy here would hide that message and paint the dot green.
-	if !c.keepServerWall(communityID, sum) {
-		c.mu.Unlock()
+	var out wallDownload
+	if json.Unmarshal(body, &out) != nil {
+		c.noteWallMiss(communityID, offset)
 		return
 	}
-	if c.wallSum == nil {
-		c.wallSum = map[string][32]byte{}
-	}
-	prev, seen := c.wallSum[communityID]
-	if seen && prev != sum {
-		log.Printf("wall changed %s: downloading again", id)
-	}
-	c.wallSum[communityID] = sum
-	cleanWallMessages(all)
-	if c.wallModOnly != nil && c.wallModOnly[communityID] {
-		all = keepModeratorPosts(c.wall[communityID], all, c.wallAuthor[communityID])
-	}
-	next, more := wallWindow(all, c.wall[communityID], offset)
-	c.wall[communityID] = next
-	if c.wallHasOlder == nil {
-		c.wallHasOlder = map[string]bool{}
-	}
-	if more {
-		c.wallHasOlder[communityID] = true
-	} else {
-		delete(c.wallHasOlder, communityID)
-	}
-	// The slice on screen is this download, so it matches the server copy just read.
-	c.alignWallServer(communityID)
-	c.mu.Unlock()
-	c.saveWall(communityID)
+	c.absorbWall(communityID, secret, offset, out)
 }
 
 // wallWindow picks the wall messages to show.
@@ -1807,6 +1765,10 @@ func (c *Client) reportWallMessage(communityID string, ts int64) error {
 		c.wall[communityID][i].Reported = true
 		c.wall[communityID][i].Reports++
 		c.bumpWallRev(communityID)
+		plain, _ := json.Marshal(struct {
+			TS int64 `json:"ts"`
+		}{ts})
+		c.enqueueWallJob(communityID, wallJob{Kind: "report", Plain: plain, Rev: c.wallRev[communityID]})
 		break
 	}
 	c.mu.Unlock()
@@ -1865,13 +1827,30 @@ func (c *Client) deleteWallMessage(communityID string, ts int64) error {
 	c.mu.Lock()
 	msgs := c.wall[communityID]
 	var kept []ChatMsg
+	var drops []string
+	removed := false
 	for _, m := range msgs {
 		if m.TS != ts {
 			kept = append(kept, m)
+			continue
+		}
+		removed = true
+		// The ciphertext leaves the server only for the author or the moderator.
+		// A delete record still hides it on honest clients when there is no hash.
+		if m.Rec != "" && (m.From == c.identity.ID || (c.creatorOf != nil && c.creatorOf[communityID])) {
+			drops = append(drops, m.Rec)
 		}
 	}
-	if len(kept) != len(msgs) {
+	if removed {
 		c.bumpWallRev(communityID)
+		plain, _ := json.Marshal(struct {
+			TS int64 `json:"ts"`
+		}{ts})
+		rev := c.wallRev[communityID]
+		c.enqueueWallJob(communityID, wallJob{Kind: "delete", Plain: plain, Rev: rev})
+		for _, hash := range drops {
+			c.enqueueWallJob(communityID, wallJob{Kind: "drop", Hash: hash, Rev: rev})
+		}
 	}
 	c.wall[communityID] = kept
 	c.mu.Unlock()
@@ -1895,53 +1874,6 @@ func (c *Client) deleteWallMessage(communityID string, ts int64) error {
 // wallConfirmDelay is how long the dot stays amber after an upload before the client reads the server copy back.
 // The page polls every 2 seconds, so the amber state has to outlast that first refresh.
 const wallConfirmDelay = 2 * time.Second
-
-// pushWall uploads the encrypted wall for one community.
-// A 204 does not turn the dot green: the next read-back does, once the stored blob matches this upload.
-func (c *Client) pushWall(communityID, secret string) {
-	rev := c.beginWallPush(communityID)
-	defer c.endWallPush(communityID)
-	c.mu.RLock()
-	msgs := append([]ChatMsg(nil), c.wall[communityID]...)
-	server := c.config.ServerURL
-	c.mu.RUnlock()
-	blob, err := index.EncryptWall(secret, msgs)
-	if err != nil {
-		c.finishWallExchange(communityID, rev, [32]byte{}, false)
-		return
-	}
-	ts := time.Now().Unix()
-	b64 := base64.StdEncoding.EncodeToString(blob)
-	sig := c.identity.Sign(communityID, c.identity.ID, ts, []byte(b64))
-	body := map[string]any{
-		"community_id": communityID,
-		"peer_id":      c.identity.ID,
-		"blob":         b64,
-		"timestamp":    ts,
-		"signature":    base64.StdEncoding.EncodeToString(sig),
-		"public_key":   base64.StdEncoding.EncodeToString(c.identity.PublicKey),
-	}
-	jb, _ := json.Marshal(body)
-	resp, err := httpClient.Post(server+"/v1/wall", "application/json", bytes.NewReader(jb))
-	ok := false
-	if err == nil && resp != nil {
-		resp.Body.Close()
-		ok = resp.StatusCode == http.StatusNoContent
-	}
-	sum := sha256.Sum256(blob)
-	c.finishWallExchange(communityID, rev, sum, ok)
-	if !ok {
-		id := communityID
-		if len(id) > 8 {
-			id = id[:8]
-		}
-		log.Printf("wall push %s failed", id)
-		return
-	}
-	time.AfterFunc(wallConfirmDelay, func() {
-		c.syncWall(communityID, secret, 0)
-	})
-}
 
 // saveWall writes one community wall next to the client config so a restart can show it
 // before the server answers, and can upload it again if the server copy is missing.
@@ -2659,6 +2591,8 @@ func (c *Client) watchSharedDirs() {
 }
 
 func (c *Client) pushIndexes() {
+	// Presence is the only way onto the server. Index writes are refused before that.
+	c.sendAllPresence()
 	c.mu.RLock()
 	server := c.config.ServerURL
 	comms := append([]CommunityConfig(nil), c.config.Communities...)
@@ -2766,8 +2700,28 @@ func (c *Client) sendAllPresence() {
 	name := c.config.Nickname
 	c.mu.RUnlock()
 	for _, comm := range comms {
-		client.SendPresence(server, comm.ID, endpoint, name, c.identity)
+		ver, err := client.SendPresence(server, comm.ID, endpoint, name, c.identity)
+		if err != nil {
+			continue
+		}
+		c.noteServerVersion(ver)
 	}
+}
+
+// noteServerVersion logs the server build once, and again only if it changes.
+// An empty value means the server did not accept this client, so nothing is written.
+func (c *Client) noteServerVersion(v string) {
+	v = strings.TrimSpace(v)
+	if v == "" || strings.ContainsAny(v, "\r\n") {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.serverVer == v {
+		return
+	}
+	c.serverVer = v
+	log.Printf("server version %s", v)
 }
 
 // peerEventLoop waits on the server for joins, leaves, and nickname or endpoint changes.

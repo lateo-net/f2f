@@ -46,8 +46,9 @@ jobs:
         run: |
           mkdir -p dist
           EXT="${{ matrix.ext }}"
-          go build -ldflags="-s -w" -o "dist/f2f-server-${{ matrix.name }}${EXT}" ./cmd/server
-          go build -ldflags="-s -w" -o "dist/f2f-client-${{ matrix.name }}${EXT}" ./cmd/client
+          LDFLAGS="-s -w $(bash scripts/version-ldflags.sh)"
+          go build -ldflags="$LDFLAGS" -o "dist/f2f-server-${{ matrix.name }}${EXT}" ./cmd/server
+          go build -ldflags="$LDFLAGS" -o "dist/f2f-client-${{ matrix.name }}${EXT}" ./cmd/client
           ls -lh dist/
 
       - name: Upload

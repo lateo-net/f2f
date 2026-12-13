@@ -2,9 +2,10 @@ package storage
 
 // Persists creator identity, bans, the encrypted wall, and workflow-hook
 // notices in SQLite. No community secret or file content is stored.
-// The wall blob is ciphertext. A hook notice is short plaintext until the
-// moderator's client copies it onto the encrypted wall. Only the SHA-256
-// of the hook token is stored, never the token itself.
+// The wall is an append-only chain of ciphertext records. The older single
+// blob is kept and returned as a legacy prefix. A hook notice is short
+// plaintext until the moderator's client copies it onto the wall. Only the
+// SHA-256 of the hook token is stored, never the token itself.
 
 import (
 	"database/sql"
@@ -33,7 +34,7 @@ func Open(path string) (*Store, error) {
 }
 
 // schemaVersion is the newest migration. Each step runs once and is recorded.
-const schemaVersion = 4
+const schemaVersion = 5
 
 // baseSchema is migration 1: the tables that existed before numbered upgrades.
 const baseSchema = `
@@ -160,6 +161,16 @@ func (s *Store) migrate() error {
 		}
 		log.Printf("database migration 4 applied (hooks)")
 		v = 4
+	}
+	if v < 5 {
+		if _, err := s.db.Exec(wallRecordsSchema); err != nil {
+			return fmt.Errorf("migration 5: %w", err)
+		}
+		if err := s.markSchema(5); err != nil {
+			return err
+		}
+		log.Printf("database migration 5 applied (wall records)")
+		v = 5
 	}
 	if v != schemaVersion {
 		return fmt.Errorf("database schema %d, this server expects %d", v, schemaVersion)
