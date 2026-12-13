@@ -1,6 +1,11 @@
 # TODO f2f
 
-Légende : [x] = fait. [~] = partiellement fait. [ ] = non fait.
+Légende : 
+- [x] = fait. 
+- [~] = partiellement fait. 
+- [ ] = à faire.
+- [?] = peut-être.
+
 
 ## Fait
 
@@ -19,6 +24,7 @@ Légende : [x] = fait. [~] = partiellement fait. [ ] = non fait.
 - [x] Persistance optionnelle des index (`persist_indexes`, défaut false)
 - [x] Signature obligatoire sur `GET /v1/index`
 - [x] Mur permanent chiffré
+- [x] Limiter les risques de malveillance sur le mur
 - [x] Purge automatique des métriques (> 30 jours)
 - [x] Reverse proxy documenté (Nginx air-gap / Caddy Internet)
 - [x] Service systemd (Linux) + rc.d (FreeBSD) + config JSON/env
@@ -31,7 +37,9 @@ Légende : [x] = fait. [~] = partiellement fait. [ ] = non fait.
 - [x] Multi-communautés, config, invitations (.f2finvite)
 - [x] Live chat + mur + messages privés
 - [x] Chats : mots grossiers masqués depuis `filters/badwords-fr` ou `filters/badwords-en`, selon la langue de l’interface (dossier relu au démarrage du client quand le projet est visible). Mention en italique si le texte change. `filter_words` du serveur (actif par défaut) ; la case du modérateur a le dernier mot
-- [x] Mur : relecture par le LLM avant publication quand le service répond. Avertir publie. Censurer et bannir refusent le message, sans exclure le membre. Indicateur dans le formulaire pendant cette attente. Pastille de synchro avec le serveur
+- [x] Mur : pastille de synchro avec le serveur
+- [x] Mur : relecture par le LLM avant publication quand le service répond = publication soumise à validation. 
+- [x] Mur & PM : Indicateur d'attente dans le formulaire, si évaluation LLM. 
 - [x] Recherche (trigrammes > 20k, priorité pairs rapides, requête 2–64 caractères, 100 réponses, 5 s entre deux demandes)
 - [x] Téléchargement multi-sources, reprise, score de pairs, bascule
 - [x] Indexation parallèle, poll 5 min, push au démarrage / ajout
@@ -57,28 +65,29 @@ Légende : [x] = fait. [~] = partiellement fait. [ ] = non fait.
 - [x] Docstrings sur les fonctions principales
 - [x] Documentation (README, docs/, examples/)
 - [x] Licence YOLO
+- [x] Annonce de version, identification des versions custom/sales (non fiable mais mieux que rien) 
 
 ## À faire — Serveur
 
 - [ ] Script d'assistance à la configuration
 - [ ] En complément de la logique de blocklist, ajouter une logique de whitelist
+- [ ] Débug les indexes persistants / locks SQLite
 - [~] Bot Ollama (**expérimental**) — assistance, et relecture du mur quand le service répond. L’analyse d’anomalies n’est pas branchée. Optionnel, non requis.
 - [~] Templates UI globaux (**expérimental**) — sanitization, validation ZIP, CSS appliqué. Optionnel.
-- [~] Quotas mémoire hors recherche (taille max du mur, nombre de signals) — plafonds généreux sur presence, signal, relais et mur ; le mur est une chaîne d’ajouts (48 Mio / 4 000 enregistrements) et non plus un blob remplaçable ; la file de signaux reste à 20
-- [ ] Endpoint admin pour recharger la blocklist à chaud
+- [~] Durcissements du mur : Quotas mémoire hors recherche (taille max du mur, nombre de signals) — plafonds généreux sur presence, signal, relais et mur ; le mur est une chaîne d’ajouts (48 Mio / 4 000 enregistrements) et non plus un blob remplaçable ; la file de signaux reste à 20
 
 ## À faire — Client
 
 - [ ] Templates : autoriser d'autres tags (ex: fieldset)
 - [~] Sélection + upload de templates (CSS appliqué) — **expérimental**
 - [ ] Support IPv6 complet dans les connexions P2P (actuellement blocklist seulement)
-- [ ] Packaging (deb, Homebrew, Windows installer, pkg FreeBSD)
+- [?] Packaging (deb, Homebrew, Windows installer, pkg FreeBSD)
 
 ## À faire — Commun / futur
 
-- [ ] Gestion de la perte de connexion à Ollama
+- [ ] Améliorer la gestion de la perte de connexion à Ollama
 - [~] Mécanisme de mise à jour depuis un dépôt git (optionnel, source paramétrable, **expérimental**). Avance rapide et reconstruction du client sont en place. Le bouton des paramètres reste désactivé. La vérification automatique est une case décochée par défaut. Son résultat tient en trois lignes : avance ou retard, puis le dernier message de commit local et celui du dépôt distant.
 - [~] Backup distribué chiffré (**expérimental**). Offres et demandes en place. Synchronisation et chiffrement à faire.
-- [ ] Notifications tray plus riches (nouveau message, etc.)
-- [ ] Internationaliser les messages d’erreur. Les textes de l’interface sont dans `fr_FR` / `en_US` ; les erreurs renvoyées par le client et le serveur restent en français en dur.
-- [ ] Autres langues (après fr_FR / en_US)
+- [?] Notifications tray plus riches (nouveau message, etc.)
+- [?] Internationaliser les messages d’erreur. Les textes de l’interface sont dans `fr_FR` / `en_US` ; les erreurs renvoyées par le client et le serveur restent en français en dur.
+- [?] Autres langues (après fr_FR / en_US)

@@ -2,7 +2,7 @@
 
 [English](README-EN.md)
 
-Application friend-to-friend sécurisée, légère et multi-communautés. f2f signifie friend to friend (d’ami à ami), et non face to face.
+Application friend-to-friend (f2f) sécurisée, légère et multi-communautés.
 
 Projet né de ma nostalgie et inspiré de [WASTE](https://waste.sourceforge.net/), mais avec :
 

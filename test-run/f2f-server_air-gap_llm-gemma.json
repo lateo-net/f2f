@@ -1,0 +1,16 @@
+{
+  "listen": ":8080",
+  "db": "./f2f.db",
+  "ollama_url": "http://localhost:11434",
+  "ollama_model": "gemma4:e4b",
+  "mod_level": "warn",
+  "mod_prompt": "Espace de travail. Ton professionnel et respectueux. Interdis : hors-sujet excessif, insultes, contenu NSFW, spam. Autorise : discussions techniques, feedback constructif, humour léger. Réponds uniquement YES ou NO.",
+  "index_ttl_hours": 48,
+  "allow_create": true,
+  "allow_private": true,
+  "persist_indexes": false,
+  "terms": "====================\n\n`f2f` permet de créer, en toute sécurité, des communautés d'intérêt partagé.\n\nTu peux appartenir à plusieurs communautés simultanément.\n\nFonctionnalités : annonces, discussions privées, discussions de groupe, partage de fichiers.\n\nTout est chiffré avec un secret de communauté, seuls les membres de ladite communauté peuvent en consulter le contenu. Même le serveur ne peut rien lire.\n\nReste professionnel, responsable, respectueux et tolérant.\n\nAccepter signifie que tu as lu et compris ce texte.",
+  "blocklist": "",
+  "auto_bluetack_level1": false,
+  "blocklists": [ ]
+}
