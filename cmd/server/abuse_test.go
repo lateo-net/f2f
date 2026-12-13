@@ -546,7 +546,7 @@ func TestOllamaStartupLog(t *testing.T) {
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
-	logOllamaStartup(bot.New("", "neural-chat:7b"))
+	logOllamaStartup(bot.New("", "gemma4:e4b"))
 	if !strings.Contains(buf.String(), "[config] ollama not configured") {
 		t.Fatalf("missing URL: %q", buf.String())
 	}
@@ -560,12 +560,12 @@ func TestOllamaStartupLog(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer okSrv.Close()
-	logOllamaStartup(bot.New(okSrv.URL, "neural-chat"))
-	if !strings.Contains(buf.String(), "[config] ollama ok (") || !strings.Contains(buf.String(), "model neural-chat") {
+	logOllamaStartup(bot.New(okSrv.URL, "gemma4:e4b"))
+	if !strings.Contains(buf.String(), "[config] ollama ok (") || !strings.Contains(buf.String(), "model gemma4:e4b") {
 		t.Fatalf("healthy: %q", buf.String())
 	}
 	buf.Reset()
-	logStartupConfig(Config{Listen: ":9", DB: "d"}, "warn", 1, bot.New(okSrv.URL, "neural-chat"), true)
+	logStartupConfig(Config{Listen: ":9", DB: "d"}, "warn", 1, bot.New(okSrv.URL, "gemma4:e4b"), true)
 	got := buf.String()
 	modAt := strings.Index(got, "[config] text moderation warn via ollama")
 	okAt := strings.Index(got, "[config] ollama ok (")
@@ -579,7 +579,7 @@ func TestOllamaStartupLog(t *testing.T) {
 		w.WriteHeader(http.StatusBadGateway)
 	}))
 	defer bad.Close()
-	logOllamaStartup(bot.New(bad.URL, "neural-chat"))
+	logOllamaStartup(bot.New(bad.URL, "gemma4:e4b"))
 	if !strings.Contains(buf.String(), "[config] ollama not responding (") || strings.Contains(buf.String(), "[config] ollama ok") {
 		t.Fatalf("down: %q", buf.String())
 	}
@@ -598,7 +598,7 @@ func TestOllamaWatchNoticesStatusChange(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
-	s := &Server{ollama: bot.New(srv.URL, "neural-chat")}
+	s := &Server{ollama: bot.New(srv.URL, "gemma4:e4b")}
 	prev := ollamaWatchInterval
 	ollamaWatchInterval = 30 * time.Millisecond
 	stop := make(chan struct{})

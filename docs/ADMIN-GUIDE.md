@@ -34,7 +34,7 @@ Aucun flag métier n’est nécessaire (seul `-config` ou `F2F_CONFIG`).
   "listen": ":8080",
   "db": "/var/lib/f2f/f2f.db",
   "ollama_url": "http://127.0.0.1:11434",
-  "ollama_model": "neural-chat:7b",
+  "ollama_model": "ministral-3:3b",
   "mod_level": "warn",
   "index_ttl_hours": 48,
   "max_clients": 32,
@@ -163,7 +163,7 @@ Un membre peut quitter (`POST /v1/community/leave`, payload signé `leave`). S�
 
 ## Bot Ollama (expérimental)
 
-L’intégration Ollama est **expérimentale**. Elle est entièrement optionnelle : sans `ollama_url`, le bot reste présent mais sans capacités LLM. `ollama_model` est le nom que connaît Ollama. Sans cette clé, le serveur demande `neural-chat:7b`. Un essai peut nommer un petit modèle, par exemple `ministral-3:3b`. En production, `neural-chat:7b` convient, ainsi qu’un modèle plus grand (jusqu’à environ 20 milliards de paramètres) si sa fenêtre de contexte couvre le prompt. Au démarrage, dans le bloc de configuration, le journal dit `[config] ollama not configured` s’il n’y a pas d’adresse, `[config] ollama ok` avec l’adresse et le modèle si le service répond, ou `[config] ollama not responding` si l’adresse est là mais le service ne répond pas. La ligne `[config] text moderation` est le filtrage des textes (`off`, `warn`, `censor`, `ban`). `off` n’évalue rien. Avec un endpoint, l’évaluation passe par Ollama (`via ollama`). Sans endpoint, elle utilise une courte liste de mots-clés (`via keywords`). Quand le service répondait au démarrage, le serveur le revérifie chaque minute. Il écrit `ollama: unreachable` quand il cesse de répondre, puis `ollama: reachable again` quand il répond de nouveau. `/status` suit le même état (`Ollama : en échec` ou l’adresse).
+L’intégration Ollama est **expérimentale**. Elle est entièrement optionnelle : sans `ollama_url`, le bot reste présent mais sans capacités LLM. `ollama_model` est le nom que connaît Ollama. Sans cette clé, le serveur demande `gemma4:e4b`. Un essai peut nommer un petit modèle, par exemple `ministral-3:3b`. En production, `gemma4:e4b` convient, ainsi qu’un modèle plus grand (jusqu’à environ 20 milliards de paramètres) si sa fenêtre de contexte couvre le prompt. Au démarrage, dans le bloc de configuration, le journal dit `[config] ollama not configured` s’il n’y a pas d’adresse, `[config] ollama ok` avec l’adresse et le modèle si le service répond, ou `[config] ollama not responding` si l’adresse est là mais le service ne répond pas. La ligne `[config] text moderation` est le filtrage des textes (`off`, `warn`, `censor`, `ban`). `off` n’évalue rien. Avec un endpoint, l’évaluation passe par Ollama (`via ollama`). Sans endpoint, elle utilise une courte liste de mots-clés (`via keywords`). Quand le service répondait au démarrage, le serveur le revérifie chaque minute. Il écrit `ollama: unreachable` quand il cesse de répondre, puis `ollama: reachable again` quand il répond de nouveau. `/status` suit le même état (`Ollama : en échec` ou l’adresse).
 
 Quand elle est activée :
 - Assistance conversationnelle. Le modèle reçoit, en entier, au plus deux sections des guides compilés dans le serveur qui correspondent à la question (guide utilisateur, installation du client, webhooks ; guide du modérateur si l’auteur est modérateur). Le guide administrateur n’est pas envoyé au modèle. Ces sections servent aux questions sur f2f. Une autre question reçoit une réponse normale, sans être ramenée vers les guides. Pour f2f, une commande absente du passage n’est pas inventée.

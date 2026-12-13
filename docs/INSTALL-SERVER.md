@@ -36,7 +36,7 @@ Principaux champs :
 - `listen` : adresse d’écoute (défaut `:8080`)
 - `db` : chemin SQLite
 - `ollama_url` : vide = bot sans LLM (intégration expérimentale)
-- `ollama_model` : nom du modèle connu d’Ollama. Sans cette clé, le serveur prend `neural-chat:7b`. Un essai peut utiliser un petit modèle, par exemple `ministral-3:3b`. En production, `neural-chat:7b` convient, ou un modèle plus grand (jusqu’à environ 20 milliards de paramètres) dont la fenêtre de contexte couvre le prompt.
+- `ollama_model` : nom du modèle connu d’Ollama. Sans cette clé, le serveur prend `gemma4:e4b`. Un essai peut utiliser un petit modèle, par exemple `ministral-3:3b`. En production, `gemma4:e4b` convient, ou un modèle plus grand (jusqu’à environ 20 milliards de paramètres) dont la fenêtre de contexte couvre le prompt.
 - `mod_level` : `off` | `warn` | `censor` | `ban`
 - `filter_words` : masquage des grossièretés dans les chats. Absent ou `true` l’active. `false` le coupe, sauf si le modérateur d’une communauté le rallume
 - `blocklist` : fichier local (format PeerGuardian ou texte)

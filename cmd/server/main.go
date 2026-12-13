@@ -22,7 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"f2f"
+	guides "f2f"
 	"f2f/internal/blocklist"
 	"f2f/internal/bot"
 	"f2f/internal/i18n"
@@ -30,6 +30,7 @@ import (
 	"f2f/internal/storage"
 	"f2f/internal/templates"
 	"f2f/internal/version"
+
 	"golang.org/x/time/rate"
 )
 
@@ -2092,7 +2093,7 @@ func loadConfig(path string) Config {
 	cfg := Config{
 		Listen:         ":8080",
 		DB:             "f2f.db",
-		OllamaModel:    "neural-chat:7b",
+		OllamaModel:    "gemma4:e4b",
 		IndexTTLHours:  48,
 		MaxClients:     defaultMaxClients,
 		ModPrompt:      "Refuse only explicit sex, violence, threats, and hate. Everything else is allowed, including announcements and jokes.",

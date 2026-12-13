@@ -25,11 +25,11 @@ type Connector struct {
 	up       atomic.Bool  // true only after a successful probe or generation
 }
 
-// New builds a connector. An empty model name falls back to neural-chat:7b.
+// New builds a connector. An empty model name falls back to gemma4:e4b.
 // The server config replaces that name; a test machine can name a smaller model.
 func New(url, model string) *Connector {
 	if model == "" {
-		model = "neural-chat:7b"
+		model = "gemma4:e4b"
 	}
 	return &Connector{URL: url, Model: model}
 }
