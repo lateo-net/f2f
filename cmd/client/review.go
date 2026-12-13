@@ -32,7 +32,7 @@ func botCommand(msg string) bool {
 	case "/help", "help", "/peers", "/status", "/diag", "/clear":
 		return true
 	default:
-		return t == "/claim" || strings.HasPrefix(t, "/claim ")
+		return t == "/claim" || strings.HasPrefix(t, "/claim ") || t == "/info" || strings.HasPrefix(t, "/info ")
 	}
 }
 

@@ -39,7 +39,7 @@ Légende : [x] = fait. [~] = partiellement fait. [ ] = non fait.
 - [x] Index incrémental (mtime + taille)
 - [x] i18n (fr_FR défaut, en_US)
 - [x] Notifications (notify-send Linux/FreeBSD, toasts Windows)
-- [x] Avatars (SVG défaut + upload)
+- [x] Avatars (défaut + upload)
 - [x] Rate-limit effectif (global + par pair)
 - [x] Quitter une communauté
 - [x] Transfert du rôle de modérateur à un pair en ligne
@@ -48,6 +48,7 @@ Légende : [x] = fait. [~] = partiellement fait. [ ] = non fait.
 - [x] Filtres de recherche par type de fichier
 - [x] Recherche : fichiers locaux et fichiers proposés par les pairs séparés
 - [x] Pseudonyme
+- [x] Lectures du serveur réservées au modérateur : `/info part`, `/info mem`, `/info gpu`, `/info load`, `/info temp`, `/info ollama`
 
 ### Commun
 - [x] Protocole Ed25519 + AES-GCM
@@ -59,22 +60,25 @@ Légende : [x] = fait. [~] = partiellement fait. [ ] = non fait.
 
 ## À faire — Serveur
 
-- [~] Quotas mémoire hors recherche (taille max du mur, nombre de signals) — plafonds généreux sur presence, signal, relais et mur ; le mur est une chaîne d’ajouts (48 Mio / 4 000 enregistrements) et non plus un blob remplaçable ; la file de signaux reste à 20
-- [ ] Endpoint admin pour recharger la blocklist à chaud
+- [ ] Script d'assistance à la configuration
 - [ ] En complément de la logique de blocklist, ajouter une logique de whitelist
 - [~] Bot Ollama (**expérimental**) — assistance, et relecture du mur quand le service répond. L’analyse d’anomalies n’est pas branchée. Optionnel, non requis.
 - [~] Templates UI globaux (**expérimental**) — sanitization, validation ZIP, CSS appliqué. Optionnel.
+- [~] Quotas mémoire hors recherche (taille max du mur, nombre de signals) — plafonds généreux sur presence, signal, relais et mur ; le mur est une chaîne d’ajouts (48 Mio / 4 000 enregistrements) et non plus un blob remplaçable ; la file de signaux reste à 20
+- [ ] Endpoint admin pour recharger la blocklist à chaud
 
 ## À faire — Client
 
+- [ ] Templates : autoriser d'autres tags (ex: fieldset)
+- [~] Sélection + upload de templates (CSS appliqué) — **expérimental**
 - [ ] Support IPv6 complet dans les connexions P2P (actuellement blocklist seulement)
 - [ ] Packaging (deb, Homebrew, Windows installer, pkg FreeBSD)
-- [~] Sélection + upload de templates (CSS appliqué) — **expérimental**
 
 ## À faire — Commun / futur
 
+- [ ] Gestion de la perte de connexion à Ollama
 - [~] Mécanisme de mise à jour depuis un dépôt git (optionnel, source paramétrable, **expérimental**). Avance rapide et reconstruction du client sont en place. Le bouton des paramètres reste désactivé. La vérification automatique est une case décochée par défaut. Son résultat tient en trois lignes : avance ou retard, puis le dernier message de commit local et celui du dépôt distant.
-- [ ] Internationaliser les messages d’erreur. Les textes de l’interface sont dans `fr_FR` / `en_US` ; les erreurs renvoyées par le client et le serveur restent en français en dur.
 - [~] Backup distribué chiffré (**expérimental**). Offres et demandes en place. Synchronisation et chiffrement à faire.
 - [ ] Notifications tray plus riches (nouveau message, etc.)
+- [ ] Internationaliser les messages d’erreur. Les textes de l’interface sont dans `fr_FR` / `en_US` ; les erreurs renvoyées par le client et le serveur restent en français en dur.
 - [ ] Autres langues (après fr_FR / en_US)

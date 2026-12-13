@@ -183,6 +183,12 @@
   "cmd_claim": "take the moderator role when it is free",
   "cmd_diag": "connection diagnostic",
   "cmd_clear": "clear the assistant conversation and its context",
+  "cmd_info_part": "server partitions",
+  "cmd_info_mem": "server memory",
+  "cmd_info_gpu": "server graphics cards",
+  "cmd_info_load": "server load and uptime",
+  "cmd_info_temp": "processor temperature",
+  "cmd_info_ollama": "assistant model and state",
   "bot_llm_badge": "LLM",
   "bot_llm_on": "The assistant answers with a model.\nThe Ollama-compatible endpoint is up.",
   "bot_llm_off": "The assistant is in basic mode.\nNo Ollama-compatible endpoint is up.",
@@ -267,5 +273,5 @@
   "docs_lang_fr": "French",
   "docs_lang_en": "English",
   "docs_license": "License",
-  "bot_help": "Available commands:\n`/help` — usable commands\n`/peers` — peers online in your community, with their version\n`/status` — server state, its version, and the inference endpoint\n`/claim` — take the moderator role when the community no longer has one\n`/diag` — connection diagnostic (presence, latency, links)\n`/clear` — clear the conversation with the assistant, and its context when the model is connected\n\n\n> You can also chat normally if the Ollama connector is active."
+  "bot_help": "Available commands:\n`/help` — usable commands\n`/peers` — peers online in your community, with their version\n`/status` — server state, its version, and the inference endpoint\n`/claim` — take the moderator role when the community no longer has one\n`/diag` — connection diagnostic (presence, latency, links)\n`/clear` — clear the conversation with the assistant, and its context when the model is connected\n`/info part` — server partitions (moderator)\n`/info mem` — server memory (moderator)\n`/info gpu` — server graphics cards (moderator)\n`/info load` — load and uptime (moderator)\n`/info temp` — processor temperature (moderator)\n`/info ollama` — assistant model and state (moderator)\n\n\n> You can also chat normally if the Ollama connector is active."
 }

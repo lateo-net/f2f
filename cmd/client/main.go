@@ -3808,6 +3808,8 @@ func (c *Client) localBot(lang, msg string) string {
 		return i18n.T(lang, "bot_help")
 	case lower == "/status":
 		return "Le serveur est injoignable : l'état et la mémoire des index ne peuvent pas être lus. Réessaie quand le bandeau est vert."
+	case lower == "/info" || strings.HasPrefix(lower, "/info "):
+		return "Le serveur est injoignable : ces lectures ne peuvent pas être faites."
 	case isDiagQuery(msg):
 		return "Diagnostic : le serveur est injoignable. Vérifie l'adresse dans Paramètres."
 	case lower == "/claim" || strings.HasPrefix(lower, "/claim "):

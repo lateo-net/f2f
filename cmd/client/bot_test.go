@@ -36,8 +36,11 @@ func TestLocalBotDropsFilesAndMemory(t *testing.T) {
 	if !strings.Contains(c.localBot("", "/diag"), "Diagnostic") {
 		t.Fatal("/diag should stay a diagnostic")
 	}
-	if !strings.Contains(help, "/clear") {
-		t.Fatal("/clear should be listed in the help")
+	if !strings.Contains(help, "/clear") || !strings.Contains(help, "/info part") {
+		t.Fatal("/clear and /info should be listed in the help")
+	}
+	if !strings.Contains(c.localBot("", "/info mem"), "injoignable") {
+		t.Fatal("/info should explain that the server is down")
 	}
 	c.appendPM("bot", "bot", "bonjour")
 	c.appendPM("bob", "bob", "salut")

@@ -49,6 +49,8 @@ Près de la limite, le bot rappelle que l’administrateur peut activer les inde
 
 Dans les suggestions du chat, `/status` est décrit pour toi comme incluant cette mémoire. `/claim` ne t’est pas proposé tant que tu as déjà le rôle.
 
+`/info part`, `/info mem`, `/info gpu`, `/info load`, `/info temp` et `/info ollama` ne sont proposées qu’à toi. Elles lisent les partitions, la mémoire, les cartes graphiques, la charge sur 1, 5 et 15 minutes, la durée de fonctionnement, la température du processeur, et l’état du modèle. Une même commande ne peut pas être relancée tout de suite. Le relevé d’une carte donne le modèle, la température, l’utilisation et le nom des programmes, pas leurs arguments. L’adresse du service d’inférence n’est pas écrite.
+
 ## Quitter et laisser le rôle
 
 **Quitter**, dans la liste des communautés, demande une confirmation quand tu es le modérateur. Avant le départ, le client écrit sur le mur que le rôle est libre. La communauté n’est pas supprimée. Les dossiers partagés limités à cette communauté sont retirés ; un dossier partagé avec toutes tes communautés reste.

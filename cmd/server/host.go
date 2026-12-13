@@ -9,3 +9,18 @@ var readLoad = detectLoad
 // ok is false when the operating system does not say.
 // Tests replace it; the process uses detectDisk.
 var readDisk = detectDisk
+
+// readLoadDetail is the 1, 5, and 15 minute load averages and the CPU count.
+// ok is false when the operating system does not report them.
+// Tests replace it; the process uses detectLoadDetail.
+var readLoadDetail = detectLoadDetail
+
+// readUptime is how long the machine has been up.
+// ok is false when the operating system does not say.
+// Tests replace it; the process uses detectUptime.
+var readUptime = detectUptime
+
+// readCPUTemps is one line per exposed processor temperature.
+// An empty slice means the system did not provide one.
+// Tests replace it; the process uses detectCPUTemps.
+var readCPUTemps = detectCPUTemps

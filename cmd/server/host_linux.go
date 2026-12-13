@@ -3,10 +3,13 @@
 package main
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -30,6 +33,135 @@ func detectLoad() (float64, int, bool) {
 		return 0, 0, false
 	}
 	return load, cpus, true
+}
+
+// detectLoadDetail reads the three load averages from the kernel.
+func detectLoadDetail() (float64, float64, float64, int, bool) {
+	b, err := os.ReadFile("/proc/loadavg")
+	if err != nil {
+		return 0, 0, 0, 0, false
+	}
+	fields := strings.Fields(string(b))
+	if len(fields) < 3 {
+		return 0, 0, 0, 0, false
+	}
+	one, err1 := strconv.ParseFloat(fields[0], 64)
+	five, err5 := strconv.ParseFloat(fields[1], 64)
+	fifteen, err15 := strconv.ParseFloat(fields[2], 64)
+	cpus := runtime.NumCPU()
+	if err1 != nil || err5 != nil || err15 != nil || cpus < 1 {
+		return 0, 0, 0, 0, false
+	}
+	return one, five, fifteen, cpus, true
+}
+
+// detectUptime reads how long the kernel has been running.
+func detectUptime() (time.Duration, bool) {
+	b, err := os.ReadFile("/proc/uptime")
+	if err != nil {
+		return 0, false
+	}
+	fields := strings.Fields(string(b))
+	if len(fields) == 0 {
+		return 0, false
+	}
+	sec, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil || sec < 0 {
+		return 0, false
+	}
+	return time.Duration(sec * float64(time.Second)), true
+}
+
+// detectCPUTemps lists processor temperatures the kernel exposes.
+// Other sensors, such as a disk or a wireless card, are left out.
+func detectCPUTemps() []string {
+	var lines []string
+	entries, err := os.ReadDir("/sys/class/hwmon")
+	if err == nil {
+		for _, e := range entries {
+			base := filepath.Join("/sys/class/hwmon", e.Name())
+			chip := readSysLine(filepath.Join(base, "name"))
+			for i := 1; i <= 8; i++ {
+				raw := readSysLine(filepath.Join(base, fmt.Sprintf("temp%d_input", i)))
+				if raw == "" {
+					continue
+				}
+				label := readSysLine(filepath.Join(base, fmt.Sprintf("temp%d_label", i)))
+				if !cpuSensor(chip, label) {
+					continue
+				}
+				celsius, ok := milliCelsius(raw)
+				if !ok {
+					continue
+				}
+				title := label
+				if title == "" {
+					title = chip
+				}
+				if title == "" {
+					title = "processeur"
+				}
+				lines = append(lines, fmt.Sprintf("%s : %.0f °C", title, celsius))
+			}
+		}
+	}
+	if len(lines) == 0 {
+		zones, err := os.ReadDir("/sys/class/thermal")
+		if err == nil {
+			for _, e := range zones {
+				if !strings.HasPrefix(e.Name(), "thermal_zone") {
+					continue
+				}
+				base := filepath.Join("/sys/class/thermal", e.Name())
+				kind := readSysLine(filepath.Join(base, "type"))
+				if !cpuSensor(kind, "") {
+					continue
+				}
+				celsius, ok := milliCelsius(readSysLine(filepath.Join(base, "temp")))
+				if !ok {
+					continue
+				}
+				lines = append(lines, fmt.Sprintf("%s : %.0f °C", kind, celsius))
+			}
+		}
+	}
+	if len(lines) > 12 {
+		lines = lines[:12]
+	}
+	return lines
+}
+
+// cpuSensor reports a chip or label that belongs to the processor.
+func cpuSensor(chip, label string) bool {
+	s := strings.ToLower(chip + " " + label)
+	for _, k := range []string{"k10temp", "coretemp", "zenpower", "cpu", "core", "tctl", "tdie", "tccd", "package", "pkg"} {
+		if strings.Contains(s, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// milliCelsius converts a sysfs millidegree value. Values outside 0–150 °C are ignored.
+func milliCelsius(raw string) (float64, bool) {
+	n, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil {
+		return 0, false
+	}
+	c := n / 1000
+	if c < 0 || c > 150 {
+		return 0, false
+	}
+	return c, true
+}
+
+// readSysLine reads one short sysfs value. A missing file is an empty string.
+func readSysLine(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) > 128 {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
 }
 
 // detectDisk reads the free and total bytes of the volume that holds path.

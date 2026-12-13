@@ -3004,6 +3004,14 @@ function slashChoices(prefix) {
     ['/clear', 'cmd_clear']
   ];
   if (!mod) all.splice(3, 0, ['/claim', 'cmd_claim']);
+  if (mod) {
+    all.push(['/info part', 'cmd_info_part']);
+    all.push(['/info mem', 'cmd_info_mem']);
+    all.push(['/info gpu', 'cmd_info_gpu']);
+    all.push(['/info load', 'cmd_info_load']);
+    all.push(['/info temp', 'cmd_info_temp']);
+    all.push(['/info ollama', 'cmd_info_ollama']);
+  }
   var p = String(prefix || '').toLowerCase();
   var out = [];
   for (var i = 0; i < all.length; i++) {
@@ -3014,6 +3022,7 @@ function slashChoices(prefix) {
 function isBotCommand(text) {
   var t = String(text || '').trim().toLowerCase();
   if (t === '/help' || t === '/peers' || t === '/status' || t === '/diag' || t === '/clear') return true;
+  if (t === '/info' || t.indexOf('/info ') === 0) return true;
   return t === '/claim' || t.indexOf('/claim ') === 0;
 }
 // botBusy stays on this page until POST /bot settles. The 2s poll must not

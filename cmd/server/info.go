@@ -1,0 +1,381 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// infoWait is how long one host reading may run.
+// A missing tool or a hung nvtop must not hold the bot reply open.
+const infoWait = 3 * time.Second
+
+// infoGap is the shortest delay between two /info readings for one peer.
+// The client already sends one bot request at a time. This stops a modified
+// client from keeping df or nvtop running.
+const infoGap = 2 * time.Second
+
+// infoMaxLines and infoMaxRunes bound a table before it is sent to the chat.
+const (
+	infoMaxLines = 40
+	infoMaxRunes = 4000
+)
+
+// runInfoCommand starts a fixed host tool. Tests replace it.
+// The arguments are chosen by this program, never by the message text.
+var runInfoCommand = defaultRunInfoCommand
+
+// botInfo answers /info. The detail is reserved to the community moderator:
+// partitions name mount points, and the memory figures are exact.
+func (s *Server) botInfo(cid, peerID, lower string) string {
+	if !s.isCreator(cid, peerID) {
+		return "Cette information est réservée au modérateur de la communauté."
+	}
+	fields := strings.Fields(lower)
+	kind := ""
+	if len(fields) == 2 && fields[0] == "/info" {
+		kind = fields[1]
+	}
+	switch kind {
+	case "part", "mem", "gpu", "load", "temp", "ollama":
+		if !s.allowInfo(peerID) {
+			return "Réessaie dans un instant."
+		}
+	default:
+		return infoUsage()
+	}
+	switch kind {
+	case "part":
+		return hostTable("df", "-hP")
+	case "mem":
+		return hostTable("free", "-h")
+	case "gpu":
+		return hostGPU()
+	case "load":
+		return infoLoad()
+	case "temp":
+		return infoTemp()
+	default:
+		return s.infoOllama()
+	}
+}
+
+// infoUsage lists the readings. Anything else, including extra words, stays here.
+func infoUsage() string {
+	return "Commandes :\n/info part — partitions\n/info mem — mémoire\n/info gpu — cartes graphiques\n/info load — charge et durée de fonctionnement\n/info temp — température du processeur\n/info ollama — modèle et état"
+}
+
+// infoLoad reports the three load averages and how long the machine has been up.
+// A figure the operating system does not provide is said to be missing.
+func infoLoad() string {
+	var b strings.Builder
+	one, five, fifteen, cpus, ok := readLoadDetail()
+	if !ok {
+		b.WriteString("La charge n'est pas exposée sur ce système.")
+	} else {
+		unit := "cœurs"
+		if cpus == 1 {
+			unit = "cœur"
+		}
+		fmt.Fprintf(&b, "Charge : %.1f, %.1f, %.1f (sur 1, 5 et 15 min, %d %s)", one, five, fifteen, cpus, unit)
+	}
+	if up, ok := readUptime(); ok {
+		b.WriteByte('\n')
+		fmt.Fprintf(&b, "En service depuis %s", formatUptime(up))
+	}
+	return b.String()
+}
+
+// formatUptime writes a duration in days, hours, and minutes.
+func formatUptime(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	days := d / (24 * time.Hour)
+	d -= days * 24 * time.Hour
+	hours := d / time.Hour
+	d -= hours * time.Hour
+	mins := d / time.Minute
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%d j %d h %d min", days, hours, mins)
+	case hours > 0:
+		return fmt.Sprintf("%d h %d min", hours, mins)
+	default:
+		return fmt.Sprintf("%d min", mins)
+	}
+}
+
+// infoTemp lists the processor temperatures the kernel exposes.
+func infoTemp() string {
+	lines := readCPUTemps()
+	if len(lines) == 0 {
+		return "Aucune température de processeur n'est exposée."
+	}
+	return clipInfo(strings.Join(lines, "\n"))
+}
+
+// infoOllama reports whether the assistant model is configured and answering.
+// The address is not included.
+func (s *Server) infoOllama() string {
+	if s.ollama == nil || !s.ollama.Enabled() {
+		return "Ollama : désactivé"
+	}
+	model := strings.TrimSpace(s.ollama.Model)
+	if model == "" {
+		model = "—"
+	}
+	switch {
+	case s.ollama.LastError() != "":
+		return "Ollama : en échec (" + model + ")"
+	case s.ollama.Up():
+		return "Ollama : opérationnel (" + model + ")"
+	default:
+		return "Ollama : pas encore joignable (" + model + ")"
+	}
+}
+
+// allowInfo reports whether this peer may start another reading.
+// The same peer is accepted again after infoGap.
+func (s *Server) allowInfo(peer string) bool {
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.infoNext == nil {
+		s.infoNext = map[string]time.Time{}
+	}
+	if next, ok := s.infoNext[peer]; ok && now.Before(next) {
+		return false
+	}
+	s.infoNext[peer] = now.Add(infoGap)
+	if len(s.infoNext) > 1024 {
+		for id, at := range s.infoNext {
+			if !at.After(now) {
+				delete(s.infoNext, id)
+			}
+		}
+	}
+	return true
+}
+
+// hostTable runs one fixed command and returns its text, clipped.
+// A missing program or an empty failure does not include the raw error.
+func hostTable(name string, args ...string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), infoWait)
+	defer cancel()
+	out, err := runInfoCommand(ctx, name, args...)
+	text := strings.TrimSpace(string(out))
+	if text == "" {
+		if errors.Is(err, exec.ErrNotFound) {
+			return name + " n'est pas installé sur le serveur."
+		}
+		return name + " n'a pas répondu."
+	}
+	return clipInfo(text)
+}
+
+// hostGPU reads one nvtop snapshot and keeps the device summary.
+// Process command lines are dropped: they can carry paths, tokens, and URLs.
+func hostGPU() string {
+	ctx, cancel := context.WithTimeout(context.Background(), infoWait)
+	defer cancel()
+	out, err := runInfoCommand(ctx, "nvtop", "-s")
+	text := strings.TrimSpace(string(out))
+	if text == "" {
+		if errors.Is(err, exec.ErrNotFound) {
+			return "nvtop n'est pas installé sur le serveur."
+		}
+		return "nvtop n'a pas répondu."
+	}
+	summary, ok := formatGPUSnapshot([]byte(text))
+	if !ok {
+		return "nvtop n'a pas renvoyé de relevé."
+	}
+	return clipInfo(summary)
+}
+
+// defaultRunInfoCommand runs name and keeps at most 24 KiB of its standard output.
+func defaultRunInfoCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	var buf bytes.Buffer
+	cmd.Stdout = &limitedBuffer{buf: &buf, left: 24 << 10}
+	cmd.Stderr = io.Discard
+	err := cmd.Run()
+	if buf.Len() == 0 {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// limitedBuffer stops writing once left reaches zero.
+type limitedBuffer struct {
+	buf  *bytes.Buffer
+	left int
+}
+
+// Write keeps the first bytes and discards the rest.
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if l.left > 0 {
+		take := p
+		if len(take) > l.left {
+			take = take[:l.left]
+		}
+		n, err := l.buf.Write(take)
+		l.left -= n
+		if err != nil {
+			return n, err
+		}
+	}
+	return len(p), nil
+}
+
+// clipInfo keeps the first lines and the first runes of a host reading.
+func clipInfo(text string) string {
+	lines := strings.Split(text, "\n")
+	cut := false
+	if len(lines) > infoMaxLines {
+		lines = lines[:infoMaxLines]
+		cut = true
+	}
+	text = strings.TrimSpace(strings.Join(lines, "\n"))
+	if utf8.RuneCountInString(text) > infoMaxRunes {
+		text = string([]rune(text)[:infoMaxRunes])
+		cut = true
+	}
+	if cut {
+		text += "\n… (sortie tronquée)"
+	}
+	return text
+}
+
+// nvDevice is the part of an nvtop snapshot this reply keeps.
+type nvDevice struct {
+	Name    string `json:"device_name"`
+	Arch    string `json:"device_architecture"`
+	Temp    string `json:"temp"`
+	Fan     string `json:"fan_speed"`
+	Power   string `json:"power_draw"`
+	Util    string `json:"gpu_util"`
+	MemUtil string `json:"mem_util"`
+	Total   string `json:"mem_total"`
+	Used    string `json:"mem_used"`
+	Procs   []struct {
+		Cmd string `json:"cmdline"`
+	} `json:"processes"`
+}
+
+// formatGPUSnapshot turns an nvtop JSON snapshot into a short reading.
+// ok is false when the text is not a JSON array. Command arguments are omitted.
+func formatGPUSnapshot(raw []byte) (string, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '[' {
+		return "", false
+	}
+	var devices []nvDevice
+	if json.Unmarshal(raw, &devices) != nil {
+		return "", false
+	}
+	if len(devices) == 0 {
+		return "Aucun GPU repéré.", true
+	}
+	var b strings.Builder
+	for i, d := range devices {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		name := strings.TrimSpace(d.Name)
+		if name == "" {
+			name = "GPU"
+		}
+		if arch := strings.TrimSpace(d.Arch); arch != "" {
+			fmt.Fprintf(&b, "%s (%s)\n", name, arch)
+		} else {
+			b.WriteString(name + "\n")
+		}
+		fmt.Fprintf(&b, "température %s, ventilateur %s, %s\n", blank(d.Temp), blank(d.Fan), blank(d.Power))
+		fmt.Fprintf(&b, "GPU %s, mémoire %s", blank(d.Util), gpuMemory(d.Used, d.Total, d.MemUtil))
+		if names := programNames(d.Procs); names != "" {
+			fmt.Fprintf(&b, "\nprocessus : %s", names)
+		}
+	}
+	return b.String(), true
+}
+
+// blank replaces an empty tool field with a dash.
+func blank(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" || s == "null" {
+		return "—"
+	}
+	return s
+}
+
+// gpuMemory renders used and total bytes when nvtop sent them as decimal strings.
+func gpuMemory(used, total, util string) string {
+	u, uerr := strconv.ParseInt(strings.TrimSpace(used), 10, 64)
+	t, terr := strconv.ParseInt(strings.TrimSpace(total), 10, 64)
+	if uerr == nil && terr == nil && t > 0 {
+		return formatRAM(u) + " / " + formatRAM(t)
+	}
+	util = strings.TrimSpace(util)
+	if util == "" {
+		return "—"
+	}
+	return util
+}
+
+// programNames lists up to eight program names, without their arguments.
+func programNames(procs []struct {
+	Cmd string `json:"cmdline"`
+}) string {
+	if len(procs) == 0 {
+		return ""
+	}
+	var names []string
+	extra := 0
+	for _, p := range procs {
+		name := programBase(p.Cmd)
+		if name == "" {
+			continue
+		}
+		if len(names) == 8 {
+			extra++
+			continue
+		}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	text := strings.Join(names, ", ")
+	if extra > 0 {
+		text += fmt.Sprintf(", et %d autres", extra)
+	}
+	return text
+}
+
+// programBase is the file name of the first token of a process command line.
+func programBase(cmdline string) string {
+	cmdline = strings.TrimSpace(cmdline)
+	if cmdline == "" {
+		return ""
+	}
+	field := cmdline
+	if i := strings.IndexAny(cmdline, " \t"); i >= 0 {
+		field = cmdline[:i]
+	}
+	base := filepath.Base(field)
+	if base == "." || base == string(filepath.Separator) {
+		return ""
+	}
+	return base
+}

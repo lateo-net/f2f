@@ -115,6 +115,7 @@ type Server struct {
 	hookOK          map[string][]time.Time // community -> accepted workflow notices, last hour
 	hookFail        map[string][]time.Time // address -> guessed tokens, last minute
 	verSeen         map[string]time.Time   // rejected presence already logged this minute
+	infoNext        map[string]time.Time   // peer -> next time /info may read the host
 }
 
 // NewServer creates a server with the given configuration.
@@ -1249,6 +1250,8 @@ func (s *Server) handleBotMessage(cid, peerID, msg, lang string) string {
 		return s.botPeers(cid)
 	case lower == "/status":
 		return s.botStatus(cid, peerID)
+	case lower == "/info" || strings.HasPrefix(lower, "/info "):
+		return s.botInfo(cid, peerID, lower)
 	case lower == "/claim" || strings.HasPrefix(lower, "/claim "):
 		return s.botClaim(cid, peerID)
 	case lower == "/diag":

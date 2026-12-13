@@ -183,6 +183,12 @@
   "cmd_claim": "prendre le rôle de modérateur s'il est libre",
   "cmd_diag": "diagnostic de connexion",
   "cmd_clear": "vider la conversation et le contexte de l'assistant",
+  "cmd_info_part": "partitions du serveur",
+  "cmd_info_mem": "mémoire du serveur",
+  "cmd_info_gpu": "cartes graphiques du serveur",
+  "cmd_info_load": "charge et durée de fonctionnement du serveur",
+  "cmd_info_temp": "température du processeur",
+  "cmd_info_ollama": "modèle et état de l'assistant",
   "bot_llm_badge": "LLM",
   "bot_llm_on": "L’assistant répond avec un modèle.\nL’endpoint compatible Ollama est opérationnel.",
   "bot_llm_off": "L’assistant est en mode basique.\nAucun endpoint compatible Ollama n’est opérationnel.",
@@ -267,5 +273,5 @@
   "docs_lang_fr": "français",
   "docs_lang_en": "anglais",
   "docs_license": "Licence",
-  "bot_help": "Commandes disponibles :\n`/help` — commandes utilisables\n`/peers` — pairs en ligne dans ta communauté, avec leur version\n`/status` — état du serveur, sa version, et l'endpoint d'inférence\n`/claim` — prendre le rôle de modérateur si la communauté n'en a plus\n`/diag` — diagnostic de connexion (présence, latence, liaisons)\n`/clear` — vider la conversation avec l'assistant, et son contexte si le modèle est relié\n\n\n> Tu peux aussi discuter normalement si le connecteur Ollama est actif."
+  "bot_help": "Commandes disponibles :\n`/help` — commandes utilisables\n`/peers` — pairs en ligne dans ta communauté, avec leur version\n`/status` — état du serveur, sa version, et l'endpoint d'inférence\n`/claim` — prendre le rôle de modérateur si la communauté n'en a plus\n`/diag` — diagnostic de connexion (présence, latence, liaisons)\n`/clear` — vider la conversation avec l'assistant, et son contexte si le modèle est relié\n`/info part` — partitions du serveur (modérateur)\n`/info mem` — mémoire du serveur (modérateur)\n`/info gpu` — cartes graphiques du serveur (modérateur)\n`/info load` — charge et durée de fonctionnement (modérateur)\n`/info temp` — température du processeur (modérateur)\n`/info ollama` — modèle et état de l'assistant (modérateur)\n\n\n> Tu peux aussi discuter normalement si le connecteur Ollama est actif."
 }
