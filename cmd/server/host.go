@@ -1,5 +1,10 @@
 package main
 
+import (
+	"sync"
+	"time"
+)
+
 // readLoad is the 1-minute load average and the number of CPUs.
 // ok is false when the operating system does not report a load average.
 // Tests replace it; the process uses detectLoad.
@@ -24,3 +29,13 @@ var readUptime = detectUptime
 // An empty slice means the system did not provide one.
 // Tests replace it; the process uses detectCPUTemps.
 var readCPUTemps = detectCPUTemps
+
+// readCPUUsage returns the host CPU busy percentage over a short sampling interval.
+// Unsupported operating systems return ok=false.
+var readCPUUsage = detectCPUUsage
+
+var resourceStatusCache struct {
+	mu      sync.Mutex
+	value   string
+	updated time.Time
+}

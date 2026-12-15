@@ -91,6 +91,55 @@ func (l *List) AddIP(ip net.IP, name string) {
 	l.ranges6 = append(l.ranges6, &net.IPNet{IP: ip, Mask: net.CIDRMask(128, 128)})
 }
 
+// AddCIDR parses and adds one IPv4 or IPv6 CIDR range to the list.
+func (l *List) AddCIDR(cidr string, name string) error {
+	_, network, err := net.ParseCIDR(strings.TrimSpace(cidr))
+	if err != nil {
+		return fmt.Errorf("invalid IP range %q: %w", cidr, err)
+	}
+	if network.IP.To4() != nil {
+		ones, bits := network.Mask.Size()
+		if bits == 128 {
+			if ones < 96 {
+				return fmt.Errorf("IPv4-mapped IPv6 range %q extends outside the mapped address space", cidr)
+			}
+			ones -= 96
+		} else if bits != 32 {
+			return fmt.Errorf("unsupported address mask in %q", cidr)
+		}
+		start := network.IP.To4().Mask(net.CIDRMask(ones, 32))
+		mask := net.CIDRMask(ones, 32)
+		end := make(net.IP, net.IPv4len)
+		for i := range end {
+			end[i] = start[i] | ^mask[i]
+		}
+		l.AddRange(start, end, name)
+		return nil
+	}
+	l.ranges6 = append(l.ranges6, network)
+	return nil
+}
+
+// ParseCIDRs builds a range list from configured CIDRs, rejecting the entire
+// configuration if any entry is invalid or the list exceeds its safety cap.
+func ParseCIDRs(cidrs []string) (*List, error) {
+	const maxConfiguredRanges = 4096
+	if len(cidrs) > maxConfiguredRanges {
+		return nil, fmt.Errorf("too many configured IP ranges: maximum is %d", maxConfiguredRanges)
+	}
+	list := New()
+	for i, cidr := range cidrs {
+		if strings.TrimSpace(cidr) == "" {
+			return nil, fmt.Errorf("IP range %d is empty", i+1)
+		}
+		if err := list.AddCIDR(cidr, "admin whitelist"); err != nil {
+			return nil, fmt.Errorf("IP range %d: %w", i+1, err)
+		}
+	}
+	list.Finalize()
+	return list, nil
+}
+
 // Finalize sorts and optionally merges overlapping ranges.
 func (l *List) Finalize() {
 	sort.Slice(l.ranges, func(i, j int) bool {

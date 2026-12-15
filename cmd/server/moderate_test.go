@@ -57,6 +57,11 @@ func TestModerateTextRequiresASignature(t *testing.T) {
 		peerScore: map[string]int{},
 	}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/tags" {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]any{"models": []map[string]string{{"name": "m"}}})
+			return
+		}
 		var in struct {
 			Prompt string `json:"prompt"`
 		}

@@ -117,6 +117,7 @@ func TestWallReviewWhenTheModelIsUp(t *testing.T) {
 		t.Fatalf("badge off: calls=%d wall=%d", calls, len(c.wall[cid]))
 	}
 
+	c.ollamaOn = true
 	c.ollamaUp = true
 	if _, err := c.postReviewedWall(cid, "encore bonjour"); err != nil || calls != 1 {
 		t.Fatalf("allow: %v calls=%d", err, calls)

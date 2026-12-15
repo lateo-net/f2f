@@ -4,6 +4,8 @@ f2f-config.json
 f2f-index.json
 f2f-client
 f2f-server
+client
+server
 *.part
 *.exe
 .grok/

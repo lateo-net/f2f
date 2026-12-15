@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -12,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -81,46 +83,52 @@ type lockout struct {
 // Presence is in-memory. Creator, bans, and the encrypted wall are persisted in SQLite.
 // A workflow notice is short plaintext in that database until the moderator's client publishes it.
 type Server struct {
-	mu              sync.RWMutex
-	communities     map[string]*Community
-	ollama          *bot.Connector
-	ollamaExpert    *bot.Connector // optional, administrator-selected model for explicit expert requests
-	botMemory       map[string][]string
-	botEpoch        map[string]uint64 // bumps on /clear so an in-flight reply cannot restore that peer
-	store           *storage.Store
-	metrics         *storage.MetricsStore
-	modLevel        string
-	bl              *blocklist.List
-	lockouts        map[string]*lockout
-	ipLimiter       map[string]*rate.Limiter
-	modTextLimit    map[string]*rate.Limiter // POST /v1/moderate-text, separate from the index budget
-	expertBotLimit  map[string]*rate.Limiter // expensive expert generations, keyed by peer ID
-	expertBotSlots  chan struct{}            // keep concurrent large-model requests from exhausting the host
-	peerScore       map[string]int
-	createCount     map[string][]int64
-	maxCreates      int
-	indexBytes      int64
-	maxClients      int // indexes kept per community, one per allowed client
-	indexLevel      string
-	indexLevelLog   time.Time
-	powChallenges   map[string]time.Time
-	allowCreate     bool
-	reviewReported  bool
-	filterWords     bool // chat word lists; a per-community setting can override this either way
-	persistIndexes  bool
-	terms           string // public terms text; empty means none. Set once at startup.
-	termsHash       string // hex SHA-256 of terms; empty when terms is empty
-	dataDir         string // volume checked by /status; no path is shown to members
-	blockFails      int    // configured blocklists that failed to load
-	wallFetches     map[string]*wallFetch
-	writeLimiter    map[string]*rate.Limiter // wall, relay, and signal writes; not the index budget
-	wallPeerLimiter map[string]*rate.Limiter // wall appends per signing key
-	ollamaWatched   atomic.Bool              // startup probe succeeded; a watcher tracks later changes
-	hookMu          sync.Mutex
-	hookOK          map[string][]time.Time // community -> accepted workflow notices, last hour
-	hookFail        map[string][]time.Time // address -> guessed tokens, last minute
-	verSeen         map[string]time.Time   // rejected presence already logged this minute
-	infoNext        map[string]time.Time   // peer -> next time /info may read the host
+	mu                  sync.RWMutex
+	communities         map[string]*Community
+	ollama              *bot.Connector
+	ollamaExpert        *bot.Connector // optional, administrator-selected model for explicit expert requests
+	ollamaExpertModel   string         // configured expert tag, including when it matches the standard model
+	ollamaDecisionModel string         // reserved model tag; decision-model behavior is not implemented yet
+	botMemory           map[string][]string
+	botEpoch            map[string]uint64 // bumps on /clear so an in-flight reply cannot restore that peer
+	store               *storage.Store
+	metrics             *storage.MetricsStore
+	modLevel            string
+	bl                  *blocklist.List
+	ipWhitelist         *blocklist.List // nil disables the administrator-configured source-IP whitelist
+	lockouts            map[string]*lockout
+	ipLimiter           map[string]*rate.Limiter
+	modTextLimit        map[string]*rate.Limiter // POST /v1/moderate-text, separate from the index budget
+	expertBotLimit      map[string]*rate.Limiter // expensive expert generations, keyed by peer ID
+	expertBotSlots      chan struct{}            // keep concurrent large-model requests from exhausting the host
+	botGenerationLimit  map[string]*rate.Limiter // standard generations, keyed by peer ID
+	botSlots            chan struct{}            // bound standard generations sharing the default model
+	peerScore           map[string]int
+	createCount         map[string][]int64
+	maxCreates          int
+	indexBytes          int64
+	maxClients          int // indexes kept per community, one per allowed client
+	indexLevel          string
+	indexLevelLog       time.Time
+	powChallenges       map[string]time.Time
+	allowCreate         bool
+	reviewReported      bool
+	filterWords         bool // chat word lists; a per-community setting can override this either way
+	persistIndexes      bool
+	indexTTLHours       int    // server-side lifetime for submitted search indexes
+	terms               string // public terms text; empty means none. Set once at startup.
+	termsHash           string // hex SHA-256 of terms; empty when terms is empty
+	dataDir             string // volume checked by /status; no path is shown to members
+	blockFails          int    // configured blocklists that failed to load
+	wallFetches         map[string]*wallFetch
+	writeLimiter        map[string]*rate.Limiter // wall, relay, and signal writes; not the index budget
+	wallPeerLimiter     map[string]*rate.Limiter // wall appends per signing key
+	ollamaWatched       atomic.Bool              // true while the periodic availability watcher is active
+	hookMu              sync.Mutex
+	hookOK              map[string][]time.Time // community -> accepted workflow notices, last hour
+	hookFail            map[string][]time.Time // address -> guessed tokens, last minute
+	verSeen             map[string]time.Time   // rejected presence already logged this minute
+	infoNext            map[string]time.Time   // peer -> next time /info may read the host
 }
 
 // NewServer creates a server with the given configuration.
@@ -128,7 +136,7 @@ type Server struct {
 func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, blockFile string, extraLists []string, autoLevel1 bool, allowCreate bool, allowPrivate bool, persistIndexes bool) *Server {
 	defaultModel := strings.TrimSpace(ollamaModel)
 	if defaultModel == "" {
-		defaultModel = "gemma4:e4b"
+		defaultModel = "ministral-3:3b"
 	}
 	store, err := storage.Open(dbPath)
 	if err != nil {
@@ -143,26 +151,30 @@ func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, bloc
 		expert = bot.New(ollamaURL, ollamaExpertModel)
 	}
 	s := &Server{
-		communities:     make(map[string]*Community),
-		ollama:          bot.New(ollamaURL, ollamaModel),
-		ollamaExpert:    expert,
-		botMemory:       make(map[string][]string),
-		store:           store,
-		metrics:         metrics,
-		modLevel:        modLevel,
-		lockouts:        make(map[string]*lockout),
-		ipLimiter:       make(map[string]*rate.Limiter),
-		writeLimiter:    make(map[string]*rate.Limiter),
-		wallPeerLimiter: make(map[string]*rate.Limiter),
-		expertBotLimit:  make(map[string]*rate.Limiter),
-		expertBotSlots:  make(chan struct{}, 1),
-		peerScore:       make(map[string]int),
-		createCount:     make(map[string][]int64),
-		maxCreates:      5,
-		powChallenges:   make(map[string]time.Time),
-		allowCreate:     allowCreate,
-		persistIndexes:  persistIndexes,
-		dataDir:         filepath.Dir(dbPath),
+		communities:        make(map[string]*Community),
+		ollama:             bot.New(ollamaURL, ollamaModel),
+		ollamaExpert:       expert,
+		ollamaExpertModel:  strings.TrimSpace(ollamaExpertModel),
+		botMemory:          make(map[string][]string),
+		store:              store,
+		metrics:            metrics,
+		modLevel:           modLevel,
+		lockouts:           make(map[string]*lockout),
+		ipLimiter:          make(map[string]*rate.Limiter),
+		writeLimiter:       make(map[string]*rate.Limiter),
+		wallPeerLimiter:    make(map[string]*rate.Limiter),
+		expertBotLimit:     make(map[string]*rate.Limiter),
+		expertBotSlots:     make(chan struct{}, 1),
+		botGenerationLimit: make(map[string]*rate.Limiter),
+		botSlots:           make(chan struct{}, 2),
+		peerScore:          make(map[string]int),
+		createCount:        make(map[string][]int64),
+		maxCreates:         5,
+		powChallenges:      make(map[string]time.Time),
+		allowCreate:        allowCreate,
+		persistIndexes:     persistIndexes,
+		indexTTLHours:      48,
+		dataDir:            filepath.Dir(dbPath),
 	}
 	s.reloadBlocklists(blockFile, extraLists, autoLevel1, allowPrivate)
 	s.ensureBuiltinTemplates()
@@ -394,22 +406,34 @@ func (s *Server) clearFailures(ip, cid string) {
 	s.mu.Unlock()
 }
 
+// cleanupIndexes expires indexes held by this server, in memory or in its SQLite store.
 func (s *Server) cleanupIndexes(ttlHours int) {
 	if ttlHours <= 0 {
 		ttlHours = 48
 	}
-	cutoff := time.Now().Unix() - int64(ttlHours*3600)
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	cutoff := time.Now().Add(-time.Duration(ttlHours) * time.Hour).Unix()
+	s.mu.Lock()
 	for _, c := range s.communities {
 		c.mu.Lock()
 		for id, ts := range c.indexTS {
 			if ts < cutoff {
+				s.indexBytes -= int64(len(c.indexes[id]))
 				delete(c.indexes, id)
 				delete(c.indexTS, id)
 			}
 		}
 		c.mu.Unlock()
+	}
+	if s.indexBytes < 0 {
+		s.indexBytes = 0
+	}
+	s.mu.Unlock()
+	if s.persistIndexes && s.store != nil {
+		if n, err := s.store.PurgeFileIndexesBefore(cutoff); err != nil {
+			log.Printf("expired file indexes: %v", err)
+		} else if n > 0 {
+			log.Printf("expired %d server-stored file indexes", n)
+		}
 	}
 }
 
@@ -441,21 +465,32 @@ func (s *Server) cleanup() {
 			id  string
 		}
 		var left []gone
+		activeBotPeers := make(map[string]bool)
 		for cid, c := range s.communities {
 			c.mu.Lock()
 			for id, p := range c.peers {
 				if p.LastSeen < cutoff {
 					delete(c.peers, id)
 					left = append(left, gone{c, cid, id})
+				} else {
+					activeBotPeers[id] = true
 				}
 			}
 			c.mu.Unlock()
 		}
 		s.mu.RUnlock()
+		s.mu.Lock()
+		for peerID := range s.botGenerationLimit {
+			if !activeBotPeers[peerID] {
+				delete(s.botGenerationLimit, peerID)
+			}
+		}
+		s.mu.Unlock()
 		for _, g := range left {
 			log.Printf("peer %s left %s (timeout)", shortID(g.id), shortID(g.cid))
 			s.publishPeer(g.c, peerEvent{PeerID: g.id, Online: false})
 		}
+		s.cleanupIndexes(s.indexTTLHours)
 		s.pruneChallenges(time.Now())
 		s.reportIndexPressure(false)
 	}
@@ -520,12 +555,13 @@ type PresenceReq struct {
 	Signature   string `json:"signature"`
 }
 
+// clientIP returns the IP address of the TCP peer, without trusting proxy headers.
 func clientIP(r *http.Request) string {
-	ip := r.RemoteAddr
-	if i := strings.LastIndex(ip, ":"); i > 0 {
-		ip = ip[:i]
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		return strings.Trim(host, "[]")
 	}
-	return ip
+	return strings.Trim(r.RemoteAddr, "[]")
 }
 
 // readBody reads at most max bytes.
@@ -1279,6 +1315,33 @@ func (s *Server) handleBot(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if profile == "default" && !botSlashCommand(req.Message) && s.ollama.Enabled() {
+		if !s.allowNamed(&s.botGenerationLimit, req.PeerID, 1.0/5.0, 1) {
+			http.Error(w, "bot rate limit; retry in a few seconds", http.StatusTooManyRequests)
+			return
+		}
+		s.mu.Lock()
+		if s.botSlots == nil {
+			s.botSlots = make(chan struct{}, 2)
+		}
+		slots := s.botSlots
+		s.mu.Unlock()
+		timer := time.NewTimer(30 * time.Second)
+		defer timer.Stop()
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		case <-timer.C:
+			http.Error(w, "bot busy; retry shortly", http.StatusTooManyRequests)
+			return
+		case <-r.Context().Done():
+			return
+		}
+	}
+	if strings.Contains(r.Header.Get("Accept"), "application/x-ndjson") && !botSlashCommand(req.Message) {
+		s.streamBotReply(w, r.Context(), req.CommunityID, req.PeerID, req.Message, botLanguage(req.Language), profile)
+		return
+	}
 	reply := s.handleBotMessageProfile(req.CommunityID, req.PeerID, req.Message, botLanguage(req.Language), profile)
 
 	w.Header().Set("Content-Type", "application/json")
@@ -1286,6 +1349,45 @@ func (s *Server) handleBot(w http.ResponseWriter, r *http.Request) {
 		"reply": reply,
 		"bot":   "f2f-assistant",
 	})
+}
+
+// streamBotReply sends generated text fragments as newline-delimited JSON events.
+func (s *Server) streamBotReply(w http.ResponseWriter, ctx context.Context, cid, peerID, message, lang, profile string) {
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher, canFlush := w.(http.Flusher)
+	encoder := json.NewEncoder(w)
+	var emitted strings.Builder
+	writeChunk := func(chunk string) error {
+		if err := encoder.Encode(map[string]string{"chunk": chunk}); err != nil {
+			return err
+		}
+		emitted.WriteString(chunk)
+		if canFlush {
+			flusher.Flush()
+		}
+		return nil
+	}
+	reply, err := s.handleBotMessageProfileStream(ctx, cid, peerID, message, lang, profile, writeChunk)
+	if err != nil {
+		return
+	}
+	if !strings.HasPrefix(reply, emitted.String()) {
+		// A nonstreaming fallback is sent as one final text fragment.
+		if err := writeChunk(reply); err != nil {
+			return
+		}
+	} else if len(reply) > emitted.Len() {
+		if err := writeChunk(reply[emitted.Len():]); err != nil {
+			return
+		}
+	}
+	_ = encoder.Encode(map[string]bool{"done": true})
+	if canFlush {
+		flusher.Flush()
+	}
 }
 
 // botSlashCommand reports commands that never need an LLM model selection.
@@ -1304,28 +1406,34 @@ func (s *Server) handleBotMessage(cid, peerID, msg, lang string) string {
 
 // handleBotMessageProfile answers with a server-selected model profile.
 func (s *Server) handleBotMessageProfile(cid, peerID, msg, lang, profile string) string {
+	reply, _ := s.handleBotMessageProfileStream(context.Background(), cid, peerID, msg, lang, profile, nil)
+	return reply
+}
+
+// handleBotMessageProfileStream generates a reply and emits model fragments when requested.
+func (s *Server) handleBotMessageProfileStream(ctx context.Context, cid, peerID, msg, lang, profile string, onChunk func(string) error) (string, error) {
 	msg = strings.TrimSpace(msg)
 	lower := strings.ToLower(msg)
 
 	// Slash commands (always available, no Ollama needed)
 	switch {
 	case lower == "/help" || lower == "help":
-		return i18n.T(lang, "bot_help")
+		return i18n.T(lang, "bot_help"), nil
 	case lower == "/peers":
-		return s.botPeers(cid)
+		return s.botPeers(cid), nil
 	case lower == "/status":
-		return s.botStatus(cid, peerID)
+		return s.botStatus(cid, peerID), nil
 	case lower == "/info" || strings.HasPrefix(lower, "/info "):
-		return s.botInfo(cid, peerID, lower)
+		return s.botInfo(cid, peerID, lower), nil
 	case lower == "/claim" || strings.HasPrefix(lower, "/claim "):
-		return s.botClaim(cid, peerID)
+		return s.botClaim(cid, peerID), nil
 	case lower == "/diag":
-		return s.botDiag(cid, peerID)
+		return s.botDiag(cid, peerID), nil
 	case lower == "/clear":
 		// Drops this peer's recent turns, which are the context the next prompt would send.
 		// The chat window itself stays on the client. Other peers are untouched.
 		s.forgetAssistantContext(peerID)
-		return ""
+		return "", nil
 	}
 
 	// Conversation memory. The copy is this call's context even if /clear lands later.
@@ -1333,17 +1441,33 @@ func (s *Server) handleBotMessageProfile(cid, peerID, msg, lang, profile string)
 
 	// Try Ollama if configured. A /clear during the call must not put these turns back.
 	if s.ollama.Enabled() {
-		if reply, err := s.callOllama(cid, peerID, msg, hist, profile); err == nil {
+		var reply string
+		var err error
+		if onChunk == nil {
+			reply, err = s.callOllama(cid, peerID, msg, hist, profile)
+		} else {
+			reply, err = s.callOllamaStream(ctx, cid, peerID, msg, hist, profile, onChunk)
+		}
+		if err == nil {
 			s.keepBotReply(peerID, reply, epoch)
-			return reply
+			return reply, nil
+		}
+		if reply != "" && onChunk != nil {
+			suffix := "\n\n[La génération a été interrompue ; cette réponse est incomplète.]"
+			if emitErr := onChunk(suffix); emitErr != nil {
+				return "", emitErr
+			}
+			reply += suffix
+			s.keepBotReply(peerID, reply, epoch)
+			return reply, nil
 		}
 		if profile == "expert" {
-			return "Le modèle expert n'a pas répondu. Réessaie plus tard ou choisis le modèle standard."
+			return "Le modèle expert n'a pas répondu. Réessaie plus tard ou choisis le modèle standard.", nil
 		}
 	}
 
 	// Without a working Ollama call there is no free-form answer, only the commands above.
-	return "Je suis l'assistant f2f (mode basique, Ollama non disponible). Utilise /help pour les commandes."
+	return "Je suis l'assistant f2f (mode basique, Ollama non disponible). Utilise /help pour les commandes.", nil
 }
 
 // forgetAssistantContext drops one peer's recent assistant turns.
@@ -1398,9 +1522,7 @@ func (s *Server) keepBotReply(peerID, reply string, epoch uint64) bool {
 	return true
 }
 
-// botStatus describes the process, the host, and the optional assistant.
-// The first line is the server version. Load and disk follow, then RAM for
-// the community creator, then Ollama on its own line, then the other services.
+// botStatus groups server resources, creator-only RAM detail, Ollama, and service health.
 // Paths and raw errors stay out: they would map the machine.
 func (s *Server) botStatus(cid, peerID string) string {
 	var b strings.Builder
@@ -1410,23 +1532,10 @@ func (s *Server) botStatus(cid, peerID string) string {
 		b.WriteString(s.botIndexMemory())
 		b.WriteByte('\n')
 	}
-	b.WriteString(s.botOllamaLine())
+	b.WriteString(s.ollamaStatus())
 	b.WriteByte('\n')
 	b.WriteString(s.botServiceLine())
 	return b.String()
-}
-
-// botOllamaLine is the assistant endpoint, alone, without a path or a raw error.
-// A configured address that last failed is "en échec". No address is "désactivé".
-func (s *Server) botOllamaLine() string {
-	switch {
-	case s.ollama == nil || !s.ollama.Enabled():
-		return "Ollama : désactivé"
-	case s.ollama.LastError() != "":
-		return "Ollama : en échec"
-	default:
-		return "Ollama : " + s.ollama.URL + " (" + s.ollama.Model + ")"
-	}
 }
 
 // capacityLevel is ok, warn, or crit for remaining RAM or disk space.
@@ -1471,45 +1580,14 @@ func loadLevel(load float64, cpus int) string {
 	return "ok"
 }
 
-// levelLine is "Label : ok" or "Label : crit (detail)."
-// The detail is kept for crit only, as with the disk report.
-func levelLine(label, level, detail string) string {
-	if level == "crit" && detail != "" {
-		return fmt.Sprintf("%s : crit (%s).", label, detail)
-	}
-	return fmt.Sprintf("%s : %s", label, level)
-}
-
-// botHostStatus reports the 1-minute load and a coarse disk level.
-// Unknown figures are omitted. The measured number is written only when the level is crit.
-// Each present line ends with a newline, so the next block can follow directly.
+// botHostStatus returns the grouped host-resource section with a trailing newline.
 func (s *Server) botHostStatus() string {
-	var b strings.Builder
-	if load, cpus, ok := readLoad(); ok && cpus > 0 {
-		unit := "cœurs"
-		if cpus == 1 {
-			unit = "cœur"
-		}
-		detail := fmt.Sprintf("%.1f sur %d %s", load, cpus, unit)
-		b.WriteString(levelLine("Charge", loadLevel(load, cpus), detail))
-		b.WriteByte('\n')
-	}
-	if s.dataDir != "" {
-		if free, total, ok := readDisk(s.dataDir); ok && total > 0 {
-			b.WriteString(levelLine("Disque", capacityLevel(free, total), formatRAM(free)+" restants"))
-			b.WriteByte('\n')
-		}
-	}
-	return b.String()
+	return s.botResourceUsage() + "\n"
 }
 
-// botServiceLine names the optional services that last failed.
-// Ollama is included when it is configured and down. The line does not repeat its detail.
+// botServiceLine names failed services other than Ollama, which has its own status block.
 func (s *Server) botServiceLine() string {
 	var down []string
-	if s.ollama != nil && s.ollama.Enabled() && s.ollama.LastError() != "" {
-		down = append(down, "Ollama")
-	}
 	if s.store != nil && s.store.Ping() != nil {
 		down = append(down, "base de données")
 	}
@@ -1590,8 +1668,7 @@ func formatRAM(n int64) string {
 	}
 }
 
-// botIndexMemory describes the machine RAM as ok, warn, or crit, then the file
-// indexes on the next line. The remaining RAM is written only when it is crit.
+// botIndexMemory adds the moderator-only available RAM and the file-index footprint.
 // Near the index budget, and only while indexes are still kept in memory,
 // it adds the permanent-index reminder.
 func (s *Server) botIndexMemory() string {
@@ -1601,11 +1678,11 @@ func (s *Server) botIndexMemory() string {
 	var b strings.Builder
 	switch {
 	case total > 0 && avail >= 0 && total >= avail:
-		b.WriteString(levelLine("Mémoire vive", capacityLevel(avail, total), formatRAM(avail)+" restants"))
-	case avail > 0:
-		b.WriteString(levelLine("Mémoire vive", capacityLevel(avail, 0), formatRAM(avail)+" restants"))
+		fmt.Fprintf(&b, "Mémoire vive disponible : %s", formatRAM(avail))
+	case avail >= 0:
+		fmt.Fprintf(&b, "Mémoire vive disponible : %s", formatRAM(avail))
 	default:
-		b.WriteString("Mémoire vive : quantité inconnue.")
+		b.WriteString("Mémoire vive disponible : quantité inconnue.")
 	}
 	if indexUsed > 0 {
 		fmt.Fprintf(&b, "\nIndex de fichiers : %s en mémoire", formatRAM(indexUsed))
@@ -1667,7 +1744,11 @@ func (s *Server) botPeers(cid string) string {
 		if len(short) > 8 {
 			short = short[:8]
 		}
-		fmt.Fprintf(&b, "- %s @ %s (vu il y a %ds) version %s\n", short, p.Endpoint, time.Now().Unix()-p.LastSeen, ver)
+		if p.Name != "" {
+			fmt.Fprintf(&b, "- %s (%s) @ %s (vu il y a %ds) version %s\n", p.Name, short, p.Endpoint, time.Now().Unix()-p.LastSeen, ver)
+		} else {
+			fmt.Fprintf(&b, "- %s @ %s (vu il y a %ds) version %s\n", short, p.Endpoint, time.Now().Unix()-p.LastSeen, ver)
+		}
 	}
 	return b.String()
 }
@@ -1745,6 +1826,31 @@ func (s *Server) callOllama(cid, peerID, msg string, hist []string, profile stri
 	return model.Generate(prompt)
 }
 
+// callOllamaStream sends a contextual prompt to the selected model and relays its fragments.
+func (s *Server) callOllamaStream(ctx context.Context, cid, peerID, msg string, hist []string, profile string, onChunk func(string) error) (string, error) {
+	var history strings.Builder
+	for _, line := range hist {
+		history.WriteString(line)
+		history.WriteByte('\n')
+	}
+	short := cid
+	if len(short) > 8 {
+		short = short[:8]
+	}
+	prompt := bot.BuildPrompt(short, history.String(), msg, guides.Excerpt(msg, s.isCreator(cid, peerID)))
+	model := s.ollama
+	if profile == "expert" {
+		model = s.ollamaExpert
+	}
+	if model == nil || !model.Enabled() {
+		return "", fmt.Errorf("requested model profile is unavailable")
+	}
+	if profile == "expert" {
+		return model.GenerateLongStreamContext(ctx, prompt, onChunk)
+	}
+	return model.GenerateStreamContext(ctx, prompt, onChunk)
+}
+
 func (s *Server) handleMod(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1809,6 +1915,39 @@ func (s *Server) handleMod(w http.ResponseWriter, r *http.Request) {
 		unlock = false
 		c.mu.Unlock()
 		s.publishPeer(c, peerEvent{PeerID: req.Target, Online: false})
+	case "unban":
+		target := req.Target
+		if !validPeerID(target) {
+			http.Error(w, "invalid peer prefix", http.StatusBadRequest)
+			return
+		}
+		if len(target) < len(c.creator) {
+			matches := make([]string, 0, 1)
+			for id := range c.banned {
+				if strings.HasPrefix(strings.ToLower(id), strings.ToLower(target)) {
+					matches = append(matches, id)
+				}
+			}
+			if len(matches) != 1 {
+				if len(matches) > 1 {
+					http.Error(w, "ambiguous peer prefix", http.StatusConflict)
+				} else {
+					http.Error(w, "peer is not banned", http.StatusNotFound)
+				}
+				return
+			}
+			target = matches[0]
+		}
+		if !c.banned[target] {
+			http.Error(w, "peer is not banned", http.StatusNotFound)
+			return
+		}
+		if err := s.store.Unban(req.CommunityID, target); err != nil {
+			http.Error(w, "unban failed", http.StatusInternalServerError)
+			return
+		}
+		delete(c.banned, target)
+		log.Printf("unban %s from %s by %s", target[:min(8, len(target))], req.CommunityID[:min(8, len(req.CommunityID))], req.PeerID[:min(8, len(req.PeerID))])
 	case "silence":
 		until := time.Now().Add(30 * time.Minute).Unix()
 		c.silenced[req.Target] = until
@@ -2058,6 +2197,7 @@ func (s *Server) handleModerateText(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Text        string `json:"text"`
+		Purpose     string `json:"purpose"`
 		CommunityID string `json:"community_id"`
 		PeerID      string `json:"peer_id"`
 		Timestamp   int64  `json:"timestamp"`
@@ -2072,7 +2212,11 @@ func (s *Server) handleModerateText(w http.ResponseWriter, r *http.Request) {
 	if len(cid) >= 8 && !s.checkAuthAllowed(w, r, cid) {
 		return
 	}
-	if !verifyModSignature(cid, req.PeerID, req.PublicKey, req.Signature, req.Timestamp, protocol.ModeratePayload(req.Text)) {
+	if req.Purpose != "post" && req.Purpose != "report" {
+		http.Error(w, "bad purpose", http.StatusBadRequest)
+		return
+	}
+	if !verifyModSignature(cid, req.PeerID, req.PublicKey, req.Signature, req.Timestamp, protocol.ModeratePurposePayload(req.Text, req.Purpose)) {
 		s.denyMod(w, r, cid)
 		return
 	}
@@ -2120,6 +2264,15 @@ func (s *Server) handleModerateText(w http.ResponseWriter, r *http.Request) {
 		action = effective
 		reason = "mot-clé détecté"
 	}
+	if action == "ban" && req.Purpose == "post" && cid != "" && req.PeerID != s.creatorPeer(cid) {
+		if !s.admit(w, s.existingCommunity(cid), req.PeerID) {
+			return
+		}
+		if err := s.store.BanWallPoster(cid, req.PeerID); err != nil {
+			http.Error(w, "wall restriction unavailable", http.StatusInternalServerError)
+			return
+		}
+	}
 
 	if action != "allow" && len(cid) >= 8 {
 		log.Printf("moderate %s action=%s", cid[:8], action)
@@ -2147,31 +2300,33 @@ func containsBad(text string) bool {
 }
 
 type Config struct {
-	Listen            string   `json:"listen"`
-	DB                string   `json:"db"`
-	OllamaURL         string   `json:"ollama_url"`
-	OllamaModel       string   `json:"ollama_model"`
-	OllamaExpertModel string   `json:"ollama_expert_model,omitempty"`
-	ModLevel          string   `json:"mod_level"`
-	ModPrompt         string   `json:"mod_prompt"`
-	IndexTTLHours     int      `json:"index_ttl_hours"`
-	MaxClients        int      `json:"max_clients"` // clients, and therefore indexes, allowed in one community
-	AllowCreate       bool     `json:"allow_create"`
-	ReviewReported    bool     `json:"review_reported"`
-	FilterWords       bool     `json:"filter_words"` // chat word lists; preset true, so only an explicit false turns them off
-	AllowPrivate      bool     `json:"allow_private"`
-	PersistIndexes    bool     `json:"persist_indexes"` // default false (in-memory preferred)
-	Blocklist         string   `json:"blocklist"`
-	Blocklists        []string `json:"blocklists"`
-	AutoBluetackL1    bool     `json:"auto_bluetack_level1"`
-	Terms             string   `json:"terms"` // public terms; omitted uses defaultTerms, empty disables them
+	Listen              string   `json:"listen"`
+	DB                  string   `json:"db"`
+	OllamaURL           string   `json:"ollama_url"`
+	OllamaModel         string   `json:"ollama_model"`
+	OllamaExpertModel   string   `json:"ollama_expert_model,omitempty"`
+	OllamaDecisionModel string   `json:"ollama_decision_model,omitempty"`
+	ModLevel            string   `json:"mod_level"`
+	ModPrompt           string   `json:"mod_prompt"`
+	IndexTTLHours       int      `json:"index_ttl_hours"`
+	MaxClients          int      `json:"max_clients"` // clients, and therefore indexes, allowed in one community
+	AllowCreate         bool     `json:"allow_create"`
+	ReviewReported      bool     `json:"review_reported"`
+	FilterWords         bool     `json:"filter_words"` // chat word lists; preset true, so only an explicit false turns them off
+	AllowPrivate        bool     `json:"allow_private"`
+	PersistIndexes      bool     `json:"persist_indexes"` // default false (in-memory preferred)
+	Blocklist           string   `json:"blocklist"`
+	Blocklists          []string `json:"blocklists"`
+	IPWhitelist         []string `json:"ip_whitelist,omitempty"`
+	AutoBluetackL1      bool     `json:"auto_bluetack_level1"`
+	Terms               string   `json:"terms"` // public terms; omitted uses defaultTerms, empty disables them
 }
 
 func loadConfig(path string) Config {
 	cfg := Config{
 		Listen:         ":8080",
 		DB:             "f2f.db",
-		OllamaModel:    "gemma4:e4b",
+		OllamaModel:    "ministral-3:3b",
 		IndexTTLHours:  48,
 		MaxClients:     defaultMaxClients,
 		ModPrompt:      "Refuse only explicit sex, violence, threats, and hate. Everything else is allowed, including announcements and jokes.",
@@ -2788,6 +2943,14 @@ func main() {
 	if v := os.Getenv("F2F_BLOCKLIST"); v != "" {
 		cfg.Blocklist = v
 	}
+	if v, ok := os.LookupEnv("F2F_IP_WHITELIST"); ok {
+		cfg.IPWhitelist = nil
+		if strings.TrimSpace(v) != "" && !strings.EqualFold(strings.TrimSpace(v), "none") {
+			for _, cidr := range strings.Split(v, ",") {
+				cfg.IPWhitelist = append(cfg.IPWhitelist, strings.TrimSpace(cidr))
+			}
+		}
+	}
 	if v := os.Getenv("F2F_DB"); v != "" {
 		cfg.DB = v
 	}
@@ -2805,8 +2968,28 @@ func main() {
 			cfg.MaxClients = n
 		}
 	}
+	if v := os.Getenv("F2F_INDEX_TTL_HOURS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.IndexTTLHours = n
+		}
+	}
 
+	var ipWhitelist *blocklist.List
+	if len(cfg.IPWhitelist) > 0 {
+		var err error
+		ipWhitelist, err = blocklist.ParseCIDRs(cfg.IPWhitelist)
+		if err != nil {
+			log.Fatalf("invalid ip_whitelist configuration: %v", err)
+		}
+	}
 	s := NewServer(cfg.OllamaURL, cfg.OllamaModel, cfg.OllamaExpertModel, cfg.DB, cfg.ModLevel, cfg.Blocklist, cfg.Blocklists, cfg.AutoBluetackL1, cfg.AllowCreate, cfg.AllowPrivate, cfg.PersistIndexes)
+	if cfg.IndexTTLHours <= 0 {
+		cfg.IndexTTLHours = 48
+	}
+	s.indexTTLHours = cfg.IndexTTLHours
+	s.cleanupIndexes(s.indexTTLHours)
+	s.ipWhitelist = ipWhitelist
+	s.ollamaDecisionModel = cfg.OllamaDecisionModel
 	termsText, termsHash, termsTooLong := prepareTerms(cfg.Terms)
 	cfg.Terms = termsText
 	s.terms = termsText
@@ -2817,9 +3000,14 @@ func main() {
 	if s.maxClients <= 0 {
 		s.maxClients = defaultMaxClients
 	}
-	if logStartupConfig(cfg, s.modLevel, s.maxClients, s.ollama, termsTooLong) {
+	logStartupConfig(cfg, s.modLevel, s.maxClients, s.ollama, termsTooLong)
+	if s.ollama.Enabled() {
 		s.ollamaWatched.Store(true)
 		go s.watchOllama(nil)
+	}
+	if s.ollamaExpert != nil && s.ollamaExpert.Enabled() {
+		s.ollamaExpert.Healthy()
+		go s.watchOllamaConnector(s.ollamaExpert, nil)
 	}
 	s.reportIndexPressure(false)
 	if cfg.ModPrompt != "" {
@@ -2827,11 +3015,12 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	// wrap with blocklist check
+	// Apply source-IP policy before routing any HTTP endpoint.
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := r.RemoteAddr
-		if i := strings.LastIndex(ip, ":"); i > 0 {
-			ip = ip[:i]
+		ip := clientIP(r)
+		if s.ipWhitelist != nil && !s.ipWhitelist.Contains(ip) {
+			http.Error(w, "IP address is not allowed", http.StatusForbidden)
+			return
 		}
 		if s.bl != nil && s.bl.Contains(ip) {
 			http.Error(w, "blocked", http.StatusForbidden)
@@ -2886,7 +3075,7 @@ const configBanner = "================ configuration ================"
 // The Ollama endpoint, including whether it answers, is part of that block.
 // The moderation prompt and the terms text are left out. Each extra blocklist URL is already logged when it loads.
 // termsTooLong is true when the configured text exceeded the cap and was dropped.
-// It returns true only when the endpoint answered, which is when later changes are watched.
+// It returns true when the configured model is ready.
 func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, termsTooLong bool) bool {
 	if mod == "" {
 		mod = "off"
@@ -2939,8 +3128,14 @@ func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, 
 	log.Printf("[config] word filter %s", words)
 	log.Printf("[config] private ranges %s", private)
 	log.Printf("[config] file indexes %s, %d per community", indexes, maxClients)
+	log.Printf("[config] server index expiry %d hours", cfg.IndexTTLHours)
 	log.Printf("[config] local blocklist %s", block)
 	log.Printf("[config] extra blocklists %d", len(cfg.Blocklists))
+	whitelist := "off"
+	if len(cfg.IPWhitelist) > 0 {
+		whitelist = fmt.Sprintf("on (%d ranges)", len(cfg.IPWhitelist))
+	}
+	log.Printf("[config] IP whitelist %s", whitelist)
 	log.Printf("[config] bluetack level1 %s", level1)
 	terms := "none"
 	if termsTooLong {
@@ -2953,7 +3148,7 @@ func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, 
 	expertModel := strings.TrimSpace(cfg.OllamaExpertModel)
 	defaultModel := strings.TrimSpace(cfg.OllamaModel)
 	if defaultModel == "" {
-		defaultModel = "gemma4:e4b"
+		defaultModel = "ministral-3:3b"
 	}
 	switch {
 	case expertModel == "" || expertModel == defaultModel:
@@ -2981,19 +3176,27 @@ func logOllamaStartup(c *bot.Connector) bool {
 		return false
 	}
 	if c.Healthy() {
-		log.Printf("[config] ollama ok (%s, model %s)", c.URL, c.Model)
+		log.Printf("[config] ollama ok (model %s)", c.Model)
 		return true
 	}
-	log.Printf("[config] ollama not responding (%s, model %s)", c.URL, c.Model)
+	log.Printf("[config] ollama not ready (model %s)", c.Model)
 	return false
 }
 
-// watchOllama follows a connector that was up at startup.
+// watchOllama tracks an enabled connector from its current state, including startup failure.
 // It logs when the endpoint stops answering and when it answers again.
 // A closed stop channel ends the loop. A nil channel watches until the process exits.
 // Healthy updates the failure flag /status already shows, without a line on every probe.
 func (s *Server) watchOllama(stop <-chan struct{}) {
-	up := true
+	s.watchOllamaConnector(s.ollama, stop)
+}
+
+// watchOllamaConnector polls one configured model and logs only readiness transitions.
+func (s *Server) watchOllamaConnector(connector *bot.Connector, stop <-chan struct{}) {
+	if connector == nil || !connector.Enabled() {
+		return
+	}
+	up := connector.Up()
 	ticker := time.NewTicker(ollamaWatchInterval)
 	defer ticker.Stop()
 	for {
@@ -3001,16 +3204,16 @@ func (s *Server) watchOllama(stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-ticker.C:
-			next := s.ollama.Healthy()
+			next := connector.Healthy()
 			if next == up {
 				continue
 			}
 			up = next
 			if next {
-				log.Printf("ollama: reachable again (%s, model %s)", s.ollama.URL, s.ollama.Model)
+				log.Printf("ollama: ready again (model %s)", connector.Model)
 				continue
 			}
-			log.Printf("ollama: unreachable (%s, model %s)", s.ollama.URL, s.ollama.Model)
+			log.Printf("ollama: not ready (model %s)", connector.Model)
 		}
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -22,7 +23,7 @@ func TestBotInfoStaysWithTheModerator(t *testing.T) {
 	if got := s.botInfo("cid", "bob", "/info mem"); got != "Cette information est réservée au modérateur de la communauté." {
 		t.Fatalf("member: %q", got)
 	}
-	if got := s.botInfo("cid", "alice", "/info"); !strings.Contains(got, "/info part") || !strings.Contains(got, "/info load") || !strings.Contains(got, "/info ollama") {
+	if got := s.botInfo("cid", "alice", "/info"); !strings.Contains(got, "/info part") || !strings.Contains(got, "/info load") || !strings.Contains(got, "/info llm") {
 		t.Fatalf("usage: %q", got)
 	}
 	if got := s.botInfo("cid", "alice", "/info part extra"); !strings.Contains(got, "/info mem") {
@@ -77,20 +78,21 @@ func TestBotInfoLoadTempAndOllama(t *testing.T) {
 
 	s.infoNext = nil
 	s.ollama = bot.New("", "hidden")
-	if got = s.botInfo("cid", "alice", "/info ollama"); got != "Ollama : désactivé" {
+	if got = s.botInfo("cid", "alice", "/info llm"); !strings.Contains(got, "Service LLM : désactivé") || !strings.Contains(got, "Modèle standard : hidden") {
 		t.Fatalf("off: %q", got)
 	}
 	s.infoNext = nil
 	down := bot.New("http://secret-host.example:11434", "ministral")
 	down.NoteFailure("dial secret-host.example")
 	s.ollama = down
-	got = s.botInfo("cid", "alice", "/info ollama")
-	if !strings.Contains(got, "en échec (ministral)") || strings.Contains(got, "secret-host") {
+	got = s.botInfo("cid", "alice", "/info llm")
+	if !strings.Contains(got, "Service LLM : en échec") || !strings.Contains(got, "Modèle standard : ministral") || strings.Contains(got, "secret-host") {
 		t.Fatalf("down: %q", got)
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"models": []map[string]string{{"name": "ministral"}}})
 	}))
 	defer srv.Close()
 	up := bot.New(srv.URL, "ministral")
@@ -99,8 +101,8 @@ func TestBotInfoLoadTempAndOllama(t *testing.T) {
 	}
 	s.infoNext = nil
 	s.ollama = up
-	got = s.botInfo("cid", "alice", "/info ollama")
-	if !strings.Contains(got, "opérationnel (ministral)") || strings.Contains(got, srv.URL) {
+	got = s.botInfo("cid", "alice", "/info llm")
+	if !strings.Contains(got, "Service LLM : opérationnel") || !strings.Contains(got, "Modèle standard : ministral") || strings.Contains(got, srv.URL) {
 		t.Fatalf("up: %q", got)
 	}
 }

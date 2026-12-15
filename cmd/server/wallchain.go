@@ -215,6 +215,17 @@ func (s *Server) postWallRecord(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "wall locked", http.StatusForbidden)
 		return
 	}
+	if req.Kind == "msg" {
+		banned, err := s.store.IsWallPosterBanned(req.CommunityID, req.PeerID)
+		if err != nil {
+			http.Error(w, "wall unavailable", http.StatusInternalServerError)
+			return
+		}
+		if banned {
+			http.Error(w, "wall posting revoked", http.StatusForbidden)
+			return
+		}
+	}
 	hash, tip, state, err := s.store.AppendWallRecord(req.CommunityID, req.PeerID, req.Prev, req.Kind, raw, maxWallCount, maxWallChain)
 	if err != nil {
 		log.Printf("wall append %s: %v", shortID(req.CommunityID), err)

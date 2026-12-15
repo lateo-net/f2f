@@ -9,7 +9,10 @@ Born from nostalgia and inspired by [WASTE](https://waste.sourceforge.net/), but
 - Centralized discovery (HTTP server)
 - Encrypted P2P traffic (AES-256-GCM)
 - Background client + localhost web UI
+- Private chat, group chat, wall, and file sharing
 - Strict isolation between communities
+- IP blocklist and administrator-configured IPv4/IPv6 CIDR whitelist
+- Ollama assistant and UI templates (**experimental**)
 
 ## Quick start
 
@@ -42,8 +45,6 @@ Before real production use:
 
 ## Documentation
 
-All exported functions and most internal functions have a Go docstring.
-
 | File | Content |
 | --- | --- |
 | `docs/PROTOCOL.md` | Protocol, isolation, encryption, endpoints |
@@ -54,6 +55,7 @@ All exported functions and most internal functions have a Go docstring.
 | `docs/MODERATOR-GUIDE.md` | Community moderator guide |
 | `docs/WEBHOOKS.md` | Wall notices from GitHub or Forgejo |
 | `docs/TEMPLATE-GUIDE.md` | UI template creation (global, sanitized) |
+| `docs/BUILD.md` | Build and CI |
 | `docs/TODO.md` | Roadmap |
 | `examples/f2f-server.json` | Server config example |
 

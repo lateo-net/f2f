@@ -24,7 +24,7 @@ var (
 
 // signalQueueCap is how many opaque signals one peer keeps.
 // Relay writes into the same inbox and uses the same cap.
-const signalQueueCap = 20
+const signalQueueCap = 32
 
 // existingCommunity returns the in-memory community, or nil when nobody
 // has announced presence since this process started. It does not create one.

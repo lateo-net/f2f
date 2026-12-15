@@ -13,3 +13,9 @@ func ModeratePayload(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return "moderate\n" + hex.EncodeToString(sum[:])
 }
+
+// ModeratePurposePayload binds a review request to posting or report moderation.
+func ModeratePurposePayload(text, purpose string) string {
+	h := sha256.Sum256([]byte(text))
+	return "moderate|" + purpose + "|" + hex.EncodeToString(h[:])
+}

@@ -21,6 +21,7 @@ import (
 
 var (
 	errWallBlocked    = errors.New("wall_blocked")
+	errWallBanned     = errors.New("wall_banned")
 	errWallReviewDown = errors.New("wall_review_down")
 )
 
@@ -35,7 +36,7 @@ func botCommand(msg string) bool {
 		if t == "/claim" || strings.HasPrefix(t, "/claim ") || t == "/info" || strings.HasPrefix(t, "/info ") {
 			return true
 		}
-		for _, action := range []string{"mute", "unmute", "silence", "kick", "ban", "transfer"} {
+		for _, action := range []string{"mute", "unmute", "silence", "kick", "ban", "unban", "transfer"} {
 			if t == "/"+action || strings.HasPrefix(t, "/"+action+" ") {
 				return true
 			}
@@ -110,13 +111,19 @@ func wallProse(text string) string {
 // Leave notices, role transfers and forge lines call postWall and are not reviewed.
 // A batch of forge lines would otherwise wait on the model once per line.
 func (c *Client) postReviewedWall(communityID, text string) (bool, error) {
+	if c.isWallBanned(communityID) {
+		return false, errWallBanned
+	}
 	action, err := c.judgeWall(communityID, text)
 	if err != nil {
 		return false, err
 	}
 	switch action {
-	case "censor", "ban":
+	case "censor":
 		return false, errWallBlocked
+	case "ban":
+		c.markWallBanned(communityID)
+		return false, errWallBanned
 	case "unavailable":
 		return false, errWallReviewDown
 	case "warn":
@@ -129,21 +136,21 @@ func (c *Client) postReviewedWall(communityID, text string) (bool, error) {
 }
 
 // judgeWall asks the server to classify the prose.
-// When the LLM badge is not green, the action is allow and no request is sent.
+// When an endpoint is configured, the server decides whether the community policy can run.
 // An empty prose (image only) is allow. The text is not logged.
 func (c *Client) judgeWall(communityID, text string) (string, error) {
 	c.mu.RLock()
-	up := c.ollamaUp
+	configured := c.ollamaOn
 	server := c.config.ServerURL
 	c.mu.RUnlock()
-	if !up || server == "" {
+	if !configured || server == "" {
 		return "allow", nil
 	}
 	prose := wallProse(text)
 	if prose == "" {
 		return "allow", nil
 	}
-	action, err := c.askWallReview(server, communityID, prose)
+	action, err := c.askWallReview(server, communityID, prose, "post")
 	if err != nil {
 		short := communityID
 		if len(short) > 8 {
@@ -157,11 +164,12 @@ func (c *Client) judgeWall(communityID, text string) (string, error) {
 
 // askWallReview signs the hash of the prose and reads the action.
 // The call can wait on the model, so it uses its own timeout, longer than the usual server client.
-func (c *Client) askWallReview(server, communityID, prose string) (string, error) {
+func (c *Client) askWallReview(server, communityID, prose, purpose string) (string, error) {
 	ts := time.Now().Unix()
-	sig := c.identity.Sign(communityID, c.identity.ID, ts, []byte(protocol.ModeratePayload(prose)))
+	sig := c.identity.Sign(communityID, c.identity.ID, ts, []byte(protocol.ModeratePurposePayload(prose, purpose)))
 	body := map[string]any{
 		"text":         prose,
+		"purpose":      purpose,
 		"community_id": communityID,
 		"peer_id":      c.identity.ID,
 		"timestamp":    ts,
@@ -172,14 +180,14 @@ func (c *Client) askWallReview(server, communityID, prose string) (string, error
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server+"/v1/moderate-text", bytes.NewReader(b))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: 35 * time.Second}
+	client := &http.Client{Timeout: 100 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err

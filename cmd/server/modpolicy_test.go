@@ -113,7 +113,8 @@ func TestServerInfoOllamaFlag(t *testing.T) {
 		t.Fatalf("configured but silent: %s", rec.Body.String())
 	}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"models": []map[string]string{{"name": "m"}}})
 	}))
 	defer up.Close()
 	s.ollama = bot.New(up.URL, "m")

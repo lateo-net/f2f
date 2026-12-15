@@ -36,12 +36,14 @@ Aucun flag métier n’est nécessaire (seul `-config` ou `F2F_CONFIG`).
   "ollama_url": "http://127.0.0.1:11434",
   "ollama_model": "ministral-3:3b",
   "ollama_expert_model": "",
+  "ollama_decision_model": "",
   "mod_level": "warn",
   "index_ttl_hours": 48,
   "max_clients": 32,
   "allow_create": true,
   "filter_words": true,
   "blocklist": "/etc/f2f/blocklist.txt",
+  "ip_whitelist": [],
   "auto_bluetack_level1": false,
   "blocklists": []
 }
@@ -49,11 +51,17 @@ Aucun flag métier n’est nécessaire (seul `-config` ou `F2F_CONFIG`).
 
 ### Conditions d’utilisation
 
-Le champ `terms` est un texte public (8000 caractères au plus). S’il est absent, le serveur publie un texte court : f2f sert à échanger entre personnes qui se connaissent, le mur et les fichiers sont chiffrés, chacun choisit ce qu’il partage, on reste respectueux et on n’essaie pas de casser le service, et accepter signifie que le texte a été lu. Le même texte est dans `examples/f2f-server.json`. `"terms": ""` retire les conditions : ni fenêtre, ni bouton. Un autre texte les remplace. Le client mémorise l’empreinte SHA-256 : modifier le texte demande une nouvelle acceptation. Un texte trop long est ignoré ; le journal de démarrage dit `terms too long, ignored`, sans recopier le texte. Le texte n’est pas journalisé. Il est servi par `GET /v1/terms` sans authentification : n’y mets pas de secret.
+Le champ `terms` contient un texte public de **8 000 caractères au plus**. Il est servi sans authentification par `GET /v1/terms` : n’y place aucun secret.
 
-Le serveur ne refuse pas les autres actions si le client n’a pas accepté. Un client modifié peut passer la fenêtre. Le contrôle porte sur le client livré avec f2f.
+Comportement :
 
-Le fichier n’est relu qu’au démarrage : redémarre le serveur après une modification, puis le client pour afficher la fenêtre.
+- Sans champ `terms`, le serveur publie les conditions par défaut décrites dans `examples/f2f-server.json`.
+- `"terms": ""` désactive les conditions. Tout autre texte remplace le texte par défaut.
+- Un changement de texte change son empreinte SHA-256 et demande une nouvelle acceptation au client livré avec f2f.
+- Un client modifié peut ignorer cette fenêtre ; le serveur n’impose pas l’acceptation sur les autres routes.
+- Un texte trop long est ignoré. Le journal indique `terms too long, ignored` sans recopier le texte.
+
+La configuration est relue au démarrage. Après une modification, redémarre le serveur puis le client.
 
 ### Variables d’environnement (surchargent le fichier)
 
@@ -64,10 +72,11 @@ Le fichier n’est relu qu’au démarrage : redémarre le serveur après une mo
 | `F2F_DB` | Chemin SQLite |
 | `F2F_MOD` | `off` \| `warn` \| `censor` \| `ban` |
 | `F2F_MOD_PROMPT` | Prompt de politique personnalisé |
-| `F2F_INDEX_TTL_HOURS` | Durée de vie des index en heures (défaut 48) |
+| `F2F_INDEX_TTL_HOURS` | Durée de vie des copies d’index conservées par le serveur, en heures (défaut 48). N’efface ni les index sur les clients ni les fichiers partagés. |
 | `F2F_MAX_CLIENTS` | Clients autorisés dans une communauté (défaut 32). Un index de fichiers par client. |
 | `F2F_ALLOW_CREATE` | `0` ou `false` pour interdire la création de communautés |
 | `F2F_BLOCKLIST` | Fichier blocklist local |
+| `F2F_IP_WHITELIST` | Plages CIDR IPv4/IPv6 autorisées, séparées par des virgules ; `none` désactive la whitelist |
 | `F2F_AUTO_BLUETACK` | `1` ou `true` pour activer Level1 |
 | `OLLAMA_URL` | URL Ollama (vide = bot sans LLM) |
 | `OLLAMA_MODEL` | Modèle Ollama |
@@ -96,14 +105,33 @@ Pour les bloquer (serveur exposé sur Internet uniquement) :
 "allow_private": false
 ```
 
+### Whitelist d’adresses IP
+
+Par défaut, aucune whitelist n’est active. Pour n’accepter que certaines adresses sources, configure `ip_whitelist` avec des plages CIDR IPv4 ou IPv6 :
+
+```json
+"ip_whitelist": ["192.168.10.0/24", "2001:db8:1234::/48"]
+```
+
+Quand elle est active, toute requête HTTP dont l’adresse TCP source n’appartient à aucune plage reçoit `403`, `/health` compris.
+
+- Une plage mal formée ou une liste de plus de 4 096 plages empêche le démarrage.
+- `F2F_IP_WHITELIST` accepte des CIDR séparés par des virgules.
+- Une variable vide ou `none` désactive la liste du fichier JSON.
+- Les en-têtes `X-Forwarded-For` ne sont pas utilisés. Derrière un proxy, préserve l’adresse source ou autorise l’adresse du proxy avec prudence.
+
 Les exemples de configuration sont dans le dossier `examples/` :
+
 - `examples/f2f-server.json`
 - `examples/nginx.conf` (air-gap / mTLS)
 - `examples/Caddyfile` (Internet)
 - `examples/f2f-server.service.example.txt`
 
-Les utilisateurs choisissent une apparence dans la liste renvoyée par `GET /v1/templates`. Deux modèles sont toujours présents : `light` (l’apparence d’origine du client) et `dark` (un thème sombre simple). Ils peuvent aussi en soumettre (`POST /v1/templates`).  
-Ils sont **globaux** (non liés à une communauté) et **strictement filtrés** à l’ingestion (pas de script, pas d’événements, whitelist de balises). Les images d’habillage sont des PNG, JPEG ou GIF fournis dans l’archive, pas des adresses distantes.
+### Templates d’interface
+
+Les utilisateurs choisissent une apparence dans la liste renvoyée par `GET /v1/templates`. `light` (apparence d’origine) et `dark` sont toujours disponibles. Les utilisateurs peuvent aussi soumettre un template avec `POST /v1/templates`.
+
+Les templates sont **globaux**, sans lien avec une communauté, et filtrés à l’ingestion : pas de script ni d’événement, balises limitées à une liste autorisée. Les images doivent être incluses dans l’archive (PNG, JPEG ou GIF) ; les adresses distantes ne sont pas acceptées.
 
 Voir `TEMPLATE-GUIDE.md`.
 
@@ -128,7 +156,22 @@ La recherche elle-même ne passe pas par le serveur : le texte cherché reste en
 
 Il n’y a pas de plafond fixe en octets par index : une bibliothèque de photos ou de musique en produit un gros. La somme de tous les index peut atteindre **la moitié de la RAM encore disponible** sur la machine. Ce chiffre est recalculé à chaque envoi. Au-delà, l’envoi est refusé.
 
-Dès **80 %** de ce budget, le serveur l’écrit dans ses logs (puis au plus toutes les 10 minutes tant que ça dure, et à chaque refus). Le créateur d’une communauté, qui est le modérateur, voit le même avertissement dans son client. Il peut aussi interroger le bot : `/status` ajoute ces lignes pour lui seul. La réponse donne l’utilisation de la RAM de la machine, puis, à la ligne, l’espace pris par les index quand ils sont en mémoire. Les autres membres ne reçoivent pas le chiffre. La même commande commence par la version du serveur, puis indique à tout membre la charge sur une minute et le disque, chacun en `ok`, `warn` ou `crit`. La mémoire vive du créateur suit les mêmes trois niveaux et est écrite avant les services. Ollama a sa propre ligne. Le modérateur peut aussi demander `/info part`, `/info mem`, `/info gpu`, `/info load`, `/info temp` et `/info ollama` : partitions, mémoire, cartes, charge, température du processeur, modèle et état. Les arguments des processus graphiques et l’adresse du service ne sont pas inclus. Un membre ne reçoit pas ces lectures. Pour le disque et la mémoire vive, `warn` est en dessous de 20 % libre ou de 2 Gio, et `crit` en dessous de 10 % libre ou d’1 Gio. Pour la charge, `warn` commence à un point par cœur et `crit` à deux. Le chiffre n’est écrit qu’en `crit`. Les services en échec (Ollama s’il est configuré, base SQLite, listes de blocage demandées) sont aussi indiqués. Le chemin du disque et le texte brut de l’erreur ne sont pas donnés. `GET /v1/info` expose `index_memory` (`ok`, `high` ou `full`) et `index_memory_percent`.
+À partir de **80 %** du budget, le serveur écrit un avertissement dans ses logs, au plus toutes les 10 minutes tant que la pression persiste, puis à chaque refus. Le créateur de la communauté voit aussi cet avertissement dans son client.
+
+La commande bot `/status` donne à tout membre la version du serveur et les ressources regroupées sous **Ressources**. CPU, disque de données, RAM et VRAM locale suivent le format `Nom : ok|warn|crit (pourcentage utilisé)` ; les métriques non mesurables sont dites indisponibles. Le CPU et la VRAM locale passent à `warn` dès 80 % et à `crit` dès 95 %. Le disque et la RAM gardent les seuils de capacité ci-dessous. La charge moyenne reste affichée séparément. Seul le créateur voit le détail de la RAM disponible et la place prise par les index en mémoire. Les relevés système et Ollama sont mis en cache cinq secondes ; le relevé CPU prend 200 ms et chaque lecture GPU est bornée à 750 ms.
+
+La VRAM n’est indiquée que si `nvtop` fournit des octets utilisés et totaux. Sur une architecture à mémoire unifiée comme le DGX Spark, il n’y a pas de VRAM dédiée à mesurer séparément ; le statut indique alors que la mesure est indisponible au lieu de confondre mémoire système et VRAM. [NVIDIA décrit la mémoire unifiée du DGX Spark](https://docs.nvidia.com/dgx/dgx-spark/hardware.html) et précise que `nvidia-smi` ne rapporte l’utilisation mémoire que pour la VRAM dédiée ([support NVIDIA](https://nvidia.custhelp.com/app/answers/detail/a_id/5775/kw/changing%20settings/related/1)).
+
+Les informations Ollama sont regroupées sous **Ollama** : état du connecteur, modèle standard et modèle expert éventuel, puis mémoire GPU attribuée par Ollama aux modèles chargés. `GET /api/ps` et son champ `size_vram` donnent une quantité, pas le pourcentage d’occupation globale ni la charge de calcul du GPU ; Ollama ne fournit pas le total VRAM dans cette réponse. Si le champ manque ou si l’endpoint compatible ne le prend pas en charge, le statut indique que la mesure est indisponible. Sur une machine à mémoire unifiée, une valeur nulle rapportée par Ollama ne prouve pas que le GPU ne travaille pas.
+
+Seuils :
+
+- Disque et RAM : `warn` sous 20 % ou 2 Gio libres ; `crit` sous 10 % ou 1 Gio.
+- CPU et VRAM locale : `warn` à partir de 80 % utilisés ; `crit` à partir de 95 %.
+- Charge moyenne : `warn` à partir d’un point par cœur ; `crit` à partir de deux.
+- Les pourcentages sont toujours affichés ; le détail de RAM disponible reste réservé au créateur.
+
+`GET /v1/info` expose `index_memory` (`ok`, `high` ou `full`) et `index_memory_percent`. Les chemins disque, arguments de processus et messages d’erreur bruts ne sont pas publiés. L’état Ollama apparaît dans son bloc dédié ; SQLite et les listes de blocage demandées apparaissent dans la ligne des services quand ils échouent.
 
 ### Relecture des messages signalés
 
@@ -159,18 +202,31 @@ Le créateur d’une communauté peut, via `POST /v1/mod` :
 | `kick` | Force la déconnexion |
 | `ban` | Exclusion permanente (persistée en SQLite) |
 
-Le silence est stocké en mémoire (`silenced` map) et expiré automatiquement.
+Le silence est stocké en mémoire et expiré automatiquement.
 
 Un membre peut quitter (`POST /v1/community/leave`, payload signé `leave`). S’il était le créateur, la colonne `creator` est vidée et le serveur journalise que le rôle est ouvert. La communauté reste. Un autre membre la reprend avec `/claim` auprès du bot. Le créateur peut aussi donner le rôle tout de suite (`POST /v1/community/transfer`, payload `transfer|{peer}`) à un pair présent et non banni. Le départ retire l’index de fichiers de ce pair. Un pair banni peut quand même quitter : l’exclusion reste enregistrée, il ne peut ni reprendre le rôle ni le recevoir.
 
-## Bot Ollama (expérimental)
+## Bot Ollama
 
-L’intégration Ollama est **expérimentale**. Elle est entièrement optionnelle : sans `ollama_url`, le bot reste présent mais sans capacités LLM. `ollama_model` est le nom que connaît Ollama. Sans cette clé, le serveur demande `gemma4:e4b`. `ollama_expert_model` est facultatif : il définit le seul modèle alternatif que les membres peuvent choisir, dans le chat privé avec le bot. La sélection est un profil, jamais un nom de modèle fourni par le client. Laisser cette clé vide désactive le choix expert. Si le tag est identique au modèle standard, l’alternative est aussi désactivée. Le modèle standard reste utilisé pour la modération, les commandes, les relectures et par défaut pour le bot. Ollama peut charger le modèle expert lors de sa première requête. Une requête expert peut durer jusqu’à cinq minutes ; le serveur n’en exécute qu’une à la fois et limite chaque membre à une toutes les 30 secondes. Au démarrage, dans le bloc de configuration, le journal dit `[config] ollama not configured` s’il n’y a pas d’adresse, `[config] ollama ok` avec l’adresse et le modèle si le service répond, ou `[config] ollama not responding` si l’adresse est là mais le service ne répond pas. La ligne `[config] text moderation` est le filtrage des textes (`off`, `warn`, `censor`, `ban`). `off` n’évalue rien. Avec un endpoint, l’évaluation passe par Ollama (`via ollama`). Sans endpoint, elle utilise une courte liste de mots-clés (`via keywords`). Quand le service répondait au démarrage, le serveur le revérifie chaque minute. Il écrit `ollama: unreachable` quand il cesse de répondre, puis `ollama: reachable again` quand il répond de nouveau. `/status` suit le même état (`Ollama : en échec` ou l’adresse).
+L’intégration Ollama est facultative. Sans `ollama_url`, le bot reste disponible pour ses commandes, mais ne génère pas de réponses LLM.
+
+Le serveur vérifie au démarrage que l’API répond et que les modèles standard et expert figurent dans `/api/tags`, puis répète la vérification chaque minute, même si le service ou les modèles étaient indisponibles au démarrage. Il journalise les transitions. Les générations standard peuvent durer jusqu’à 2 minutes, les relectures courtes jusqu’à 90 secondes et le profil expert jusqu’à 5 minutes. Les clients attendent jusqu’à 3 minutes pour le modèle standard, 100 secondes pour une relecture du mur et 6 minutes pour le modèle expert. Le modèle standard accepte deux générations simultanées ; un membre ne peut en lancer qu’une toutes les 5 secondes. L’exemple Nginx garde la connexion de lecture ouverte 6 minutes. En cas d’erreur ou de dépassement du délai, le chat standard affiche une réponse de secours explicite ; le profil expert indique que la génération a échoué. Les commandes locales restent accessibles.
+
+Configuration des modèles :
+
+- `ollama_model` choisit le modèle standard ; sans cette clé, le serveur demande `ministral-3:3b`.
+- `ollama_expert_model` définit l’unique modèle alternatif proposé aux membres dans le chat privé du bot. Le client choisit un profil (`default` ou `expert`), jamais un nom de modèle.
+- `ollama_decision_model` réserve le tag d’un futur modèle décisionnel. Pour l’instant, il est uniquement affiché par `/info llm` et n’est pas chargé ni utilisé.
+- Une valeur vide, ou identique au modèle standard, désactive le choix expert.
+- Le modèle standard reste utilisé pour la modération, les commandes, les relectures et les réponses par défaut.
+- Le serveur n’exécute qu’une génération experte à la fois et limite chaque membre à une requête toutes les 30 secondes. Le premier appel peut charger le modèle et durer jusqu’à cinq minutes. Les appels standard utilisent également un délai maximal de deux minutes.
+
+Au démarrage, le journal indique si Ollama est configuré et si le modèle standard est prêt. Le serveur vérifie ensuite le modèle standard et le modèle expert chaque minute et journalise leurs transitions. `/info llm` et le badge LLM indiquent si le modèle standard est prêt, sans exposer l’adresse du service.
 
 Quand elle est activée :
-- Assistance conversationnelle. Le modèle reçoit, en entier, au plus deux sections des guides compilés dans le serveur qui correspondent à la question (guide utilisateur, installation du client, webhooks ; guide du modérateur si l’auteur est modérateur). Le guide administrateur n’est pas envoyé au modèle. Ces sections servent aux questions sur f2f. Une autre question reçoit une réponse normale, sans être ramenée vers les guides. Pour f2f, une commande absente du passage n’est pas inventée.
-- Évaluation de contenu (selon le prompt)
-- Analyse périodique des anomalies (échecs d’auth + métriques)
+- Assistance conversationnelle. Pour les questions sur f2f, le modèle reçoit au plus deux sections pertinentes des guides compilés (guide utilisateur, installation client, webhooks, et guide du modérateur si l’auteur est modérateur). Le guide administrateur n’est pas envoyé. Pour les autres questions, le bot répond normalement.
+- Évaluation du mur selon le niveau et le prompt configurés. Une indisponibilité n’autorise pas le message.
+- L’analyse périodique des anomalies par modèle décisionnel n’est pas encore implémentée.
 
 Configuration :
 
@@ -179,7 +235,7 @@ Configuration :
 - `censor` : le message du mur n’est pas publié
 - `ban` : le message du mur n’est pas publié. Le membre n’est pas exclu. L’exclusion reste `POST /v1/mod`
 
-Cette évaluation a lieu quand le service Ollama répond (`ollama_up`). Le salon et le chat privé ne l’utilisent pas : le client y masque `filters/badwords-fr` ou `filters/badwords-en`, selon la langue de son interface, si `filter_words` est actif et si le modérateur ne l’a pas coupé. Son choix explicite l’emporte aussi quand le serveur a mis `filter_words` à `false`.
+Le client transmet le texte de mur au serveur dès qu’un endpoint LLM est configuré. Si le modèle est indisponible ou dépasse son délai, le serveur renvoie `unavailable` et le client refuse la publication : une panne ne désactive donc pas la règle. Sans endpoint, le serveur utilise sa courte liste de mots-clés. Le salon et le chat privé utilisent le filtre local du client (`filters/badwords-fr` ou `filters/badwords-en`), selon la langue de l’interface.
 
 ### Prompt personnalisé (`mod_prompt`)
 
@@ -192,8 +248,11 @@ Si le créateur d’une communauté définit son propre niveau / prompt, **le pl
 
 ### Endpoint utile
 
-- `POST /v1/moderate-text` — évaluation d’un texte, signée sur l’empreinte SHA-256 de ce texte. 4 000 caractères au plus. Une adresse : 1 requête / 2 s, rafale de 4. Le texte et la règle ne sont pas journalisés. Si le service est configuré mais ne répond pas, l’action est `unavailable` et le client ne publie pas le message du mur. Sans `ollama_url`, la route retombe sur une courte liste de mots-clés.
-- `GET` et `POST /v1/community/mod` — le modérateur lit ou remplace le niveau et la règle de sa communauté. La signature couvre les deux. Le texte de la règle n’est pas journalisé. Le client l’édite dans **Paramètres**. Sans `ollama_url`, le formulaire de règle est inactif et le POST est refusé. `GET` et `POST /v1/community/wall-post` règlent qui publie sur le mur : `wallpost|mod` réserve la publication au modérateur, `wallpost|all` la rouvre. La lecture est signée par n’importe quel pair (`wallpost-read`) et renvoie aussi l’identifiant du modérateur. Le serveur ne voit toujours pas le texte du mur. Il refuse l’écriture d’un pair qui n’est pas présent, et, quand le mur est réservé, un message qui n’est pas du modérateur. Les clients honnêtes n’affichent pas non plus ce message. Les réactions et les avis relayés par le modérateur restent. `GET` et `POST /v1/community/word-filter` règlent le masquage des grossièretés dans le salon et le chat privé. La lecture est signée `wordfilter-read`. L’écriture, réservée au modérateur, est signée `wordfilter|on` ou `wordfilter|off`. Sans réglage de communauté, les clients suivent `filter_words` (vrai par défaut). Un `on` ou un `off` explicite l’emporte sur le serveur. `GET /v1/info` indique `ollama` (adresse renseignée) et `ollama_up` (endpoint qui a répondu), sans publier l’adresse. Il indique aussi `filter_words`. Dans la liste des participants, **LLM** à côté du bot est vert seulement dans ce second cas.
+- `POST /v1/moderate-text` — évalue un texte signé sur son empreinte SHA-256 (4 000 caractères au plus). Limite : une requête par adresse toutes les 2 secondes, rafale de 4. Le texte et la règle ne sont pas journalisés. Si Ollama est configuré mais indisponible, l’action est `unavailable` et le client ne publie pas le message du mur. Sans Ollama, la route utilise une courte liste de mots-clés.
+- `GET` et `POST /v1/community/mod` — le modérateur lit ou remplace le niveau et la règle de sa communauté. Le texte de la règle n’est pas journalisé. Le formulaire client se trouve dans **Paramètres** ; il est inactif sans Ollama.
+- `GET` et `POST /v1/community/wall-post` — le modérateur réserve (`wallpost|mod`) ou rouvre (`wallpost|all`) la publication. La lecture (`wallpost-read`) donne les restrictions individuelles. Une réponse de modération `ban` révoque le droit de publier sur le mur, stocké dans SQLite ; le modérateur le rétablit avec `wallpost-restore|<peer_id>`. Le serveur refuse les publications d’un pair absent, d’un pair révoqué ou d’un autre membre quand le mur est réservé. Les réactions et les avis relayés par le modérateur restent possibles.
+- `GET` et `POST /v1/community/word-filter` — configure le masquage des grossièretés dans le salon et le chat privé. La lecture est signée `wordfilter-read` ; l’écriture, réservée au modérateur, est signée `wordfilter|on` ou `wordfilter|off`. Sans réglage de communauté, les clients suivent `filter_words` (vrai par défaut).
+- `GET /v1/info` — indique `ollama`, `ollama_up` et `filter_words`, sans publier l’adresse d’Ollama. Le badge **LLM** est vert seulement si l’endpoint répond et si le modèle standard est présent.
 
 ## Blocklist
 
@@ -203,12 +262,16 @@ Si le créateur d’une communauté définit son propre niveau / prompt, **le pl
 - `auto_bluetack_level1` : **désactivé par défaut** (compatible air-gap)
 - Mise à jour manuelle : `POST /v1/blocklist/update`
 
+La whitelist CIDR décrite dans [Whitelist d’adresses IP](#whitelist-dadresses-ip) fonctionne en complément : elle limite les adresses sources autorisées avant l’application de la blocklist.
+
 ## Sécurité
 
 - Anti-bruteforce : 10 échecs de signature → lockout progressif (5 min → 24 h)
 - Index de fichiers et mur stockés **chiffrés** (AES-GCM dérivé du secret)
-- Aucun secret de communauté n’est conservé
-- Bind recommandé sur une interface contrôlée
+- Aucun secret de communauté n’est conservé par le serveur
+- Les avis de workflow en attente font exception : leur texte reste lisible par le serveur jusqu’à leur publication sur le mur (voir [Webhooks](WEBHOOKS.md))
+- Configure `ip_whitelist` pour limiter les adresses sources, en particulier si le service est exposé.
+- Place le serveur derrière un reverse proxy TLS et fais écouter le backend sur une interface contrôlée.
 
 ## Reverse proxy
 
@@ -260,7 +323,7 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Client-DN $ssl_client_s_dn;
 
-        proxy_read_timeout 60s;
+        proxy_read_timeout 6m;
         proxy_send_timeout 60s;
     }
 }
@@ -347,6 +410,7 @@ f2f.example.com {
     encode gzip
     reverse_proxy 127.0.0.1:8080 {
         header_up X-Real-IP {remote_host}
+        flush_interval -1
     }
     header {
         -Server
@@ -373,20 +437,24 @@ caddy reload
 journalctl -u f2f-server -f
 ```
 
-Messages importants :
-- Création de communauté approuvée
-- Lockouts
-- Chargement de blocklists
-- Erreurs Ollama
-- Configuration effective au démarrage, dans un bloc entre deux rangées de `=`. Chaque ligne commence par `[config]` : écoute, base, métriques, filtrage des textes (`text moderation`, `off` ou un niveau `via ollama` / `via keywords`), création de communautés, relecture des signalements, plages privées, index (mémoire ou disque, nombre par communauté), blocklist locale, nombre de listes distantes, Bluetack Level1, et l’endpoint Ollama (`not configured`, `ok`, `not responding`). Le prompt de modération n’est pas écrit.
+Surveille notamment :
+
+- Les créations de communautés, lockouts, chargements de blocklists et erreurs Ollama.
+- Le bloc de configuration de démarrage : chaque ligne commence par `[config]`. Il indique l’écoute, la base, la modération, les limites, le stockage des index, les blocklists, la whitelist IP et l’état d’Ollama.
+- Le prompt de modération n’est jamais écrit dans les logs.
 
 ## Journal
 
-Le serveur écrit une ligne quand un pair apparaît dans une communauté, quand son adresse, son pseudonyme ou sa version change, quand il part (quitter, exclusion, ou plus aucune présence depuis ~90 s), et quand un index de fichiers chiffré est reçu (pair, communauté, taille). Un renouvellement de présence identique ne produit pas de ligne. La version est le commit court, la date, puis `clean` ou `dirty`. Elle figure aussi sur un refus (signature, bannissement, communauté pleine), au plus une fois par minute pour le même pair, la même raison et la même annonce. La version du serveur n’est envoyée qu’après acceptation, dans l’en-tête `X-F2f-Version`. Un binaire compilé hors du dépôt sans `scripts/version-ldflags.sh` annonce `unknown unknown unknown`.
+Le serveur journalise les arrivées, départs, changements d’adresse, de pseudonyme ou de version, ainsi que la réception d’un index chiffré. Un renouvellement de présence identique ne produit pas de ligne. Les refus sont limités à une ligne par minute pour un même pair, une même raison et une même version.
+
+La version annoncée par le client contient le commit court, la date et `clean` ou `dirty`. Elle n’est pas signée et ne prouve donc pas quel binaire est exécuté. La version serveur est envoyée après acceptation dans `X-F2f-Version`. Un binaire compilé hors du dépôt sans `scripts/version-ldflags.sh` annonce `unknown unknown unknown`.
 
 ## Maintenance
 
 ### Sauvegarde
+
+Arrête le serveur avant de copier la base afin d’obtenir une sauvegarde cohérente.
+
 ```bash
 sudo cp /var/lib/f2f/f2f.db /var/lib/f2f/f2f.db.bak
 ```
@@ -399,7 +467,11 @@ sudo cp f2f-server /usr/local/bin/
 sudo systemctl start f2f-server
 ```
 
-La base SQLite (créateurs, bans, settings, templates, mur chiffré, webhooks de workflow) est conservée. Au démarrage, le serveur applique les mises à niveau manquantes et l’écrit dans les logs (`database migration N applied`). Une base ancienne reçoit ainsi les tables `templates`, `walls`, `hooks`, `hook_events` et `wall_records` sans être recréée. Le mur n’est plus seulement en mémoire : il survit à un redémarrage. La migration 4 ajoute la file d’avis GitHub / Forgejo. La migration 5 ajoute la chaîne d’enregistrements du mur. L’ancien blob de la table `walls` est conservé et renvoyé comme préfixe. Le serveur n’y stocke que l’empreinte du jeton, mais le texte de l’avis reste lisible jusqu’à ce que le client du modérateur le publie sur le mur chiffré. Un rechargement (`GET /v1/wall`, environ deux fois par minute) écrit une ligne `wall reload` au plus une fois par minute : adresse, communauté, nombre de lectures sur la minute. Si une adresse en demande plus de 12 en une minute pour la même communauté, la ligne devient `wall reload spam`. Elle n’est répétée qu’une fois par minute. Le contenu chiffré n’y figure pas. Les avis de workflow s’écrivent `hook {communauté} queued` ou `hook rejected`, sans le jeton ni le texte.
+La base SQLite conserve les créateurs, exclusions de communauté, restrictions de publication au mur, paramètres, templates et le mur chiffré. Au démarrage, les migrations manquantes sont appliquées et journalisées (`database migration N applied`). Les anciennes bases sont mises à niveau sans être recréées.
+
+Les avis GitHub / Forgejo en attente sont stockés dans SQLite. Le serveur ne conserve que l’empreinte du jeton, mais le texte d’un avis reste lisible jusqu’à sa publication par le client du modérateur sur le mur chiffré. Voir [Webhooks](WEBHOOKS.md).
+
+Les rechargements fréquents du mur sont limités dans les logs : au plus une ligne `wall reload` par adresse, communauté et minute. Au-delà de 12 lectures par minute, la ligne devient `wall reload spam`. Aucun contenu chiffré n’est journalisé.
 
 ## Dépannage
 

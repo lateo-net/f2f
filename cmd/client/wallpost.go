@@ -35,6 +35,14 @@ func (c *Client) refreshWallPosts() {
 		}
 		c.wallModOnly[id] = view.ModOnly
 		c.wallAuthor[id] = view.Creator
+		if c.wallBanned == nil {
+			c.wallBanned = map[string]bool{}
+		}
+		if c.wallBannedPeers == nil {
+			c.wallBannedPeers = map[string][]string{}
+		}
+		c.wallBanned[id] = view.Blocked
+		c.wallBannedPeers[id] = append([]string(nil), view.BlockedPeers...)
 		c.mu.Unlock()
 	}
 }
@@ -46,8 +54,9 @@ func (c *Client) handleWallPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ID      string `json:"id"`
-		ModOnly bool   `json:"mod_only"`
+		ID          string `json:"id"`
+		ModOnly     bool   `json:"mod_only"`
+		RestorePeer string `json:"restore_peer"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.ID == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
@@ -60,8 +69,19 @@ func (c *Client) handleWallPost(w http.ResponseWriter, r *http.Request) {
 	c.mu.RLock()
 	server := c.config.ServerURL
 	c.mu.RUnlock()
-	if err := client.SetWallPost(server, req.ID, req.ModOnly, c.identity); err != nil {
+	var err error
+	if req.RestorePeer != "" {
+		err = client.RestoreWallPoster(server, req.ID, req.RestorePeer, c.identity)
+	} else {
+		err = client.SetWallPost(server, req.ID, req.ModOnly, c.identity)
+	}
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if req.RestorePeer != "" {
+		c.refreshWallPosts()
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	c.mu.Lock()
@@ -86,10 +106,27 @@ func (c *Client) handleWallPost(w http.ResponseWriter, r *http.Request) {
 func (c *Client) memberWallBlocked(communityID string) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if c.wallModOnly == nil || !c.wallModOnly[communityID] {
+	if c.creatorOf != nil && c.creatorOf[communityID] {
 		return false
 	}
-	return c.creatorOf == nil || !c.creatorOf[communityID]
+	return (c.wallModOnly != nil && c.wallModOnly[communityID]) || (c.wallBanned != nil && c.wallBanned[communityID])
+}
+
+// markWallBanned updates this client's local restriction after a ban verdict.
+func (c *Client) markWallBanned(communityID string) {
+	c.mu.Lock()
+	if c.wallBanned == nil {
+		c.wallBanned = map[string]bool{}
+	}
+	c.wallBanned[communityID] = true
+	c.mu.Unlock()
+}
+
+// isWallBanned reports only the individual posting revocation, not a moderator-only wall.
+func (c *Client) isWallBanned(communityID string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.wallBanned != nil && c.wallBanned[communityID]
 }
 
 // wallAuthorOf is the moderator peer id last read for this community.
@@ -140,6 +177,26 @@ func (c *Client) wallModOnlyState() map[string]bool {
 		if c.wallModOnly != nil && c.wallModOnly[comm.ID] {
 			out[comm.ID] = true
 		}
+	}
+	return out
+}
+
+// wallBannedState reports which community walls currently block this client.
+func (c *Client) wallBannedState() map[string]bool {
+	out := map[string]bool{}
+	for _, comm := range c.config.Communities {
+		if c.wallBanned != nil && c.wallBanned[comm.ID] {
+			out[comm.ID] = true
+		}
+	}
+	return out
+}
+
+// wallBannedPeersState returns a copy of the server-provided restricted peer ids.
+func (c *Client) wallBannedPeersState() map[string][]string {
+	out := map[string][]string{}
+	for cid, peers := range c.wallBannedPeers {
+		out[cid] = append([]string(nil), peers...)
 	}
 	return out
 }

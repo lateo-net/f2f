@@ -6,7 +6,7 @@ Serveur de découverte, signaling, rôles, bot optionnel et blocklist. f2f signi
 
 - Linux + systemd (recommandé)
 - Go 1.21+ pour compiler
-- Optionnel / **expérimental** : Ollama (bot LLM)
+- Optionnel : Ollama (bot LLM)
 
 ## Compilation
 
@@ -35,14 +35,16 @@ sudo nano /etc/f2f/server.json
 Principaux champs :
 - `listen` : adresse d’écoute (défaut `:8080`)
 - `db` : chemin SQLite
-- `ollama_url` : vide = bot sans LLM (intégration expérimentale)
-- `ollama_model` : nom du modèle connu d’Ollama. Sans cette clé, le serveur prend `gemma4:e4b`. Un essai peut utiliser un petit modèle, par exemple `ministral-3:3b`. En production, `gemma4:e4b` convient, ou un modèle plus grand (jusqu’à environ 20 milliards de paramètres) dont la fenêtre de contexte couvre le prompt.
+- `ollama_url` : vide = bot sans génération LLM
+- `ollama_model` : nom du modèle connu d’Ollama. Sans cette clé, le serveur prend `ministral-3:3b`. En production, l’administrateur peut choisir `gemma4:e4b` ou un modèle plus grand (jusqu’à environ 20 milliards de paramètres) dont la fenêtre de contexte couvre le prompt.
 - `ollama_expert_model` : tag de modèle présent dans Ollama, défini par l’administrateur et sélectionnable par un membre dans le chat privé du bot. Vide ou identique à `ollama_model`, le choix expert est désactivé.
+- `ollama_decision_model` : tag réservé à un futur modèle décisionnel. Il est affiché par `/info llm`, mais n’est pas encore chargé ni utilisé.
 - `mod_level` : `off` | `warn` | `censor` | `ban`
 - `filter_words` : masquage des grossièretés dans les chats. Absent ou `true` l’active. `false` le coupe, sauf si le modérateur d’une communauté le rallume
 - `blocklist` : fichier local (format PeerGuardian ou texte)
 - `auto_bluetack_level1` : `false` par défaut (air-gap friendly)
 - `blocklists` : URLs supplémentaires (optionnel)
+- `ip_whitelist` : plages CIDR IPv4/IPv6 autorisées uniquement ; vide ou absent désactive la restriction
 
 Les variables d’environnement (surchargent le fichier) :
 - `F2F_CONFIG` — chemin du fichier JSON
@@ -51,6 +53,7 @@ Les variables d’environnement (surchargent le fichier) :
 - `F2F_MOD` (off|warn|censor|ban)
 - `F2F_MOD_PROMPT` — prompt de politique personnalisé
 - `F2F_BLOCKLIST`
+- `F2F_IP_WHITELIST` — plages CIDR séparées par des virgules ; `none` désactive la whitelist
 - `F2F_AUTO_BLUETACK=1`
 - `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_EXPERT_MODEL`
 
@@ -85,10 +88,10 @@ curl http://127.0.0.1:8080/health
 
 ## Sécurité
 
-- Blocklist : bogons embarqués + fichier local + listes optionnelles
-- Anti-bruteforce sur les signatures
-- Index de fichiers stockés chiffrés
-- Aucune donnée applicative en clair
+- Filtrage IP : bogons intégrés et blocklists configurées ; whitelist CIDR facultative, décrite dans le [guide administrateur](ADMIN-GUIDE.md#whitelist-dadresses-ip)
+- Limitation progressive des échecs de signature
+- Index de fichiers et mur conservés chiffrés
+- Les avis de workflow en attente sont temporairement lisibles par le serveur jusqu’à leur publication sur le mur ; voir le [guide des webhooks](WEBHOOKS.md)
 
 ## Mise à jour
 

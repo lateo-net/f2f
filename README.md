@@ -15,7 +15,7 @@ Designed to be simple to deploy and usable on both the Internet and air-gapped n
 - File search and resumable multi-source downloads
 - Strict community isolation (CommunityID = SHA-256(name ‖ secret))
 - Optional Ollama bot for assistance and moderation (**experimental**)
-- IP blocklist (bogons by default, private ranges allowed for air-gap)
+- IP blocklist and optional administrator-configured IPv4/IPv6 CIDR whitelist
 - i18n (French default, English)
 - UI templates (global, sanitized) (**experimental**)
 
@@ -42,14 +42,15 @@ go run ./cmd/client -daemon
 | docs/USER-GUIDE.md | User guide |
 | docs/MODERATOR-GUIDE.md | Community moderator guide |
 | docs/WEBHOOKS.md | GitHub and Forgejo wall notices |
+| docs/TEMPLATE-GUIDE.md | UI templates (experimental) |
 | docs/BUILD.md | Build and CI |
 | docs/TODO.md | Roadmap |
 
 ## Status
 
-Core features are ready for lab testing.\
-Distributed backup is experimental.\
-Git update is experimental. The settings button stays disabled. Automatic checking is off by default.
+Core features are ready for lab testing. The Ollama assistant and UI templates are experimental and optional.\
+Distributed backup is inactive; it does not copy data.\
+Git update is experimental. Automatic checking is off by default, and the update button stays disabled.
 
 ## License
 

@@ -1,16 +1,23 @@
 package client
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"f2f/internal/protocol"
 )
+
+const defaultBotRequestTimeout = 3 * time.Minute
+const expertBotRequestTimeout = 6 * time.Minute
+const maxBotReply = 8 << 20
 
 type BotRequest struct {
 	CommunityID string `json:"community_id"`
@@ -34,6 +41,16 @@ func AskBotProfile(serverURL, communityID, message, language, profile string, id
 	return postBot(serverURL, communityID, message, language, profile, id, 0)
 }
 
+// AskBotProfileStream receives model fragments while the signed request is running.
+func AskBotProfileStream(serverURL, communityID, message, language, profile string, id *protocol.PeerIdentity, onChunk func(string) error) (string, error) {
+	return AskBotProfileStreamContext(context.Background(), serverURL, communityID, message, language, profile, id, onChunk)
+}
+
+// AskBotProfileStreamContext lets a closed local UI request cancel its remote model generation.
+func AskBotProfileStreamContext(parent context.Context, serverURL, communityID, message, language, profile string, id *protocol.PeerIdentity, onChunk func(string) error) (string, error) {
+	return postBotStream(parent, serverURL, communityID, message, language, profile, id, onChunk)
+}
+
 // DropBotMemory asks the server to forget this peer's recent assistant turns.
 // Those turns are the context the next model call would see.
 // It tries twice. Each try gives up after two seconds, so a dead server cannot hold the clear.
@@ -48,8 +65,8 @@ func DropBotMemory(serverURL, communityID, language string, id *protocol.PeerIde
 	return err
 }
 
-// postBot signs one assistant request. A positive timeout bounds a dead server.
-// Zero uses the default client, which waits until the connection ends.
+// postBot signs one assistant request and gives model calls time to finish.
+// A shorter positive timeout is reserved for local commands such as /clear.
 func postBot(serverURL, communityID, message, language, profile string, id *protocol.PeerIdentity, timeout time.Duration) (string, error) {
 	ts := time.Now().Unix()
 	pubB64 := base64.StdEncoding.EncodeToString(id.PublicKey)
@@ -67,16 +84,31 @@ func postBot(serverURL, communityID, message, language, profile string, id *prot
 	}
 	b, _ := json.Marshal(body)
 
-	httpClient := http.DefaultClient
-	if timeout > 0 {
-		httpClient = &http.Client{Timeout: timeout}
+	if timeout <= 0 {
+		timeout = defaultBotRequestTimeout
+		if profile == "expert" {
+			timeout = expertBotRequestTimeout
+		}
 	}
-	resp, err := httpClient.Post(serverURL+"/v1/bot", "application/json", bytes.NewReader(b))
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL+"/v1/bot", bytes.NewReader(b))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: timeout}).Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxBotReply+1))
+	if err != nil {
+		return "", err
+	}
+	if len(respBody) > maxBotReply {
+		return "", fmt.Errorf("bot reply too large")
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("bot error: %s %s", resp.Status, respBody)
 	}
@@ -87,4 +119,85 @@ func postBot(serverURL, communityID, message, language, profile string, id *prot
 		return "", err
 	}
 	return out.Reply, nil
+}
+
+// postBotStream signs a request and decodes the server's bounded NDJSON fragment stream.
+func postBotStream(parent context.Context, serverURL, communityID, message, language, profile string, id *protocol.PeerIdentity, onChunk func(string) error) (string, error) {
+	if id == nil {
+		return "", fmt.Errorf("missing identity")
+	}
+	ts := time.Now().Unix()
+	body := BotRequest{
+		CommunityID: communityID,
+		PeerID:      id.ID,
+		Message:     message,
+		Language:    language,
+		Profile:     profile,
+		Timestamp:   ts,
+		Signature:   base64.StdEncoding.EncodeToString(id.Sign(communityID, id.ID, ts, []byte(message))),
+		PublicKey:   base64.StdEncoding.EncodeToString(id.PublicKey),
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return "", err
+	}
+	timeout := defaultBotRequestTimeout
+	if profile == "expert" {
+		timeout = expertBotRequestTimeout
+	}
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL+"/v1/bot", bytes.NewReader(encoded))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/x-ndjson")
+	resp, err := (&http.Client{Timeout: timeout}).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return "", fmt.Errorf("bot error: %s %s", resp.Status, msg)
+	}
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 4096), 1<<20)
+	var reply strings.Builder
+	done := false
+	for scanner.Scan() {
+		var event struct {
+			Chunk string `json:"chunk"`
+			Done  bool   `json:"done"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+			return reply.String(), fmt.Errorf("bad bot stream event: %w", err)
+		}
+		if event.Chunk != "" {
+			if reply.Len()+len(event.Chunk) > maxBotReply {
+				return reply.String(), fmt.Errorf("bot reply too large")
+			}
+			reply.WriteString(event.Chunk)
+			if onChunk != nil {
+				if err := onChunk(event.Chunk); err != nil {
+					return reply.String(), err
+				}
+			}
+		}
+		if event.Done {
+			done = true
+			break
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return reply.String(), err
+	}
+	if !done {
+		return reply.String(), fmt.Errorf("bot stream ended before completion")
+	}
+	return reply.String(), nil
 }

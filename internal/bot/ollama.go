@@ -1,4 +1,4 @@
-// Package bot provides an optional, experimental connector to Ollama.
+// Package bot provides an optional connector to an Ollama-compatible service.
 // If no URL is configured, the bot remains present but without LLM capabilities.
 package bot
 
@@ -6,15 +6,32 @@ package bot
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
+	"math"
+	"net"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"time"
 )
+
+const maxOllamaResponse = 8 << 20
+const maxOllamaTagsResponse = 4 << 20
+const maxOllamaPSResponse = 1 << 20
+const defaultGenerationTimeout = 2 * time.Minute
+const shortGenerationTimeout = 90 * time.Second
+
+var ollamaTransport = func() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	transport.TLSHandshakeTimeout = 10 * time.Second
+	transport.IdleConnTimeout = 90 * time.Second
+	return transport
+}()
 
 // Connector talks to an optional Ollama instance.
 type Connector struct {
@@ -25,11 +42,13 @@ type Connector struct {
 	up       atomic.Bool  // true only after a successful probe or generation
 }
 
-// New builds a connector. An empty model name falls back to gemma4:e4b.
+// New builds a connector. An empty model name falls back to ministral-3:3b.
 // The server config replaces that name; a test machine can name a smaller model.
 func New(url, model string) *Connector {
+	url = strings.TrimRight(strings.TrimSpace(url), "/")
+	model = strings.TrimSpace(model)
 	if model == "" {
-		model = "gemma4:e4b"
+		model = "ministral-3:3b"
 	}
 	return &Connector{URL: url, Model: model}
 }
@@ -39,8 +58,8 @@ func (c *Connector) Enabled() bool {
 	return c != nil && c.URL != ""
 }
 
-// Up reports whether the endpoint has answered.
-// A configured address that has not answered yet, or that last failed, is down.
+// Up reports whether the endpoint answered and listed the selected default model.
+// A configured model that has not yet been verified or that last failed is down.
 func (c *Connector) Up() bool {
 	return c.Enabled() && c.up.Load()
 }
@@ -57,6 +76,20 @@ func (c *Connector) LastError() string {
 		return ""
 	}
 	return c.lastErr.Load().(string)
+}
+
+// httpClient shares pooled connections while applying a deadline to each operation.
+func httpClient(timeout time.Duration) *http.Client {
+	return &http.Client{Transport: ollamaTransport, Timeout: timeout}
+}
+
+// ollamaModelMatches accepts an exact tag or Ollama's implicit latest tag.
+func ollamaModelMatches(configured, listed string) bool {
+	configured = strings.ToLower(strings.TrimSpace(configured))
+	listed = strings.ToLower(strings.TrimSpace(listed))
+	configured = strings.TrimSuffix(configured, ":latest")
+	listed = strings.TrimSuffix(listed, ":latest")
+	return configured == listed
 }
 
 // NoteFailure marks the last attempt as failed.
@@ -85,12 +118,32 @@ func (c *Connector) noteOK() {
 // Generate sends a prompt and returns the model response.
 // The body stays model, prompt, and stream, so the assistant is not given sampling options.
 func (c *Connector) Generate(prompt string) (string, error) {
-	return c.generate(prompt, nil, 30*time.Second)
+	return c.generate(prompt, nil, defaultGenerationTimeout)
 }
 
 // GenerateLong allows time for an administrator-configured large model to load.
 func (c *Connector) GenerateLong(prompt string) (string, error) {
 	return c.generate(prompt, nil, 5*time.Minute)
+}
+
+// GenerateStream returns text fragments as Ollama produces them.
+func (c *Connector) GenerateStream(prompt string, onChunk func(string) error) (string, error) {
+	return c.GenerateStreamContext(context.Background(), prompt, onChunk)
+}
+
+// GenerateStreamContext streams a completion and stops when the caller or model deadline ends.
+func (c *Connector) GenerateStreamContext(parent context.Context, prompt string, onChunk func(string) error) (string, error) {
+	return c.generateStream(parent, prompt, defaultGenerationTimeout, onChunk)
+}
+
+// GenerateLongStream streams a response while allowing time for a large model to load.
+func (c *Connector) GenerateLongStream(prompt string, onChunk func(string) error) (string, error) {
+	return c.GenerateLongStreamContext(context.Background(), prompt, onChunk)
+}
+
+// GenerateLongStreamContext streams a long completion with caller cancellation and a five-minute cap.
+func (c *Connector) GenerateLongStreamContext(parent context.Context, prompt string, onChunk func(string) error) (string, error) {
+	return c.generateStream(parent, prompt, 5*time.Minute, onChunk)
 }
 
 // GenerateShort asks for a few tokens at temperature zero.
@@ -99,7 +152,7 @@ func (c *Connector) GenerateShort(prompt string) (string, error) {
 	return c.generate(prompt, map[string]any{
 		"temperature": 0,
 		"num_predict": 8,
-	}, 30*time.Second)
+	}, shortGenerationTimeout)
 }
 
 // generate posts one completion. options is omitted when empty.
@@ -115,52 +168,229 @@ func (c *Connector) generate(prompt string, options map[string]any, timeout time
 	if len(options) > 0 {
 		body["options"] = options
 	}
-	b, _ := json.Marshal(body)
-	client := &http.Client{Timeout: timeout}
-	resp, err := client.Post(c.URL+"/api/generate", "application/json", bytes.NewReader(b))
+	b, err := json.Marshal(body)
 	if err != nil {
-		c.NoteFailure(err.Error())
-		log.Printf("ollama connection failure: %v (total: %d)", err, c.failures.Load())
+		return "", fmt.Errorf("encode ollama request: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL+"/api/generate", bytes.NewReader(b))
+	if err != nil {
+		return "", fmt.Errorf("build ollama request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := httpClient(timeout).Do(req)
+	if err != nil {
+		c.NoteFailure("request failed")
+		log.Printf("ollama request failed (%T, total: %d)", err, c.failures.Load())
 		return "", err
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != 200 {
 		err := fmt.Errorf("ollama status %d", resp.StatusCode)
 		c.NoteFailure(err.Error())
 		log.Printf("ollama error: %v", err)
 		return "", err
 	}
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxOllamaResponse+1))
+	if err != nil {
+		c.NoteFailure("response read failed")
+		return "", fmt.Errorf("read ollama response: %w", err)
+	}
+	if len(respBody) > maxOllamaResponse {
+		c.NoteFailure("response too large")
+		return "", fmt.Errorf("ollama response too large")
+	}
 	var out struct {
 		Response string `json:"response"`
+		Error    string `json:"error"`
 	}
 	if err := json.Unmarshal(respBody, &out); err != nil {
-		c.NoteFailure(err.Error())
-		return "", err
+		c.NoteFailure("invalid response")
+		return "", fmt.Errorf("invalid ollama response: %w", err)
+	}
+	if strings.TrimSpace(out.Error) != "" {
+		c.NoteFailure("engine returned an error")
+		return "", fmt.Errorf("ollama generation failed")
+	}
+	if strings.TrimSpace(out.Response) == "" {
+		c.NoteFailure("empty response")
+		return "", fmt.Errorf("ollama returned an empty response")
 	}
 	c.noteOK()
 	return out.Response, nil
 }
 
-// Healthy performs a lightweight reachability check against Ollama.
+// generateStream decodes Ollama's newline-delimited chunks and stops at its deadline.
+func (c *Connector) generateStream(parent context.Context, prompt string, timeout time.Duration, onChunk func(string) error) (string, error) {
+	if !c.Enabled() {
+		return "", fmt.Errorf("ollama disabled")
+	}
+	body, err := json.Marshal(map[string]any{"model": c.Model, "prompt": prompt, "stream": true})
+	if err != nil {
+		return "", fmt.Errorf("encode ollama request: %w", err)
+	}
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL+"/api/generate", bytes.NewReader(body))
+	if err != nil {
+		return "", fmt.Errorf("build ollama request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := httpClient(timeout).Do(req)
+	if err != nil {
+		c.NoteFailure("request failed")
+		log.Printf("ollama stream failed (%T, total: %d)", err, c.failures.Load())
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		c.NoteFailure(fmt.Sprintf("ollama status %d", resp.StatusCode))
+		return "", fmt.Errorf("ollama status %d", resp.StatusCode)
+	}
+	var output strings.Builder
+	decoder := json.NewDecoder(io.LimitReader(resp.Body, maxOllamaResponse+1))
+	done := false
+	for {
+		var item struct {
+			Response string `json:"response"`
+			Error    string `json:"error"`
+			Done     bool   `json:"done"`
+		}
+		if err := decoder.Decode(&item); err == io.EOF {
+			break
+		} else if err != nil {
+			c.NoteFailure("invalid stream response")
+			return output.String(), fmt.Errorf("decode ollama stream: %w", err)
+		}
+		if item.Error != "" {
+			c.NoteFailure("engine returned an error")
+			return output.String(), fmt.Errorf("ollama generation failed")
+		}
+		if item.Response != "" {
+			if output.Len()+len(item.Response) > maxOllamaResponse {
+				c.NoteFailure("response too large")
+				return output.String(), fmt.Errorf("ollama response too large")
+			}
+			output.WriteString(item.Response)
+			if onChunk != nil {
+				if err := onChunk(item.Response); err != nil {
+					return output.String(), err
+				}
+			}
+		}
+		if item.Done {
+			done = true
+			break
+		}
+	}
+	if !done {
+		c.NoteFailure("incomplete stream")
+		return output.String(), fmt.Errorf("ollama stream ended before completion")
+	}
+	if strings.TrimSpace(output.String()) == "" {
+		c.NoteFailure("empty response")
+		return "", fmt.Errorf("ollama returned an empty response")
+	}
+	c.noteOK()
+	return output.String(), nil
+}
+
+// Healthy checks that Ollama answers and lists the configured model tag.
 // A failure is stored for /status and is not logged here: the caller reports a change once.
 func (c *Connector) Healthy() bool {
 	if !c.Enabled() {
 		return false
 	}
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(c.URL + "/api/tags")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL+"/api/tags", nil)
+	if err != nil {
+		c.NoteFailure("invalid endpoint")
+		return false
+	}
+	resp, err := httpClient(5 * time.Second).Do(req)
 	if err != nil {
 		c.NoteFailure(err.Error())
 		return false
 	}
-	resp.Body.Close()
 	if resp.StatusCode != 200 {
+		resp.Body.Close()
 		c.NoteFailure(fmt.Sprintf("ollama status %d", resp.StatusCode))
 		return false
 	}
-	c.noteOK()
-	return true
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxOllamaTagsResponse+1))
+	resp.Body.Close()
+	if err != nil {
+		c.NoteFailure("model list could not be read")
+		return false
+	}
+	if len(body) > maxOllamaTagsResponse {
+		c.NoteFailure("model list too large")
+		return false
+	}
+	var tags struct {
+		Models []struct {
+			Name  string `json:"name"`
+			Model string `json:"model"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(body, &tags); err != nil {
+		c.NoteFailure("invalid model list")
+		return false
+	}
+	for _, item := range tags.Models {
+		if ollamaModelMatches(c.Model, item.Name) || ollamaModelMatches(c.Model, item.Model) {
+			c.noteOK()
+			return true
+		}
+	}
+	c.NoteFailure("configured model is not installed")
+	return false
+}
+
+// LoadedGPUUsage reads Ollama's reported VRAM allocation for currently loaded models.
+// It returns false when the compatible endpoint does not expose usable /api/ps data.
+func (c *Connector) LoadedGPUUsage(ctx context.Context) (usedBytes int64, models int, ok bool) {
+	if !c.Enabled() {
+		return 0, 0, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL+"/api/ps", nil)
+	if err != nil {
+		return 0, 0, false
+	}
+	resp, err := httpClient(750 * time.Millisecond).Do(req)
+	if err != nil {
+		return 0, 0, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, 0, false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxOllamaPSResponse+1))
+	if err != nil || len(body) > maxOllamaPSResponse {
+		return 0, 0, false
+	}
+	var result struct {
+		Models []struct {
+			SizeVRAM *int64 `json:"size_vram"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil || len(result.Models) > 64 {
+		return 0, 0, false
+	}
+	for _, model := range result.Models {
+		if model.SizeVRAM == nil || *model.SizeVRAM < 0 || usedBytes > math.MaxInt64-*model.SizeVRAM {
+			return 0, 0, false
+		}
+		usedBytes += *model.SizeVRAM
+	}
+	return usedBytes, len(result.Models), true
 }
 
 // BuildPrompt creates a contextual prompt for the f2f assistant.

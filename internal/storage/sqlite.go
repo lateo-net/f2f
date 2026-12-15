@@ -34,7 +34,7 @@ func Open(path string) (*Store, error) {
 }
 
 // schemaVersion is the newest migration. Each step runs once and is recorded.
-const schemaVersion = 5
+const schemaVersion = 6
 
 // baseSchema is migration 1: the tables that existed before numbered upgrades.
 const baseSchema = `
@@ -172,6 +172,16 @@ func (s *Store) migrate() error {
 		log.Printf("database migration 5 applied (wall records)")
 		v = 5
 	}
+	if v < 6 {
+		if _, err := s.db.Exec(wallBansSchema); err != nil {
+			return fmt.Errorf("migration 6: %w", err)
+		}
+		if err := s.markSchema(6); err != nil {
+			return err
+		}
+		log.Printf("database migration 6 applied (wall posting bans)")
+		v = 6
+	}
 	if v != schemaVersion {
 		return fmt.Errorf("database schema %d, this server expects %d", v, schemaVersion)
 	}
@@ -274,6 +284,16 @@ func (s *Store) LoadWall(cid string) ([]byte, error) {
 func (s *Store) DeleteFileIndex(cid, peerID string) error {
 	_, err := s.db.Exec(`DELETE FROM file_indexes WHERE community_id = ? AND peer_id = ?`, cid, peerID)
 	return err
+}
+
+// PurgeFileIndexesBefore deletes persisted indexes whose server receipt time predates cutoff.
+func (s *Store) PurgeFileIndexesBefore(cutoff int64) (int64, error) {
+	result, err := s.db.Exec(`DELETE FROM file_indexes WHERE updated_at < ?`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	n, err := result.RowsAffected()
+	return n, err
 }
 
 // HasFileIndex reports whether this peer already has a stored index.

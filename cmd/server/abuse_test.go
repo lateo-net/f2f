@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -557,7 +558,8 @@ func TestOllamaStartupLog(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"models": []map[string]string{{"name": "gemma4:e4b"}}})
 	}))
 	defer okSrv.Close()
 	logOllamaStartup(bot.New(okSrv.URL, "gemma4:e4b"))
@@ -580,7 +582,7 @@ func TestOllamaStartupLog(t *testing.T) {
 	}))
 	defer bad.Close()
 	logOllamaStartup(bot.New(bad.URL, "gemma4:e4b"))
-	if !strings.Contains(buf.String(), "[config] ollama not responding (") || strings.Contains(buf.String(), "[config] ollama ok") {
+	if !strings.Contains(buf.String(), "[config] ollama not ready (") || strings.Contains(buf.String(), "[config] ollama ok") {
 		t.Fatalf("down: %q", buf.String())
 	}
 }
@@ -595,7 +597,8 @@ func TestOllamaWatchNoticesStatusChange(t *testing.T) {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"models": []map[string]string{{"name": "gemma4:e4b"}}})
 	}))
 	defer srv.Close()
 	s := &Server{ollama: bot.New(srv.URL, "gemma4:e4b")}
@@ -613,10 +616,10 @@ func TestOllamaWatchNoticesStatusChange(t *testing.T) {
 
 	up.Store(false)
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && !strings.Contains(buf.String(), "ollama: unreachable") {
+	for time.Now().Before(deadline) && !strings.Contains(buf.String(), "ollama: not ready") {
 		time.Sleep(15 * time.Millisecond)
 	}
-	if !strings.Contains(buf.String(), "ollama: unreachable (") || s.ollama.LastError() == "" {
+	if !strings.Contains(buf.String(), "ollama: not ready (") || s.ollama.LastError() == "" {
 		t.Fatalf("down: log=%q err=%q", buf.String(), s.ollama.LastError())
 	}
 	buf.Reset()
@@ -627,10 +630,10 @@ func TestOllamaWatchNoticesStatusChange(t *testing.T) {
 
 	up.Store(true)
 	deadline = time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && !strings.Contains(buf.String(), "ollama: reachable again") {
+	for time.Now().Before(deadline) && !strings.Contains(buf.String(), "ollama: ready again") {
 		time.Sleep(15 * time.Millisecond)
 	}
-	if !strings.Contains(buf.String(), "ollama: reachable again (") || s.ollama.LastError() != "" {
+	if !strings.Contains(buf.String(), "ollama: ready again (") || s.ollama.LastError() != "" {
 		t.Fatalf("up: log=%q err=%q", buf.String(), s.ollama.LastError())
 	}
 }

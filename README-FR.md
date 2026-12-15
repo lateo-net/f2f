@@ -9,7 +9,10 @@ Projet né de ma nostalgie et inspiré de [WASTE](https://waste.sourceforge.net/
 - Découverte centralisée (serveur HTTP)
 - Trafic P2P chiffré (AES-256-GCM)
 - Client en arrière-plan + UI web localhost
+- Chat privé, salon, mur et partage de fichiers
 - Isolation stricte entre communautés
+- Blocklist IP et whitelist CIDR IPv4/IPv6, configurables par l’administrateur
+- Assistant Ollama et templates d’interface (**expérimentaux**)
 
 ## Démarrage rapide
 
@@ -42,8 +45,6 @@ Avant un usage en production réelle :
 
 ## Documentation
 
-Toutes les fonctions exportées et la plupart des fonctions internes ont une docstring Go.
-
 | Fichier | Contenu |
 | --- | --- |
 | `docs/PROTOCOL.md` | Protocole, isolation, chiffrement, endpoints |
@@ -54,6 +55,7 @@ Toutes les fonctions exportées et la plupart des fonctions internes ont une doc
 | `docs/MODERATOR-GUIDE.md` | Guide du modérateur de communauté |
 | `docs/WEBHOOKS.md` | Avis de mur depuis GitHub ou Forgejo |
 | `docs/TEMPLATE-GUIDE.md` | Création de templates UI (globaux, sanitizés) |
+| `docs/BUILD.md` | Build et intégration continue |
 | `docs/TODO.md` | Roadmap |
 | `examples/f2f-server.json` | Exemple de configuration serveur |
 

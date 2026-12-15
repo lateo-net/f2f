@@ -294,6 +294,8 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"hooks":                c.hookState(),
 		"mod_policies":         c.modPolicyState(),
 		"wall_mod_only":        c.wallModOnlyState(),
+		"wall_banned":          c.wallBannedState(),
+		"wall_banned_peers":    c.wallBannedPeersState(),
 		"word_filter":          c.wordFilterState(),
 		"shared_dirs":          dirs,
 		"peers":                peers,
@@ -716,6 +718,7 @@ const homePage = `<!DOCTYPE html>
 <style>
 :root { color-scheme: light; }
 body { font-family: system-ui, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; max-width: 1080px; margin: 1.2rem auto 3rem; padding: 0 1rem; background: #f4f5f7; color: #1c1c1c; }
+body.chat-view { margin-bottom: 1rem; }
 h1 { margin-bottom: .2rem; }
 .topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .35rem .75rem; margin-bottom: .2rem; }
 .topbar h1 { margin: 0; }
@@ -768,6 +771,9 @@ button.ghost, a.ghost { background: white; color: #1c1c1c; border: 1px solid #c5
 fieldset.soon { opacity: .45; border: 1px dashed #b9b9b9; border-radius: 8px; }
 .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .chat { display: grid; grid-template-columns: 260px 1fr; min-height: 440px; border: 1px solid #e1e4ea; border-radius: 10px; overflow: hidden; background: white; }
+.chat-panel-card { display: flex; flex-direction: column; min-height: 0; box-sizing: border-box; }
+.chat-panel-card.card { margin-bottom: 0; }
+.chat-panel-card > .chat { flex: 1 1 auto; min-height: 0; }
 .people { background: #f7f8fa; border-right: 1px solid #e1e4ea; overflow: auto; }
 .people h3 { font-size: .85rem; margin: .7rem .8rem .3rem; color: #444; }
 .person, button.pick { box-sizing: border-box; width: 100%; text-align: left; background: transparent; color: inherit; border: none; border-bottom: 1px solid #eceff3; padding: .55rem .8rem; cursor: pointer; }
@@ -777,10 +783,10 @@ button.pick { border-bottom: none; padding-bottom: .2rem; }
 .person.active { background: #e7f0fb; }
 .person.active button.pick { background: #e7f0fb; }
 .person small { display: block; color: #555; font-size: .78rem; }
-.thread { position: relative; z-index: 1; display: flex; flex-direction: column; min-width: 0; }
+.thread { position: relative; z-index: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .bot-model-choice { padding: .45rem .7rem 0; font-size: .9rem; }
 .bot-model-choice select { margin-left: .5rem; }
-.msgs { flex: 1; overflow: auto; padding: .8rem 1rem; min-height: 280px; }
+.msgs { flex: 1; overflow: auto; padding: .8rem 1rem; min-height: 0; }
 .msg { display: flex; gap: .6rem; align-items: flex-start; margin: 0 0 .7rem; }
 .msg .body { min-width: 0; flex: 1; }
 .msg .who, .post .who { display: inline-flex; align-items: baseline; gap: .4rem; max-width: 100%; margin: 0 0 .35rem; padding: .12rem .55rem; border: 1px solid #c5ceda; border-radius: 999px; background: #e8edf5; color: #1a2332; font-size: .82rem; font-weight: 650; }
@@ -812,6 +818,8 @@ button.person { display: flex; align-items: center; gap: .55rem; }
 @keyframes botspin { to { transform: rotate(360deg); } }
 .post-body { min-width: 0; flex: 1; }
 .rich { white-space: normal; word-break: break-word; }
+.msg.bot-streaming .rich::after { content: '▍'; animation: bot-cursor 1s steps(2, start) infinite; }
+@keyframes bot-cursor { to { visibility: hidden; } }
 .rich p { margin: .15rem 0; }
 .rich blockquote { margin: .35rem 0; padding: .15rem .7rem; border-left: 3px solid #c5cad3; color: #333; }
 .rich pre.code { position: relative; background: #f3f4f6; padding: 1.75rem .7rem .55rem; overflow: auto; border-radius: 6px; white-space: pre-wrap; }
@@ -1099,7 +1107,7 @@ ul.plain { padding-left: 1.1rem; }
 </section>
 
 <section id="panel-pm" class="panel" hidden>
-  <section class="card">
+  <section class="card chat-panel-card">
     <h2><span data-t="tab_pm"></span> <button type="button" class="info" data-tip-key="pm_help">i</button></h2>
     <p id="pm-empty" class="help" hidden></p>
     <div class="chat">
@@ -1129,7 +1137,7 @@ ul.plain { padding-left: 1.1rem; }
 </section>
 
 <section id="panel-room" class="panel" hidden>
-  <section class="card">
+  <section class="card chat-panel-card">
     <h2><span data-t="tab_room"></span> <button type="button" class="info" data-tip-key="room_help">i</button></h2>
     <p id="room-empty" class="help" hidden></p>
     <div class="chat">
@@ -1395,9 +1403,22 @@ function showTab(name) {
   });
   var ctx = name === 'pm' || name === 'room' || name === 'wall';
   document.getElementById('ctx-bar').hidden = !ctx;
+  document.body.classList.toggle('chat-view', name === 'pm' || name === 'room');
+  fitChatPanels();
   if (name === 'settings' && !browsePath) loadBrowse('');
   if (name === 'docs') loadDocs();
 }
+// fitChatPanels gives the chat card the viewport space left under the shared header and tabs.
+function fitChatPanels() {
+  ['pm', 'room'].forEach(function (name) {
+    var panel = document.getElementById('panel-' + name);
+    var card = panel && panel.querySelector('.chat-panel-card');
+    if (!card || panel.hidden) return;
+    var top = card.getBoundingClientRect().top;
+    card.style.height = Math.max(0, window.innerHeight - top - 16) + 'px';
+  });
+}
+window.addEventListener('resize', fitChatPanels);
 function chooseHome() {
   if (homeChosen || !state) return;
   homeChosen = true;
@@ -1409,6 +1430,36 @@ async function postJSON(url, body) {
   var t = await r.text();
   if (!r.ok) throw new Error(t || r.statusText);
   return t;
+}
+async function postBotStream(body, onText) {
+  var r = await fetch('/bot', {method:'POST', headers:{'Content-Type':'application/json', 'Accept':'application/x-ndjson'}, body: JSON.stringify(body)});
+  if (!r.ok) { var message = await r.text(); throw new Error(message || r.statusText); }
+  if (!r.body || !r.body.getReader) throw new Error('streaming is not supported by this browser');
+  var reader = r.body.getReader();
+  var decoder = new TextDecoder();
+  var pending = '';
+  var finalText = '';
+  var finished = false;
+  function readLine(line) {
+    if (!line) return;
+    var event = JSON.parse(line);
+    if (event.error) throw new Error(event.error);
+    if (typeof event.text === 'string') { finalText = event.text; onText(finalText); }
+    if (event.done) finished = true;
+  }
+  while (true) {
+    var part = await reader.read();
+    pending += decoder.decode(part.value || new Uint8Array(), {stream: !part.done});
+    var newline;
+    while ((newline = pending.indexOf('\n')) >= 0) {
+      readLine(pending.slice(0, newline));
+      pending = pending.slice(newline + 1);
+    }
+    if (part.done) break;
+  }
+  if (pending) readLine(pending);
+  if (!finished) throw new Error('bot stream ended before completion');
+  return finalText;
 }
 function syncSelect(sel, items, withAll) {
   var sig = JSON.stringify(items) + (withAll ? ':all' : '');
@@ -2182,6 +2233,10 @@ function chatCopySource(raw) {
 }
 function fillMessages(el, msgs, emptyText) {
   var near = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+  if (botLive && botLive.text && el.id === 'pm-messages' && selectedPM === 'bot') {
+    msgs = (msgs || []).slice();
+    msgs.push({from: 'bot', text: botLive.text, ts: 0, streaming: true});
+  }
   if (!msgs || !msgs.length) {
     el.innerHTML = '<p class="help">' + esc(emptyText) + '</p>';
     return;
@@ -2196,9 +2251,14 @@ function fillMessages(el, msgs, emptyText) {
       copy = '<button type="button" class="ghost copy-msg" data-copy="msg">' + esc(T.copy_msg || '') + '</button><textarea class="copy-src" hidden readonly>' + esc(src) + '</textarea>';
     }
     var body = '<div class="text rich">' + renderChatBody(m.text) + '</div>';
-    return '<div class="msg">' + avatarMarkup(m.from) + '<div class="body"><div class="msg-head"><div class="who"><span>' + esc(authorName(m.from)) + '</span>' + stamp + '</div>' + delivery + copy + '</div>' + body + '</div></div>';
+    return '<div class="msg' + (m.streaming ? ' bot-streaming' : '') + '">' + avatarMarkup(m.from) + '<div class="body"><div class="msg-head"><div class="who"><span>' + esc(authorName(m.from)) + '</span>' + stamp + '</div>' + delivery + copy + '</div>' + body + '</div></div>';
   }).join('');
   if (near) el.scrollTop = el.scrollHeight;
+}
+function paintBotStream() {
+  if (!state || selectedPM !== 'bot') return;
+  var messages = (state.pm && state.pm.bot) || [];
+  fillMessages(document.getElementById('pm-messages'), messages, T.empty_pm);
 }
 // legacyCopy selects a temporary field. execCommand only copies that selection,
 // and some browsers refuse navigator.clipboard outside a secure context.
@@ -2302,6 +2362,10 @@ function wallLocked() {
   }
   return true;
 }
+function wallBanned() {
+  var cid = currentCommunity();
+  return !!(cid && state && state.wall_banned && state.wall_banned[cid]);
+}
 function peersFor(cid) {
   if (!state || !state.peers) return [];
   return state.peers[cid] || [];
@@ -2317,14 +2381,15 @@ function paintChats() {
   document.getElementById('wall-empty').textContent = T.no_community;
   document.getElementById('form-pm').hidden = none;
   document.getElementById('form-room').hidden = none;
+  var banned = !none && wallBanned();
   var locked = !none && wallLocked();
-  document.getElementById('form-wall').hidden = none || locked;
+  document.getElementById('form-wall').hidden = none || locked || banned;
   var composeHelp = document.getElementById('wall-compose-help');
-  if (composeHelp) composeHelp.hidden = locked;
+  if (composeHelp) composeHelp.hidden = locked || banned;
   var lockEl = document.getElementById('wall-locked');
   if (lockEl) {
     lockEl.hidden = !locked;
-    lockEl.textContent = T.wall_locked || '';
+    lockEl.textContent = banned ? (T.wall_banned || '') : (T.wall_locked || '');
   }
   var people = peersFor(cid);
   document.getElementById('pm-people').innerHTML = peopleHTML(people, selectedPM);
@@ -2354,13 +2419,14 @@ function paintChats() {
   var box = document.getElementById('wall-messages');
 	var sig = JSON.stringify(wall) + (loading ? ':1' : ':0') + (imageSrc(state && state.avatar) ? ':a' : '') + ':' + ((state && state.self) || '') + (wallModerator ? ':mod' : ':member');
   if (box.dataset.sig !== sig) {
-    var near = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    var near = box.scrollTop < 80;
     var prev = box.scrollTop;
+    var prevHeight = box.scrollHeight;
     box.dataset.sig = sig;
     if (!wall.length) {
       box.innerHTML = loading ? '' : '<p class="help">' + esc(T.empty_wall) + '</p>';
     } else {
-      box.innerHTML = wall.map(function (m) {
+      box.innerHTML = wall.slice().reverse().map(function (m) {
         var when = m.ts ? new Date(m.ts * 1000).toLocaleString() : '';
         var stamp = when ? '<time>' + esc(when) + '</time>' : '';
         var reportBtn = (state && m.from === state.self) ? '' : '<button type="button" class="ghost" data-wall="report" data-ts="' + m.ts + '">' + esc(T.report) + '</button> ';
@@ -2368,7 +2434,7 @@ function paintChats() {
         return '<article class="post">' + avatarMarkup(m.from) + '<div class="post-body"><div class="who"><span>' + esc(authorName(m.from)) + '</span>' + stamp + '</div><div class="text rich">' + renderWallBody(m.text) + '</div>' + reactionBar(m) + '<div class="msg-actions">' + reportBtn + deleteBtn + '</div></div></article>';
       }).join('');
     }
-    box.scrollTop = near ? box.scrollHeight : prev;
+    box.scrollTop = near ? 0 : prev + box.scrollHeight - prevHeight;
   }
 }
 function reactionBar(m) {
@@ -2386,7 +2452,10 @@ function reactionBar(m) {
 function transferItem(d, incoming) {
   var pct = d.total ? Math.min(100, Math.round(100 * d.offset / d.total)) : 0;
   var who = (incoming ? T.from_peer : T.to_peer) + ' ' + short(d.peer_id);
-  return '<li><strong>' + esc(d.name) + '</strong> · ' + esc(who) +
+  var name = incoming && d.status === 'done'
+    ? '<button type="button" class="ghost" data-open-download="' + esc(d.name) + '" title="' + esc(T.open_download_folder || '') + '">' + esc(d.name) + '</button>'
+    : '<strong>' + esc(d.name) + '</strong>';
+  return '<li>' + name + ' · ' + esc(who) +
     '<div class="bar"><span style="width:' + pct + '%"></span></div>' +
     '<span class="meta">' + pct + '% · ' + fmtBytes(d.offset) + ' / ' + fmtBytes(d.total) + ' · ' + fmtBytes(d.speed) + '/s · ' + esc(statusLabel(d.status)) + '</span></li>';
 }
@@ -2483,7 +2552,10 @@ function hookLine(c) {
 function wallLine(c) {
   if (!c.creator) return '';
   var on = !!(state.wall_mod_only && state.wall_mod_only[c.id]);
-  return '<span class="hook"><button type="button" class="info" data-tip="' + esc(T.wall_mod_only_help || '') + '">i</button> <label><input type="checkbox" data-wall-lock="' + esc(c.id) + '"' + (on ? ' checked' : '') + '> ' + esc(T.wall_mod_only || '') + '</label></span>';
+  var h = '<span class="hook"><button type="button" class="info" data-tip="' + esc(T.wall_mod_only_help || '') + '">i</button> <label><input type="checkbox" data-wall-lock="' + esc(c.id) + '"' + (on ? ' checked' : '') + '> ' + esc(T.wall_mod_only || '') + '</label>';
+  var peers = (state.wall_banned_peers && state.wall_banned_peers[c.id]) || [];
+  peers.forEach(function (peer) { h += '<br><small>' + esc(T.wall_banned_member || '') + ' ' + esc(short(peer)) + '</small> <button type="button" class="ghost" data-wall-restore="' + esc(c.id) + '" data-peer="' + esc(peer) + '">' + esc(T.wall_restore || '') + '</button>'; });
+  return h + '</span>';
 }
 function wordFilterLine(c) {
   if (!c.creator) return '';
@@ -2707,6 +2779,10 @@ document.getElementById('panel-settings').addEventListener('click', function (ev
 document.getElementById('panel-transfers').addEventListener('click', function (ev) {
   var info = ev.target.closest && ev.target.closest('summary .info');
   if (info) ev.preventDefault();
+  var openDownload = ev.target.closest && ev.target.closest('[data-open-download]');
+  if (openDownload) {
+    postJSON('/open-download-folder', {name: openDownload.dataset.openDownload}).catch(function (e) { notice(e.message); });
+  }
 });
 var settingsOpenKey = 'f2f-settings-open';
 function saveSettingsOpen() {
@@ -2883,6 +2959,8 @@ document.getElementById('invite-file').addEventListener('change', function () {
   reader.readAsText(f);
 });
 document.getElementById('community-list').addEventListener('click', function (ev) {
+  var restore = ev.target.closest && ev.target.closest('[data-wall-restore]');
+  if (restore) { postJSON('/wall-post', {id: restore.dataset.wallRestore, restore_peer: restore.dataset.peer}).then(function () { notice(T.saved); tick(); }).catch(function (e) { notice(e.message); }); return; }
   var hook = ev.target.closest && ev.target.closest('[data-hook]');
   if (hook) {
     if (hook.dataset.hook === 'off' && !confirm(T.hook_off_confirm || '')) return;
@@ -3069,13 +3147,14 @@ function slashChoices(prefix) {
     all.push(['/silence', 'cmd_silence']);
     all.push(['/kick', 'cmd_kick']);
     all.push(['/ban', 'cmd_ban']);
+    all.push(['/unban', 'cmd_unban']);
     all.push(['/transfer', 'cmd_transfer']);
     all.push(['/info part', 'cmd_info_part']);
     all.push(['/info mem', 'cmd_info_mem']);
     all.push(['/info gpu', 'cmd_info_gpu']);
     all.push(['/info load', 'cmd_info_load']);
     all.push(['/info temp', 'cmd_info_temp']);
-    all.push(['/info ollama', 'cmd_info_ollama']);
+    all.push(['/info llm', 'cmd_info_llm']);
   }
   var p = String(prefix || '').toLowerCase();
   var out = [];
@@ -3086,16 +3165,16 @@ function slashChoices(prefix) {
 }
 function isBotCommand(text) {
   var t = String(text || '').trim().toLowerCase();
-  if (t === '/help' || t === '/peers' || t === '/status' || t === '/diag' || t === '/clear') return true;
+  if (t === 'help' || t === '/help' || t === '/peers' || t === '/status' || t === '/diag' || t === '/clear') return true;
   if (t === '/info' || t.indexOf('/info ') === 0) return true;
   if (t === '/claim' || t.indexOf('/claim ') === 0) return true;
-  return /^\/(mute|unmute|silence|kick|ban|transfer)(\s|$)/.test(t);
+  return /^\/(mute|unmute|silence|kick|ban|unban|transfer)(\s|$)/.test(t);
 }
 // peerActionCommand identifies a mute or moderation command and its target text.
 function peerActionCommand(message) {
   var parts = String(message || '').trim().split(/\s+/);
   var action = (parts[0] || '').slice(1).toLowerCase();
-  if (['mute', 'unmute', 'silence', 'kick', 'ban', 'transfer'].indexOf(action) < 0) return null;
+  if (['mute', 'unmute', 'silence', 'kick', 'ban', 'unban', 'transfer'].indexOf(action) < 0) return null;
   return {action: action, target: parts.slice(1).join(' ')};
 }
 // botBusy stays on this page until POST /bot settles. The 2s poll must not
@@ -3103,6 +3182,7 @@ function peerActionCommand(message) {
 // at a time, so a second click cannot start another generation.
 var botBusy = false;
 var botForm = null;
+var botLive = null;
 function showBotWait(form, on) {
   var rows = document.querySelectorAll('#form-pm .bot-wait, #form-room .bot-wait');
   for (var i = 0; i < rows.length; i++) rows[i].hidden = true;
@@ -3116,6 +3196,8 @@ function releaseBot(form) {
   showBotWait(form, false);
   var submit = form && form.querySelector('button[data-t="send"]');
   if (submit) submit.disabled = false;
+  var input = form && composerText(form);
+  if (input) input.disabled = false;
 }
 function sendChat(which, form) {
   hideCmdPop();
@@ -3124,7 +3206,7 @@ function sendChat(which, form) {
   var text = messageWithImage(which, raw);
   if (!String(text || '').trim()) return;
   var modCommand = peerActionCommand(raw);
-  if (modCommand && modCommand.target && moderatorHere() && ['silence', 'kick', 'ban', 'transfer'].indexOf(modCommand.action) >= 0) {
+  if (modCommand && modCommand.target && moderatorHere() && ['silence', 'kick', 'ban', 'unban', 'transfer'].indexOf(modCommand.action) >= 0) {
     var confirmText = (T.mod_cmd_confirm || '').replace('{action}', T[modCommand.action] || modCommand.action).replace('{target}', modCommand.target);
     if (!confirm(confirmText)) return;
   }
@@ -3140,11 +3222,19 @@ function sendChat(which, form) {
     if (!clearing) showBotWait(form, true);
     var submit = form.querySelector('button[data-t="send"]');
     if (submit) submit.disabled = true;
+    field.disabled = true;
     var sent = raw;
     var stay = which === 'pm' && selectedPM === 'bot';
     var profileSelect = document.getElementById('bot-model-profile');
     var profile = which === 'pm' && selectedPM === 'bot' && profileSelect ? profileSelect.value : 'default';
-    postJSON('/bot', {community: currentCommunity(), message: command ? raw.trim() : raw, profile: profile}).then(function () {
+    var botRequest = {community: currentCommunity(), message: command ? raw.trim() : raw, profile: profile};
+    var liveStream = !command && which === 'pm' && selectedPM === 'bot';
+    botLive = null;
+    var replyRequest = liveStream
+      ? postBotStream(botRequest, function (text) { botLive = {text: text}; paintBotStream(); })
+      : postJSON('/bot', botRequest);
+    replyRequest.then(function () {
+      botLive = null;
       if (field.value === sent) field.value = '';
       clearPending(which);
       if (command) {
@@ -3153,6 +3243,8 @@ function sendChat(which, form) {
       }
       tick();
     }).catch(function (e) {
+      botLive = null;
+      tick();
       notice(e.message === 'context' ? (T.bot_context_kept || e.message) : e.message);
     }).then(function () { releaseBot(form); });
     return;
@@ -3272,6 +3364,7 @@ var wallBusy = false;
 document.getElementById('form-wall').addEventListener('submit', function (ev) {
   ev.preventDefault();
   if (wallBusy) return;
+  if (wallBanned()) { notice(T.wall_banned || ''); return; }
   if (wallLocked()) { notice(T.wall_locked || ''); return; }
   var field = composerText(ev.target);
   var text = messageWithImage('wall', field.value);
@@ -3292,7 +3385,7 @@ document.getElementById('form-wall').addEventListener('submit', function (ev) {
     tick();
     notice(body === 'warn' ? (T.wall_warned || '') : '');
   }).catch(function (e) {
-    var key = e.message === 'wall_blocked' ? 'wall_blocked' : (e.message === 'wall_review_down' ? 'wall_review_down' : '');
+    var key = e.message === 'wall_banned' ? 'wall_banned' : (e.message === 'wall_blocked' ? 'wall_blocked' : (e.message === 'wall_review_down' ? 'wall_review_down' : ''));
     notice(key ? (T[key] || e.message) : e.message);
   }).then(function () {
     wallBusy = false;

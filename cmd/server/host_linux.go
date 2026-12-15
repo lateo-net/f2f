@@ -35,6 +35,66 @@ func detectLoad() (float64, int, bool) {
 	return load, cpus, true
 }
 
+// detectCPUUsage samples /proc/stat twice to estimate busy CPU time across the host.
+func detectCPUUsage() (int, bool) {
+	firstTotal, firstIdle, ok := readCPUTicks()
+	if !ok {
+		return 0, false
+	}
+	time.Sleep(200 * time.Millisecond)
+	lastTotal, lastIdle, ok := readCPUTicks()
+	if !ok || lastTotal <= firstTotal {
+		return 0, false
+	}
+	total := lastTotal - firstTotal
+	idle := lastIdle - firstIdle
+	if idle < 0 {
+		return 0, false
+	}
+	used := total - idle
+	if used < 0 {
+		used = 0
+	}
+	if used > total {
+		used = total
+	}
+	return int((used*100 + total/2) / total), true
+}
+
+// readCPUTicks reads aggregate CPU ticks, including idle and iowait time.
+func readCPUTicks() (total, idle int64, ok bool) {
+	b, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return 0, 0, false
+	}
+	for _, line := range strings.SplitN(string(b), "\n", 2) {
+		fields := strings.Fields(line)
+		if len(fields) < 5 || fields[0] != "cpu" {
+			return 0, 0, false
+		}
+		var ticks []int64
+		for _, field := range fields[1:] {
+			value, err := strconv.ParseInt(field, 10, 64)
+			if err != nil || value < 0 {
+				return 0, 0, false
+			}
+			ticks = append(ticks, value)
+		}
+		// Guest counters are already included in user/nice; count only the first eight fields.
+		for i, value := range ticks {
+			if i < 8 {
+				total += value
+			}
+		}
+		idle = ticks[3]
+		if len(ticks) > 4 {
+			idle += ticks[4]
+		}
+		return total, idle, total > 0
+	}
+	return 0, 0, false
+}
+
 // detectLoadDetail reads the three load averages from the kernel.
 func detectLoadDetail() (float64, float64, float64, int, bool) {
 	b, err := os.ReadFile("/proc/loadavg")

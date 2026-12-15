@@ -4,6 +4,7 @@
   "ollama_url": "",
   "ollama_model": "ministral-3:3b",
   "ollama_expert_model": "",
+  "ollama_decision_model": "",
   "mod_level": "off",
   "mod_prompt": "Cette communauté est familiale. Pas de contenu sexuel, violent ou haineux. On peut plaisanter mais sans blesser. Réponds uniquement YES ou NO.",
   "index_ttl_hours": 48,
@@ -15,6 +16,7 @@
   "allow_private": true,
   "persist_indexes": false,
   "blocklist": "/etc/f2f/blocklist.txt",
+  "ip_whitelist": [],
   "auto_bluetack_level1": false,
   "blocklists": [
     "http://list.iblocklist.com/?list=ydxerpxkpcfqjaybcssw&fileformat=p2p&archiveformat=gz"

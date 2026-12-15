@@ -18,8 +18,45 @@ import (
 // WallPost is who may publish on one community wall.
 // Creator is the moderator peer id. It can be empty when the role is vacant.
 type WallPost struct {
-	ModOnly bool   `json:"mod_only"`
-	Creator string `json:"creator"`
+	ModOnly      bool     `json:"mod_only"`
+	Creator      string   `json:"creator"`
+	Blocked      bool     `json:"blocked"`
+	BlockedPeers []string `json:"blocked_peers"`
+}
+
+// RestoreWallPoster asks the community moderator to restore one peer's wall privilege.
+func RestoreWallPoster(serverURL, communityID, target string, id *protocol.PeerIdentity) error {
+	if id == nil {
+		return fmt.Errorf("missing identity")
+	}
+	ts := time.Now().Unix()
+	verb := "wallpost-restore|" + target
+	sig := id.Sign(communityID, id.ID, ts, []byte(verb))
+	body, _ := json.Marshal(map[string]any{"community_id": communityID, "peer_id": id.ID, "restore_peer": target, "timestamp": ts, "signature": base64.StdEncoding.EncodeToString(sig), "public_key": base64.StdEncoding.EncodeToString(id.PublicKey)})
+	return wallPostRequest(serverURL, body)
+}
+
+// wallPostRequest sends a signed wall setting operation and reports server errors.
+func wallPostRequest(serverURL string, body []byte) error {
+	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(serverURL, "/")+"/v1/community/wall-post", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		text := strings.TrimSpace(string(msg))
+		if text == "" {
+			text = resp.Status
+		}
+		return fmt.Errorf("%s", text)
+	}
+	return nil
 }
 
 // wallPostMode is the signed token for a moderator write.

@@ -21,7 +21,7 @@ Légende :
 - [x] PoW à la création de communauté (26 bits, défi serveur à usage unique, expire en 3 min)
 - [x] Limite de créations par IP (5/jour)
 - [x] `allow_create` (admin peut interdire les créations)
-- [x] Index chiffrés + compressés, TTL 48 h (paramétrable)
+- [x] Index chiffrés + compressés, TTL serveur 48 h (paramétrable ; aucune expiration côté client)
 - [x] Persistance optionnelle des index (`persist_indexes`, défaut false)
 - [x] Signature obligatoire sur `GET /v1/index`
 - [x] Mur permanent chiffré
@@ -39,7 +39,7 @@ Légende :
 - [x] Live chat + mur + messages privés
 - [x] Chats : mots grossiers masqués depuis `filters/badwords-fr` ou `filters/badwords-en`, selon la langue de l’interface (dossier relu au démarrage du client quand le projet est visible). Mention en italique si le texte change. `filter_words` du serveur (actif par défaut) ; la case du modérateur a le dernier mot
 - [x] Mur : pastille de synchro avec le serveur
-- [x] Mur : relecture par le LLM avant publication quand le service répond = publication soumise à validation. 
+- [x] Mur : relecture par le LLM avant publication ; une politique active refuse la publication si le modèle configuré est indisponible.
 - [x] Mur & PM : Indicateur d'attente dans le formulaire, si évaluation LLM. 
 - [x] Recherche (trigrammes > 20k, priorité pairs rapides, requête 2–64 caractères, 100 réponses, 5 s entre deux demandes)
 - [x] Téléchargement multi-sources, reprise, score de pairs, bascule
@@ -57,7 +57,7 @@ Légende :
 - [x] Filtres de recherche par type de fichier
 - [x] Recherche : fichiers locaux et fichiers proposés par les pairs séparés
 - [x] Pseudonyme
-- [x] Lectures du serveur réservées au modérateur : `/info part`, `/info mem`, `/info gpu`, `/info load`, `/info temp`, `/info ollama`
+- [x] Lectures du serveur réservées au modérateur : `/info part`, `/info mem`, `/info gpu`, `/info load`, `/info temp`, `/info llm`
 
 ### Commun
 - [x] Protocole Ed25519 + AES-GCM
@@ -71,12 +71,13 @@ Légende :
 ## À faire — Serveur
 
 - [ ] Script d'assistance à la configuration
-- [ ] En complément de la logique de blocklist, ajouter une logique de whitelist
+- [x] En complément de la logique de blocklist, ajouter une logique de whitelist IP configurable côté serveur
 - [ ] Débug les indexes persistants / locks SQLite
-- [~] Bot Ollama (**expérimental**) — assistance, et relecture du mur quand le service répond. L’analyse d’anomalies n’est pas branchée. Optionnel, non requis.
-- [ ] Étudier un modèle décisionnel Ollama dédié à la modération (ex. `d1:3b` / System One) : intégration, évaluation et calibrage avant activation.
+- [x] Bot Ollama — assistance standard et experte, disponibilité du modèle vérifiée, délais bornés et reprise après indisponibilité.
+- [ ] Brancher l’analyse périodique des anomalies sur le modèle décisionnel ; elle n’est pas encore implémentée.
+- [ ] Étudier un modèle décisionnel Ollama dédié à la modération (ex. `d1:3b` / System One) : intégration, évaluation et calibrage avant activation. Le champ `ollama_decision_model` est réservé dans la configuration et visible par `/info llm`.
 - [~] Templates UI globaux (**expérimental**) — sanitization, validation ZIP, CSS appliqué. Optionnel.
-- [~] Durcissements du mur : Quotas mémoire hors recherche (taille max du mur, nombre de signals) — plafonds généreux sur presence, signal, relais et mur ; le mur est une chaîne d’ajouts (48 Mio / 4 000 enregistrements) et non plus un blob remplaçable ; la file de signaux reste à 20
+- [~] Durcissements du mur : quotas mémoire hors recherche — plafonds généreux sur présence, signal, relais et mur ; le mur est une chaîne d’ajouts (48 Mio / 4 000 enregistrements) et non plus un blob remplaçable ; la file partagée de signalisation et relais garde jusqu’à 32 messages
 
 ## À faire — Client
 

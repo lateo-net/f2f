@@ -52,6 +52,9 @@ type SharedDir struct {
 // httpClient is used for all server calls. Timeout avoids hanging the UI.
 var httpClient = &http.Client{Timeout: 15 * time.Second}
 
+// maxBotStreamPreview bounds repeated cumulative snapshots sent to the browser.
+const maxBotStreamPreview = 16 << 10
+
 type BackupOffer struct {
 	Community string `json:"community"`
 	QuotaGB   int    `json:"quota_gb"` // space offered
@@ -99,79 +102,81 @@ type Config struct {
 // It maintains presence, P2P connections, file transfers (including multi-source
 // with automatic source switching and peer scoring), chat/wall, and a local web UI.
 type Client struct {
-	mu             sync.RWMutex
-	identity       *protocol.PeerIdentity
-	config         Config
-	peers          map[string][]PeerView
-	conns          map[string]*session.SecureConn
-	dialing        map[string]bool // community + peer keys currently being connected
-	relayMode      map[string]bool
-	muted          map[string]bool
-	chat           map[string][]ChatMsg
-	wall           map[string][]ChatMsg
-	fileIdx        map[string]files.FileMeta
-	trigramIdx     map[string][]string // trigram -> file names
-	downloads      map[string]*Download
-	uploads        map[string]*Download
-	searchResults  map[string][]SearchHit
-	chatOutbox     []ChatDelivery
-	seenDeliveries map[string]time.Time
-	outboxSaveMu   sync.Mutex
-	searchStatus   string
-	searchQuery    string
-	searchKind     string
-	searchUntil    time.Time
-	searchSeen     map[string]time.Time
-	lastUISearch   time.Time
-	lastGitUpdate  time.Time
-	lastGitCheck   time.Time
-	gitCheckNote   string
-	gitAutoWake    chan struct{}
-	peerScores     map[string]int64
-	rateGlobal     *rate.Limiter
-	ratePerPeer    map[string]*rate.Limiter
-	ln             net.Listener
-	pm             map[string][]ChatMsg
-	serverOK       bool
-	serverDetail   string
-	serverChecked  time.Time
-	serverLatency  time.Duration
-	reviewReported bool
-	ollamaOn       bool // server has an Ollama-compatible endpoint configured
-	ollamaUp       bool // that endpoint has answered
-	ollamaExpert   bool // server administrator configured an optional expert profile
-	moderator      bool
-	creatorOf      map[string]bool
-	modPolicy      map[string]communityPolicy
-	wallModOnly    map[string]bool   // community -> members cannot publish
-	wallAuthor     map[string]string // community -> moderator peer id
-	filterWords    bool              // server default for chat word lists; true until /v1/info says otherwise
-	wordFilter     map[string]string // community -> explicit "on" or "off"; absent follows filterWords
-	hookOn         map[string]bool   // last pull: the server still has a workflow address
-	hookPulling    atomic.Bool
-	indexMemory    string
-	indexMemoryPct int
-	indexJobs      int
-	indexStarted   time.Time
-	indexPaused    atomic.Bool
-	wallLoading    map[string]bool
-	wallRev        map[string]uint64   // local edits since the process started
-	wallAck        map[string]uint64   // revision last confirmed by a server exchange
-	wallUp         map[string]bool     // last finished exchange succeeded
-	wallSeen       map[string]bool     // an exchange has finished at least once
-	wallPushN      map[string]int      // uploads still in flight
-	wallSentRev    map[string]uint64   // revision of the last accepted upload
-	wallSentSum    map[string][32]byte // ciphertext hash of that upload
-	wallHasOlder   map[string]bool     // community -> messages exist before the ones shown
-	wallSum        map[string][32]byte // last downloaded tip hash, so an unchanged wall stays quiet
-	wallTip        map[string]string   // community -> chain tip the next append must name
-	wallQueue      map[string][]wallJob
-	wallSeeded     map[string]bool // local history already copied onto an empty chain
-	wallFlush      sync.Mutex      // one wall upload at a time, including the synchronous leave push
-	lastWallReact  time.Time
-	termsHash      string // hex SHA-256 from the last /v1/info that also returned a matching text
-	termsText      string // public terms for termsHash; empty when the server publishes none
-	serverVer      string // last server version logged after an accepted presence
+	mu              sync.RWMutex
+	identity        *protocol.PeerIdentity
+	config          Config
+	peers           map[string][]PeerView
+	conns           map[string]*session.SecureConn
+	dialing         map[string]bool // community + peer keys currently being connected
+	relayMode       map[string]bool
+	muted           map[string]bool
+	chat            map[string][]ChatMsg
+	wall            map[string][]ChatMsg
+	fileIdx         map[string]files.FileMeta
+	trigramIdx      map[string][]string // trigram -> file names
+	downloads       map[string]*Download
+	uploads         map[string]*Download
+	searchResults   map[string][]SearchHit
+	chatOutbox      []ChatDelivery
+	seenDeliveries  map[string]time.Time
+	outboxSaveMu    sync.Mutex
+	searchStatus    string
+	searchQuery     string
+	searchKind      string
+	searchUntil     time.Time
+	searchSeen      map[string]time.Time
+	lastUISearch    time.Time
+	lastGitUpdate   time.Time
+	lastGitCheck    time.Time
+	gitCheckNote    string
+	gitAutoWake     chan struct{}
+	peerScores      map[string]int64
+	rateGlobal      *rate.Limiter
+	ratePerPeer     map[string]*rate.Limiter
+	ln              net.Listener
+	pm              map[string][]ChatMsg
+	serverOK        bool
+	serverDetail    string
+	serverChecked   time.Time
+	serverLatency   time.Duration
+	reviewReported  bool
+	ollamaOn        bool // server has an Ollama-compatible endpoint configured
+	ollamaUp        bool // that endpoint has answered
+	ollamaExpert    bool // server administrator configured an optional expert profile
+	moderator       bool
+	creatorOf       map[string]bool
+	modPolicy       map[string]communityPolicy
+	wallModOnly     map[string]bool     // community -> members cannot publish
+	wallBanned      map[string]bool     // community -> this client cannot publish
+	wallBannedPeers map[string][]string // community -> peers whose posting privilege is revoked
+	wallAuthor      map[string]string   // community -> moderator peer id
+	filterWords     bool                // server default for chat word lists; true until /v1/info says otherwise
+	wordFilter      map[string]string   // community -> explicit "on" or "off"; absent follows filterWords
+	hookOn          map[string]bool     // last pull: the server still has a workflow address
+	hookPulling     atomic.Bool
+	indexMemory     string
+	indexMemoryPct  int
+	indexJobs       int
+	indexStarted    time.Time
+	indexPaused     atomic.Bool
+	wallLoading     map[string]bool
+	wallRev         map[string]uint64   // local edits since the process started
+	wallAck         map[string]uint64   // revision last confirmed by a server exchange
+	wallUp          map[string]bool     // last finished exchange succeeded
+	wallSeen        map[string]bool     // an exchange has finished at least once
+	wallPushN       map[string]int      // uploads still in flight
+	wallSentRev     map[string]uint64   // revision of the last accepted upload
+	wallSentSum     map[string][32]byte // ciphertext hash of that upload
+	wallHasOlder    map[string]bool     // community -> messages exist before the ones shown
+	wallSum         map[string][32]byte // last downloaded tip hash, so an unchanged wall stays quiet
+	wallTip         map[string]string   // community -> chain tip the next append must name
+	wallQueue       map[string][]wallJob
+	wallSeeded      map[string]bool // local history already copied onto an empty chain
+	wallFlush       sync.Mutex      // one wall upload at a time, including the synchronous leave push
+	lastWallReact   time.Time
+	termsHash       string // hex SHA-256 from the last /v1/info that also returned a matching text
+	termsText       string // public terms for termsHash; empty when the server publishes none
+	serverVer       string // last server version logged after an accepted presence
 }
 
 type Download struct {
@@ -1661,6 +1666,18 @@ func (c *Client) handleWall(from, communityID string, raw []byte) {
 	if author, locked := c.wallAuthorOf(communityID); locked && from != author {
 		return
 	}
+	c.mu.RLock()
+	blocked := false
+	for _, peer := range c.wallBannedPeers[communityID] {
+		if peer == from {
+			blocked = true
+			break
+		}
+	}
+	c.mu.RUnlock()
+	if blocked {
+		return
+	}
 	msg := ChatMsg{
 		From:    from,
 		Text:    text,
@@ -1688,6 +1705,9 @@ func (c *Client) postWall(communityID, text string) error {
 		return fmt.Errorf("message vide")
 	}
 	if c.memberWallBlocked(communityID) {
+		if c.isWallBanned(communityID) {
+			return fmt.Errorf("wall_banned")
+		}
 		return fmt.Errorf("mur réservé au modérateur")
 	}
 	wire := []byte("WALL " + text)
@@ -1903,7 +1923,7 @@ func (c *Client) botReviewReported(communityID, secret string, ts int64) {
 	c.mu.RLock()
 	server := c.config.ServerURL
 	c.mu.RUnlock()
-	action, err := c.askWallReview(server, communityID, wallProse(text))
+	action, err := c.askWallReview(server, communityID, wallProse(text), "report")
 	if err != nil {
 		log.Printf("LLM review failed: %v", err)
 		return
@@ -2146,7 +2166,7 @@ func (c *Client) runPeerActionCommand(communityID, message string) (string, bool
 	}
 	action := strings.TrimPrefix(strings.ToLower(parts[0]), "/")
 	switch action {
-	case "mute", "unmute", "silence", "kick", "ban", "transfer":
+	case "mute", "unmute", "silence", "kick", "ban", "unban", "transfer":
 	default:
 		return "", false
 	}
@@ -2190,6 +2210,9 @@ func (c *Client) runPeerActionCommand(communityID, message string) (string, bool
 				matched[peerID] = true
 			}
 		}
+	}
+	if action == "unban" && len(matched) == 0 && validHexID(query) && len(query) >= 8 {
+		target = strings.ToLower(query)
 	}
 	if len(matched) == 0 {
 		for _, peer := range peers {
@@ -2344,6 +2367,49 @@ func openInFileManager(file string) error {
 		cmd = exec.Command("open", "-R", file)
 	default:
 		cmd = exec.Command("xdg-open", filepath.Dir(file))
+	}
+	return cmd.Start()
+}
+
+// revealDownloadedFolder opens the configured folder for a completed local download.
+func (c *Client) revealDownloadedFolder(name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" || filepath.Base(name) != name {
+		return fmt.Errorf("nom de fichier refusé")
+	}
+	c.mu.RLock()
+	completed := false
+	for _, download := range c.downloads {
+		if download.Name == name && download.Status == "done" {
+			completed = true
+			break
+		}
+	}
+	dir := c.config.DownloadDir
+	c.mu.RUnlock()
+	if !completed {
+		return fmt.Errorf("ce téléchargement n'est pas terminé")
+	}
+	if strings.TrimSpace(dir) == "" {
+		dir = defaultDownloadDir()
+	}
+	file := filepath.Join(dir, name)
+	if info, err := os.Stat(file); err != nil || !info.Mode().IsRegular() {
+		return fmt.Errorf("fichier téléchargé introuvable")
+	}
+	return openDownloadFolder(dir)
+}
+
+// openDownloadFolder asks the platform's file manager to show a directory.
+func openDownloadFolder(dir string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("explorer", dir)
+	case "darwin":
+		cmd = exec.Command("open", dir)
+	default:
+		cmd = exec.Command("xdg-open", dir)
 	}
 	return cmd.Start()
 }
@@ -2881,7 +2947,7 @@ const wallSyncInterval = 30 * time.Second
 
 // wallPageSize is how many wall messages one load adds.
 // The button that asks for older messages stays hidden until a full page is not enough.
-const wallPageSize = 50
+const wallPageSize = 5
 
 // heartbeatLoop keeps presence, the peer list, and the server banner fresh.
 // The wall is refreshed on its own, slower cadence.
@@ -3544,6 +3610,9 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 				if errors.Is(err, errWallBlocked) {
 					writePlain(w, http.StatusBadRequest, errWallBlocked.Error())
 					return
+				} else if errors.Is(err, errWallBanned) {
+					writePlain(w, http.StatusBadRequest, errWallBanned.Error())
+					return
 				}
 				if errors.Is(err, errWallReviewDown) {
 					writePlain(w, http.StatusServiceUnavailable, errWallReviewDown.Error())
@@ -3751,6 +3820,23 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := c.revealLocation(req.Path); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case "/open-download-folder":
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		if err := c.revealDownloadedFolder(req.Name); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -3967,6 +4053,26 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 		server := c.config.ServerURL
 		c.mu.RUnlock()
 		adminReply, adminCommand := c.runPeerActionCommand(cid, req.Message)
+		streaming := strings.Contains(r.Header.Get("Accept"), "application/x-ndjson") && !adminCommand && !botCommand(req.Message)
+		var streamEncoder *json.Encoder
+		var streamFlusher http.Flusher
+		if streaming {
+			streamEncoder = json.NewEncoder(w)
+			streamFlusher, _ = w.(http.Flusher)
+			w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache, no-transform")
+			w.Header().Set("X-Accel-Buffering", "no")
+			w.WriteHeader(http.StatusOK)
+		}
+		writeStreamEvent := func(event map[string]any) error {
+			if err := streamEncoder.Encode(event); err != nil {
+				return err
+			}
+			if streamFlusher != nil {
+				streamFlusher.Flush()
+			}
+			return nil
+		}
 		if !botCommand(req.Message) {
 			req.Message = c.maskChat(cid, req.Message)
 		}
@@ -3981,10 +4087,29 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 			reply = i18n.Dict(lang)["claim_wrong_community"]
 		} else {
 			started := time.Now()
-			got, err := client.AskBotProfile(server, cid, req.Message, lang, req.Profile, c.identity)
+			var got string
+			var err error
+			if streaming {
+				var raw strings.Builder
+				nextPreview := 16
+				got, err = client.AskBotProfileStreamContext(r.Context(), server, cid, req.Message, lang, req.Profile, c.identity, func(chunk string) error {
+					raw.WriteString(chunk)
+					if raw.Len() < nextPreview || raw.Len() > maxBotStreamPreview {
+						return nil
+					}
+					nextPreview = raw.Len() + 16
+					return writeStreamEvent(map[string]any{"text": c.maskChat(cid, raw.String())})
+				})
+			} else {
+				got, err = client.AskBotProfile(server, cid, req.Message, lang, req.Profile, c.identity)
+			}
 			commandRTT = time.Since(started)
 			if err != nil {
 				if req.Profile == "expert" {
+					if streaming {
+						_ = writeStreamEvent(map[string]any{"error": err.Error()})
+						return
+					}
 					http.Error(w, err.Error(), http.StatusBadGateway)
 					return
 				}
@@ -4000,6 +4125,10 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 		reply = c.maskChat(cid, reply)
 		c.appendPM("bot", c.identity.ID, req.Message)
 		c.appendPM("bot", "bot", reply)
+		if streaming {
+			_ = writeStreamEvent(map[string]any{"text": reply, "done": true})
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{"reply": reply})
 	case "/mod":

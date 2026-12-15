@@ -41,9 +41,21 @@ func (s *Server) readWallPost(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "wall store", http.StatusInternalServerError)
 		return
 	}
+	banned, err := s.store.IsWallPosterBanned(cid, peerID)
+	if err != nil {
+		http.Error(w, "wall store", http.StatusInternalServerError)
+		return
+	}
+	blocked, err := s.store.ListWallBannedPosters(cid)
+	if err != nil {
+		http.Error(w, "wall store", http.StatusInternalServerError)
+		return
+	}
 	writeHookJSON(w, map[string]any{
-		"mod_only": s.store.GetSetting(wallPostSetting(cid), "all") == "mod",
-		"creator":  s.creatorPeer(cid),
+		"mod_only":      s.store.GetSetting(wallPostSetting(cid), "all") == "mod",
+		"creator":       s.creatorPeer(cid),
+		"blocked":       banned,
+		"blocked_peers": blocked,
 	})
 }
 
@@ -56,9 +68,25 @@ func (s *Server) writeWallPost(w http.ResponseWriter, r *http.Request) {
 		Timestamp   int64  `json:"timestamp"`
 		Signature   string `json:"signature"`
 		PublicKey   string `json:"public_key"`
+		RestorePeer string `json:"restore_peer"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil || req.CommunityID == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if req.RestorePeer != "" {
+		if !validPeerID(req.RestorePeer) || !verifyModSignature(req.CommunityID, req.PeerID, req.PublicKey, req.Signature, req.Timestamp, "wallpost-restore|"+req.RestorePeer) {
+			s.denyMod(w, r, req.CommunityID)
+			return
+		}
+		if !s.moderatorPolicy(w, req.CommunityID, req.PeerID) {
+			return
+		}
+		if err := s.store.UnbanWallPoster(req.CommunityID, req.RestorePeer); err != nil {
+			http.Error(w, "wall store", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	mode := "all"

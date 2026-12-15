@@ -28,3 +28,8 @@ func detectUptime() (time.Duration, bool) {
 func detectCPUTemps() []string {
 	return nil
 }
+
+// detectCPUUsage has no portable host CPU source on this OS.
+func detectCPUUsage() (int, bool) {
+	return 0, false
+}

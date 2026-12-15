@@ -27,6 +27,58 @@ CREATE TABLE IF NOT EXISTS wall_records (
 CREATE INDEX IF NOT EXISTS wall_records_by_community ON wall_records (community_id, seq);
 `
 
+// wallBansSchema stores per-community revocations of the wall posting privilege.
+const wallBansSchema = `
+CREATE TABLE IF NOT EXISTS wall_bans (
+	community_id TEXT NOT NULL,
+	peer_id TEXT NOT NULL,
+	banned_at INTEGER NOT NULL,
+	PRIMARY KEY (community_id, peer_id)
+);
+`
+
+// BanWallPoster revokes one peer's ability to publish wall messages.
+func (s *Store) BanWallPoster(cid, peerID string) error {
+	_, err := s.db.Exec(`INSERT INTO wall_bans (community_id, peer_id, banned_at)
+		VALUES (?, ?, strftime('%s','now')) ON CONFLICT(community_id, peer_id)
+		DO UPDATE SET banned_at = excluded.banned_at`, cid, peerID)
+	return err
+}
+
+// UnbanWallPoster restores one peer's ability to publish wall messages.
+func (s *Store) UnbanWallPoster(cid, peerID string) error {
+	_, err := s.db.Exec(`DELETE FROM wall_bans WHERE community_id = ? AND peer_id = ?`, cid, peerID)
+	return err
+}
+
+// IsWallPosterBanned reports whether a peer has lost the wall posting privilege.
+func (s *Store) IsWallPosterBanned(cid, peerID string) (bool, error) {
+	var found int
+	err := s.db.QueryRow(`SELECT 1 FROM wall_bans WHERE community_id = ? AND peer_id = ?`, cid, peerID).Scan(&found)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// ListWallBannedPosters returns peer ids whose wall posting privilege is revoked.
+func (s *Store) ListWallBannedPosters(cid string) ([]string, error) {
+	rows, err := s.db.Query(`SELECT peer_id FROM wall_bans WHERE community_id = ? ORDER BY banned_at, peer_id`, cid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var peers []string
+	for rows.Next() {
+		var peer string
+		if err := rows.Scan(&peer); err != nil {
+			return nil, err
+		}
+		peers = append(peers, peer)
+	}
+	return peers, rows.Err()
+}
+
 // WallRecord is one opaque wall entry. Body is ciphertext. Kind is clear
 // so the server can tell a message from a reaction without reading the text.
 type WallRecord struct {

@@ -6,16 +6,19 @@ La personne qui crée la communauté en est le modérateur. Il n’y en a qu’u
 
 ## Actions sur un participant
 
-Dans le chat du bot, le modérateur utilise les commandes slash ci-dessous avec le préfixe d’au moins 8 caractères du pair affiché par `/peers`, ou son pseudonyme exact s’il est unique dans la communauté ouverte. Ces commandes agissent sur la communauté ouverte. `/silence`, `/kick`, `/ban` et `/transfer` demandent une confirmation dans l’interface.
+Dans le chat du bot, le modérateur utilise les commandes slash ci-dessous avec le préfixe d’au moins 8 caractères du pair affiché par `/peers`, ou son pseudonyme exact s’il est unique dans la communauté ouverte. Ces commandes agissent sur la communauté ouverte. `/silence`, `/kick`, `/ban`, `/unban` et `/transfer` demandent une confirmation dans l’interface.
 
 | Commande | Effet |
 |----------|-------|
 | `/silence <id>` | Pendant 30 minutes, le serveur refuse les messages de chat et de mur du pair. Le délai est en mémoire : un redémarrage du serveur l’oublie. |
 | `/kick <id>` | Déconnexion immédiate. Le pair peut revenir. |
 | `/ban <id>` | Exclusion durable de la communauté, conservée en base. |
+| `/unban <id>` | Rétablit l’accès d’un pair banni. Utilise son préfixe d’identifiant d’au moins 8 caractères ; si plusieurs bannis correspondent, précise davantage. |
 | `/transfer <id>` | Le pair en ligne devient modérateur. Une ligne sur le mur l’annonce. Les actions de ce guide passent avec lui. |
 
-`/peers` affiche les identifiants courts utilisables comme cible. Si un préfixe correspond à plusieurs pairs, rallonge-le. Les commandes de modération n’apparaissent dans les suggestions slash que pour le modérateur. `/mute` et `/unmute` acceptent aussi un pseudonyme unique et sont disponibles à tous les membres ; leur fonctionnement est décrit dans le [Guide utilisateur](USER-GUIDE.md).
+`/peers` affiche le pseudonyme renseigné, l’identifiant court et la version des pairs en ligne. Pour `/unban`, réutilise le préfixe d’identifiant affiché avant le bannissement. Si un préfixe correspond à plusieurs pairs, rallonge-le. Les commandes de modération n’apparaissent dans les suggestions slash que pour le modérateur.
+
+`/mute` et `/unmute` sont disponibles à tous les membres et acceptent aussi un pseudonyme unique. Voir le [Guide utilisateur](USER-GUIDE.md).
 
 Le serveur n’accepte ces actions que de la part du modérateur, et jamais contre le modérateur lui-même. Un modérateur banni ne peut plus les utiliser.
 
@@ -42,7 +45,7 @@ Le mur est chiffré. Le serveur ne lit pas les messages à l’intérieur, donc 
 
 Si les index de fichiers occupent 80 % ou plus de la mémoire que le serveur leur réserve, un bandeau te le dit. Les autres membres ne le voient pas.
 
-`/status`, dans le chat avec le bot, commence par la version du serveur. Il ajoute pour toi seul, avant la ligne des services :
+Dans le chat avec le bot, `/status` commence par la version du serveur et donne à tous les membres les pourcentages CPU, disque, RAM et VRAM disponibles. Pour toi seul, il ajoute avant la ligne des services :
 
 - la mémoire vive du serveur, au même format que la charge et le disque (`ok`, `warn` ou `crit` ; le chiffre n’est écrit qu’en `crit`) ;
 - à la ligne suivante, l’espace pris par les index quand ils sont en mémoire.
@@ -51,7 +54,9 @@ Près de la limite, le bot rappelle que l’administrateur peut activer les inde
 
 Dans les suggestions du chat, `/status` est décrit pour toi comme incluant cette mémoire. `/claim` ne t’est pas proposé tant que tu as déjà le rôle.
 
-`/info part`, `/info mem`, `/info gpu`, `/info load`, `/info temp` et `/info ollama` ne sont proposées qu’à toi. Elles lisent les partitions, la mémoire, les cartes graphiques, la charge sur 1, 5 et 15 minutes, la durée de fonctionnement, la température du processeur, et l’état du modèle. Une même commande ne peut pas être relancée tout de suite. Le relevé d’une carte donne le modèle, la température, l’utilisation et le nom des programmes, pas leurs arguments. L’adresse du service d’inférence n’est pas écrite.
+Les commandes `/info part`, `/info mem`, `/info gpu`, `/info load`, `/info temp` et `/info llm` ne sont proposées qu’à toi. Elles affichent les partitions, la mémoire, les cartes graphiques, la charge sur 1, 5 et 15 minutes, la durée de fonctionnement, la température du processeur, l’état LLM et les tags des modèles configurés.
+
+Une même commande ne peut pas être relancée immédiatement. Le relevé d’une carte donne son modèle, sa température, son utilisation et le nom des programmes, sans leurs arguments. L’adresse du service d’inférence n’est pas écrite.
 
 ## Quitter et laisser le rôle
 
@@ -70,24 +75,30 @@ Dans la même liste, **Activer les notifications** crée une adresse secrète. G
 
 Ton client recopie les avis sur le mur chiffré. S’il est fermé, ils attendent sur le serveur (20 au plus). La case qui réserve le mur au modérateur ne les bloque pas : c’est ton client qui les publie.
 
-## Modération du texte
+## Modération du mur
 
-La section **Modération du texte** n’apparaît que si tu modères au moins une communauté. Tu y choisis la communauté, un niveau et la règle.
+La section **Modération du mur** n’apparaît que si tu modères au moins une communauté. Tu y choisis la communauté, un niveau et la règle.
 
 | Niveau | Effet sur le mur, quand le badge LLM est vert |
 |--------|--------|
 | **Désactivée** | Rien n’est évalué pour cette communauté |
 | **Avertir** | Le message est publié, et l’auteur voit un avertissement |
 | **Censurer** | Le message n’est pas publié |
-| **Bannir** | Le message n’est pas publié. Le membre reste. L’exclusion d’un pair reste le bouton **Ban** |
+| **Bannir** | Le message n’est pas publié et son auteur perd durablement le droit de publier sur le mur. Il reste membre ; rétablis son droit dans les paramètres de la communauté. La commande `/ban` l’exclut de la communauté. |
 
 La règle fait au plus 2 000 caractères. Un texte vide efface la règle de la communauté. Elle n’est pas le secret, et elle n’est pas écrite dans les journaux. Le texte du mur non plus.
 
-Sans `ollama_url` sur le serveur, le formulaire est inactif et l’enregistrement est refusé. Le badge **LLM** à côté du bot, vert seulement quand le service répond, est un autre indicateur : le formulaire dépend de l’adresse configurée, pas de ce badge. La relecture d’une publication n’a lieu que lorsque ce badge est vert. Le bouton d’envoi attend la réponse. Si l’appel n’aboutit pas, le message n’est pas publié.
+Sans `ollama_url` sur le serveur, le formulaire est inactif et l’enregistrement est refusé. Le formulaire dépend de l’adresse configurée, pas de l’état du service.
 
-Si l’administrateur a défini un niveau plus strict, ou une règle dans `mod_prompt`, c’est le plus strict des deux qui s’applique. Le modèle doit répondre par un seul mot : YES si le message respecte la règle, NO s’il la viole (NON est aussi compris). Seul ce premier mot compte. Une réponse floue laisse passer le message, et la consigne lui demande de ne pas inventer d’interdiction absente de la règle. Sans endpoint compatible Ollama, une relecture de message signalé retombe sur une courte liste de mots-clés. Le salon et le chat privé ne passent pas par cette règle : chaque client masque le fichier `filters/badwords-fr` ou `filters/badwords-en` selon la langue de son interface, comme décrit dans le [Guide utilisateur](USER-GUIDE.md).
+Le badge **LLM** à côté du bot est vert lorsque le service répond. La relecture d’une publication n’a lieu que dans ce cas. Le bouton d’envoi attend la réponse ; si l’appel échoue, le message n’est pas publié.
 
-Dans la liste des communautés, **Filtrer les grossièretés** concerne ce masquage, pas le mur. La case est cochée quand le filtre s’applique. Le serveur l’active par défaut. Ton choix est enregistré et l’emporte : tu peux couper le filtre alors que le serveur l’a laissé, ou le rallumer alors que l’administrateur l’a coupé (`"filter_words": false`). Les autres membres appliquent ce choix. Quand un mot est masqué, le message gagne une ligne en italique qui le dit. Un client modifié peut ignorer la case : le serveur ne voit pas le texte du salon.
+Si l’administrateur a défini un niveau plus strict ou une règle dans `mod_prompt`, c’est la règle la plus stricte qui s’applique. Le modèle répond `YES` si le message respecte la règle, `NO` ou `NON` s’il la viole. Seul le premier mot compte ; une réponse floue laisse passer le message.
+
+Sans Ollama, une relecture de message signalé utilise une courte liste de mots-clés. Le salon et le chat privé utilisent le filtre local du client (`filters/badwords-fr` ou `filters/badwords-en`), selon la langue de l’interface. Voir le [Guide utilisateur](USER-GUIDE.md).
+
+Dans la liste des communautés, **Filtrer les grossièretés** concerne les chats, pas le mur. La case est cochée quand le filtre s’applique. Le serveur l’active par défaut, mais ton choix enregistré l’emporte, y compris si l’administrateur a configuré `"filter_words": false`.
+
+Les autres membres appliquent ce réglage. Quand un mot est masqué, une ligne en italique l’indique. Un client modifié peut ignorer la case ; le serveur ne voit pas le texte du salon.
 
 L’avis de départ, l’avis de transfert de rôle et les avis de forge ne sont pas envoyés au modèle. Un avis de forge se supprime comme un autre message du mur. Les faire passer un par un bloquerait la copie : chaque vérification attend la réponse du modèle.
 
@@ -136,7 +147,7 @@ Réponds uniquement YES ou NO.
 ### Où les définir
 
 - **Administrateur** : champ `mod_prompt` dans `f2f-server.json` (voir le [Guide administrateur](ADMIN-GUIDE.md))
-- **Modérateur** : **Paramètres**, section **Modération du texte**
+- **Modérateur** : **Paramètres**, section **Modération du mur**
 
 ## Bonnes pratiques
 

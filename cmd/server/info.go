@@ -46,7 +46,7 @@ func (s *Server) botInfo(cid, peerID, lower string) string {
 		kind = fields[1]
 	}
 	switch kind {
-	case "part", "mem", "gpu", "load", "temp", "ollama":
+	case "part", "mem", "gpu", "load", "temp", "llm":
 		if !s.allowInfo(peerID) {
 			return "Réessaie dans un instant."
 		}
@@ -64,14 +64,16 @@ func (s *Server) botInfo(cid, peerID, lower string) string {
 		return infoLoad()
 	case "temp":
 		return infoTemp()
+	case "llm":
+		return s.infoLLM()
 	default:
-		return s.infoOllama()
+		return infoUsage()
 	}
 }
 
 // infoUsage lists the readings. Anything else, including extra words, stays here.
 func infoUsage() string {
-	return "Commandes :\n/info part — partitions\n/info mem — mémoire\n/info gpu — cartes graphiques\n/info load — charge et durée de fonctionnement\n/info temp — température du processeur\n/info ollama — modèle et état"
+	return "Commandes :\n/info part — partitions\n/info mem — mémoire\n/info gpu — cartes graphiques\n/info load — charge et durée de fonctionnement\n/info temp — température du processeur\n/info llm — état et modèles configurés"
 }
 
 // infoLoad reports the three load averages and how long the machine has been up.
@@ -124,24 +126,78 @@ func infoTemp() string {
 	return clipInfo(strings.Join(lines, "\n"))
 }
 
-// infoOllama reports whether the assistant model is configured and answering.
-// The address is not included.
-func (s *Server) infoOllama() string {
-	if s.ollama == nil || !s.ollama.Enabled() {
-		return "Ollama : désactivé"
+// infoLLM reports the connector state and administrator-configured model tags.
+// It never exposes the inference endpoint URL or claims the decision model is active.
+func (s *Server) infoLLM() string {
+	rawStandardModel := "ministral-3:3b"
+	if s.ollama != nil && strings.TrimSpace(s.ollama.Model) != "" {
+		rawStandardModel = s.ollama.Model
 	}
-	model := strings.TrimSpace(s.ollama.Model)
-	if model == "" {
-		model = "—"
+	standardModel := infoModelTag(rawStandardModel)
+
+	state := "désactivé"
+	if s.ollama != nil && s.ollama.Enabled() {
+		switch {
+		case s.ollama.LastError() != "":
+			if s.ollama.LastError() == "configured model is not installed" {
+				state = "modèle absent"
+			} else {
+				state = "en échec"
+			}
+		case s.ollama.Up():
+			state = "opérationnel"
+		default:
+			state = "pas encore joignable"
+		}
 	}
-	switch {
-	case s.ollama.LastError() != "":
-		return "Ollama : en échec (" + model + ")"
-	case s.ollama.Up():
-		return "Ollama : opérationnel (" + model + ")"
-	default:
-		return "Ollama : pas encore joignable (" + model + ")"
+
+	expert := strings.TrimSpace(s.ollamaExpertModel)
+	expertLine := "Modèle expert : non configuré"
+	if expert != "" {
+		expertLine = "Modèle expert : " + infoModelTag(expert)
+		switch {
+		case expert == strings.TrimSpace(rawStandardModel):
+			expertLine += " (identique au standard, choix expert désactivé)"
+		case s.ollama == nil || !s.ollama.Enabled():
+			expertLine += " (endpoint LLM désactivé)"
+		case s.ollamaExpert == nil || !s.ollamaExpert.Enabled():
+			expertLine += " (non activé)"
+		case s.ollamaExpert.LastError() != "":
+			expertLine += " (modèle indisponible)"
+		case s.ollamaExpert.Up():
+			expertLine += " (opérationnel)"
+		default:
+			expertLine += " (disponibilité non vérifiée)"
+		}
 	}
+
+	decision := strings.TrimSpace(s.ollamaDecisionModel)
+	decisionStatus := ""
+	if decision == "" {
+		decision = "non configuré (prévu)"
+	} else {
+		decision = infoModelTag(decision)
+		decisionStatus = " (prévu, inactif pour le moment)"
+	}
+
+	return "Service LLM : " + state +
+		"\nModèle standard : " + standardModel +
+		"\n" + expertLine +
+		"\nModèle décisionnel : " + decision + decisionStatus
+}
+
+// infoModelTag collapses line breaks and bounds an administrator-configured tag
+// before displaying it in a chat reply.
+func infoModelTag(tag string) string {
+	tag = strings.Join(strings.Fields(tag), " ")
+	if tag == "" {
+		return "non configuré"
+	}
+	runes := []rune(tag)
+	if len(runes) > 128 {
+		return string(runes[:128]) + "…"
+	}
+	return tag
 }
 
 // allowInfo reports whether this peer may start another reading.
