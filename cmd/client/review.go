@@ -32,7 +32,15 @@ func botCommand(msg string) bool {
 	case "/help", "help", "/peers", "/status", "/diag", "/clear":
 		return true
 	default:
-		return t == "/claim" || strings.HasPrefix(t, "/claim ") || t == "/info" || strings.HasPrefix(t, "/info ")
+		if t == "/claim" || strings.HasPrefix(t, "/claim ") || t == "/info" || strings.HasPrefix(t, "/info ") {
+			return true
+		}
+		for _, action := range []string{"mute", "unmute", "silence", "kick", "ban", "transfer"} {
+			if t == "/"+action || strings.HasPrefix(t, "/"+action+" ") {
+				return true
+			}
+		}
+		return false
 	}
 }
 

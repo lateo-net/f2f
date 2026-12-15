@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	guides "f2f"
 	"f2f/internal/blocklist"
@@ -83,6 +84,7 @@ type Server struct {
 	mu              sync.RWMutex
 	communities     map[string]*Community
 	ollama          *bot.Connector
+	ollamaExpert    *bot.Connector // optional, administrator-selected model for explicit expert requests
 	botMemory       map[string][]string
 	botEpoch        map[string]uint64 // bumps on /clear so an in-flight reply cannot restore that peer
 	store           *storage.Store
@@ -92,6 +94,8 @@ type Server struct {
 	lockouts        map[string]*lockout
 	ipLimiter       map[string]*rate.Limiter
 	modTextLimit    map[string]*rate.Limiter // POST /v1/moderate-text, separate from the index budget
+	expertBotLimit  map[string]*rate.Limiter // expensive expert generations, keyed by peer ID
+	expertBotSlots  chan struct{}            // keep concurrent large-model requests from exhausting the host
 	peerScore       map[string]int
 	createCount     map[string][]int64
 	maxCreates      int
@@ -121,7 +125,11 @@ type Server struct {
 
 // NewServer creates a server with the given configuration.
 // allowPrivate controls whether RFC1918 ranges are blocked (false = block them).
-func NewServer(ollamaURL, ollamaModel, dbPath, modLevel, blockFile string, extraLists []string, autoLevel1 bool, allowCreate bool, allowPrivate bool, persistIndexes bool) *Server {
+func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, blockFile string, extraLists []string, autoLevel1 bool, allowCreate bool, allowPrivate bool, persistIndexes bool) *Server {
+	defaultModel := strings.TrimSpace(ollamaModel)
+	if defaultModel == "" {
+		defaultModel = "gemma4:e4b"
+	}
 	store, err := storage.Open(dbPath)
 	if err != nil {
 		log.Fatalf("sqlite: %v", err)
@@ -130,9 +138,14 @@ func NewServer(ollamaURL, ollamaModel, dbPath, modLevel, blockFile string, extra
 		modLevel = store.GetSetting("mod_level", "off")
 	}
 	metrics, _ := storage.OpenMetrics(dbPath + ".metrics")
+	var expert *bot.Connector
+	if strings.TrimSpace(ollamaExpertModel) != "" && strings.TrimSpace(ollamaExpertModel) != defaultModel {
+		expert = bot.New(ollamaURL, ollamaExpertModel)
+	}
 	s := &Server{
 		communities:     make(map[string]*Community),
 		ollama:          bot.New(ollamaURL, ollamaModel),
+		ollamaExpert:    expert,
 		botMemory:       make(map[string][]string),
 		store:           store,
 		metrics:         metrics,
@@ -141,6 +154,8 @@ func NewServer(ollamaURL, ollamaModel, dbPath, modLevel, blockFile string, extra
 		ipLimiter:       make(map[string]*rate.Limiter),
 		writeLimiter:    make(map[string]*rate.Limiter),
 		wallPeerLimiter: make(map[string]*rate.Limiter),
+		expertBotLimit:  make(map[string]*rate.Limiter),
+		expertBotSlots:  make(chan struct{}, 1),
 		peerScore:       make(map[string]int),
 		createCount:     make(map[string][]int64),
 		maxCreates:      5,
@@ -1204,12 +1219,18 @@ func (s *Server) handleBot(w http.ResponseWriter, r *http.Request) {
 		PeerID      string `json:"peer_id"`
 		Message     string `json:"message"`
 		Language    string `json:"language,omitempty"` // unsigned; selects the /help text
+		Profile     string `json:"profile,omitempty"`  // default or the configured expert profile
 		Timestamp   int64  `json:"timestamp"`
 		Signature   string `json:"signature"`
 		PublicKey   string `json:"public_key"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	if utf8.RuneCountInString(req.Message) > 8000 {
+		http.Error(w, "message too long", http.StatusRequestEntityTooLarge)
 		return
 	}
 	pubBytes, err := base64.StdEncoding.DecodeString(req.PublicKey)
@@ -1223,12 +1244,42 @@ func (s *Server) handleBot(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad signature", http.StatusBadRequest)
 		return
 	}
-	if !protocol.Verify(pub, req.CommunityID, req.PeerID, req.Timestamp, []byte(req.Message), sig) {
+	if !protocol.Verify(pub, req.CommunityID, req.PeerID, req.Timestamp, []byte(req.Message), sig) || !samePeer(pub, req.PeerID) {
 		http.Error(w, "invalid signature", http.StatusUnauthorized)
 		return
 	}
-
-	reply := s.handleBotMessage(req.CommunityID, req.PeerID, req.Message, botLanguage(req.Language))
+	profile := req.Profile
+	if profile == "" {
+		profile = "default"
+	}
+	if profile != "default" && profile != "expert" {
+		http.Error(w, "unknown model profile", http.StatusBadRequest)
+		return
+	}
+	if botSlashCommand(req.Message) {
+		profile = "default"
+	}
+	if !s.admit(w, s.existingCommunity(req.CommunityID), req.PeerID) {
+		return
+	}
+	if profile == "expert" {
+		if s.ollamaExpert == nil || !s.ollamaExpert.Enabled() {
+			http.Error(w, "expert model is not configured", http.StatusForbidden)
+			return
+		}
+		if !s.allowNamed(&s.expertBotLimit, req.PeerID, 1.0/30.0, 1) {
+			http.Error(w, "expert model rate limit", http.StatusTooManyRequests)
+			return
+		}
+		select {
+		case s.expertBotSlots <- struct{}{}:
+			defer func() { <-s.expertBotSlots }()
+		default:
+			http.Error(w, "expert model busy", http.StatusTooManyRequests)
+			return
+		}
+	}
+	reply := s.handleBotMessageProfile(req.CommunityID, req.PeerID, req.Message, botLanguage(req.Language), profile)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{
@@ -1237,9 +1288,22 @@ func (s *Server) handleBot(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// botSlashCommand reports commands that never need an LLM model selection.
+func botSlashCommand(message string) bool {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	return lower == "/help" || lower == "help" || lower == "/peers" ||
+		lower == "/status" || lower == "/info" || strings.HasPrefix(lower, "/info ") ||
+		lower == "/claim" || strings.HasPrefix(lower, "/claim ") || lower == "/diag" || lower == "/clear"
+}
+
 // handleBotMessage answers a signed bot message.
 // lang selects the /help text (fr_FR or en_US). The other replies stay in French.
 func (s *Server) handleBotMessage(cid, peerID, msg, lang string) string {
+	return s.handleBotMessageProfile(cid, peerID, msg, lang, "default")
+}
+
+// handleBotMessageProfile answers with a server-selected model profile.
+func (s *Server) handleBotMessageProfile(cid, peerID, msg, lang, profile string) string {
 	msg = strings.TrimSpace(msg)
 	lower := strings.ToLower(msg)
 
@@ -1269,9 +1333,12 @@ func (s *Server) handleBotMessage(cid, peerID, msg, lang string) string {
 
 	// Try Ollama if configured. A /clear during the call must not put these turns back.
 	if s.ollama.Enabled() {
-		if reply, err := s.callOllama(cid, peerID, msg, hist); err == nil {
+		if reply, err := s.callOllama(cid, peerID, msg, hist, profile); err == nil {
 			s.keepBotReply(peerID, reply, epoch)
 			return reply
+		}
+		if profile == "expert" {
+			return "Le modèle expert n'a pas répondu. Réessaie plus tard ou choisis le modèle standard."
 		}
 	}
 
@@ -1652,7 +1719,7 @@ func (s *Server) botDiag(cid, peerID string) string {
 // Clients refresh presence about every 5 seconds.
 const diagStaleSeconds int64 = 15
 
-func (s *Server) callOllama(cid, peerID, msg string, hist []string) (string, error) {
+func (s *Server) callOllama(cid, peerID, msg string, hist []string, profile string) (string, error) {
 	var history string
 	for _, h := range hist {
 		history += h + "\n"
@@ -1665,7 +1732,17 @@ func (s *Server) callOllama(cid, peerID, msg string, hist []string) (string, err
 	// A client cannot substitute another text. Only the member guides are
 	// eligible, plus the moderator guide when this peer moderates the community.
 	prompt := bot.BuildPrompt(short, history, msg, guides.Excerpt(msg, s.isCreator(cid, peerID)))
-	return s.ollama.Generate(prompt)
+	model := s.ollama
+	if profile == "expert" {
+		model = s.ollamaExpert
+	}
+	if model == nil || !model.Enabled() {
+		return "", fmt.Errorf("requested model profile is unavailable")
+	}
+	if profile == "expert" {
+		return model.GenerateLong(prompt)
+	}
+	return model.Generate(prompt)
 }
 
 func (s *Server) handleMod(w http.ResponseWriter, r *http.Request) {
@@ -2070,23 +2147,24 @@ func containsBad(text string) bool {
 }
 
 type Config struct {
-	Listen         string   `json:"listen"`
-	DB             string   `json:"db"`
-	OllamaURL      string   `json:"ollama_url"`
-	OllamaModel    string   `json:"ollama_model"`
-	ModLevel       string   `json:"mod_level"`
-	ModPrompt      string   `json:"mod_prompt"`
-	IndexTTLHours  int      `json:"index_ttl_hours"`
-	MaxClients     int      `json:"max_clients"` // clients, and therefore indexes, allowed in one community
-	AllowCreate    bool     `json:"allow_create"`
-	ReviewReported bool     `json:"review_reported"`
-	FilterWords    bool     `json:"filter_words"` // chat word lists; preset true, so only an explicit false turns them off
-	AllowPrivate   bool     `json:"allow_private"`
-	PersistIndexes bool     `json:"persist_indexes"` // default false (in-memory preferred)
-	Blocklist      string   `json:"blocklist"`
-	Blocklists     []string `json:"blocklists"`
-	AutoBluetackL1 bool     `json:"auto_bluetack_level1"`
-	Terms          string   `json:"terms"` // public terms; omitted uses defaultTerms, empty disables them
+	Listen            string   `json:"listen"`
+	DB                string   `json:"db"`
+	OllamaURL         string   `json:"ollama_url"`
+	OllamaModel       string   `json:"ollama_model"`
+	OllamaExpertModel string   `json:"ollama_expert_model,omitempty"`
+	ModLevel          string   `json:"mod_level"`
+	ModPrompt         string   `json:"mod_prompt"`
+	IndexTTLHours     int      `json:"index_ttl_hours"`
+	MaxClients        int      `json:"max_clients"` // clients, and therefore indexes, allowed in one community
+	AllowCreate       bool     `json:"allow_create"`
+	ReviewReported    bool     `json:"review_reported"`
+	FilterWords       bool     `json:"filter_words"` // chat word lists; preset true, so only an explicit false turns them off
+	AllowPrivate      bool     `json:"allow_private"`
+	PersistIndexes    bool     `json:"persist_indexes"` // default false (in-memory preferred)
+	Blocklist         string   `json:"blocklist"`
+	Blocklists        []string `json:"blocklists"`
+	AutoBluetackL1    bool     `json:"auto_bluetack_level1"`
+	Terms             string   `json:"terms"` // public terms; omitted uses defaultTerms, empty disables them
 }
 
 func loadConfig(path string) Config {
@@ -2169,6 +2247,13 @@ func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.mu.Lock()
+	if req.To != "" {
+		if _, present := c.peers[req.To]; !present || req.To == req.From {
+			c.mu.Unlock()
+			http.Error(w, "relay recipient is not present", http.StatusNotFound)
+			return
+		}
+	}
 	if req.To == "" {
 		// broadcast to all known peers except sender
 		for id := range c.peers {
@@ -2581,6 +2666,7 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		"index_memory_percent": pct,
 		"ollama":               s.ollama.Enabled(),
 		"ollama_up":            s.ollama.Up(),
+		"ollama_expert":        s.ollamaExpert != nil && s.ollamaExpert.Enabled(),
 		"terms_sha256":         s.termsHash,
 	})
 }
@@ -2693,6 +2779,9 @@ func main() {
 	if v := os.Getenv("OLLAMA_MODEL"); v != "" {
 		cfg.OllamaModel = v
 	}
+	if v := os.Getenv("OLLAMA_EXPERT_MODEL"); v != "" {
+		cfg.OllamaExpertModel = v
+	}
 	if v := os.Getenv("F2F_MOD"); v != "" {
 		cfg.ModLevel = v
 	}
@@ -2717,7 +2806,7 @@ func main() {
 		}
 	}
 
-	s := NewServer(cfg.OllamaURL, cfg.OllamaModel, cfg.DB, cfg.ModLevel, cfg.Blocklist, cfg.Blocklists, cfg.AutoBluetackL1, cfg.AllowCreate, cfg.AllowPrivate, cfg.PersistIndexes)
+	s := NewServer(cfg.OllamaURL, cfg.OllamaModel, cfg.OllamaExpertModel, cfg.DB, cfg.ModLevel, cfg.Blocklist, cfg.Blocklists, cfg.AutoBluetackL1, cfg.AllowCreate, cfg.AllowPrivate, cfg.PersistIndexes)
 	termsText, termsHash, termsTooLong := prepareTerms(cfg.Terms)
 	cfg.Terms = termsText
 	s.terms = termsText
@@ -2861,6 +2950,19 @@ func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, 
 	}
 	log.Printf("[config] terms %s", terms)
 	up := logOllamaStartup(c)
+	expertModel := strings.TrimSpace(cfg.OllamaExpertModel)
+	defaultModel := strings.TrimSpace(cfg.OllamaModel)
+	if defaultModel == "" {
+		defaultModel = "gemma4:e4b"
+	}
+	switch {
+	case expertModel == "" || expertModel == defaultModel:
+		log.Printf("[config] ollama expert model disabled")
+	case c == nil || !c.Enabled():
+		log.Printf("[config] ollama expert model configured but ollama is disabled (%s)", expertModel)
+	default:
+		log.Printf("[config] ollama expert model configured (%s)", expertModel)
+	}
 	log.Println(strings.Repeat("=", len(configBanner)))
 	return up
 }

@@ -32,6 +32,42 @@ func DeriveKey(communitySecret string, nonceA, nonceB []byte) []byte {
 	return h.Sum(nil) // 32 bytes for AES-256
 }
 
+// EncryptRelay encrypts one opaque relay payload with a community-scoped key.
+func EncryptRelay(secret, communityID string, plaintext []byte) ([]byte, error) {
+	key := DeriveKey(secret, []byte("f2f-relay"), []byte(communityID))
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	return append(nonce, aead.Seal(nil, nonce, plaintext, []byte(communityID))...), nil
+}
+
+// DecryptRelay opens one payload encrypted for this community's relay queue.
+func DecryptRelay(secret, communityID string, ciphertext []byte) ([]byte, error) {
+	key := DeriveKey(secret, []byte("f2f-relay"), []byte(communityID))
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	if len(ciphertext) < aead.NonceSize() {
+		return nil, fmt.Errorf("relay payload is truncated")
+	}
+	nonce, body := ciphertext[:aead.NonceSize()], ciphertext[aead.NonceSize():]
+	return aead.Open(nil, nonce, body, []byte(communityID))
+}
+
 // SecureConn wraps a net.Conn with AES-256-GCM framing.
 type SecureConn struct {
 	conn net.Conn

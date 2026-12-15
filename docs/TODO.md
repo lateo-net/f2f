@@ -74,11 +74,13 @@ Légende :
 - [ ] En complément de la logique de blocklist, ajouter une logique de whitelist
 - [ ] Débug les indexes persistants / locks SQLite
 - [~] Bot Ollama (**expérimental**) — assistance, et relecture du mur quand le service répond. L’analyse d’anomalies n’est pas branchée. Optionnel, non requis.
+- [ ] Étudier un modèle décisionnel Ollama dédié à la modération (ex. `d1:3b` / System One) : intégration, évaluation et calibrage avant activation.
 - [~] Templates UI globaux (**expérimental**) — sanitization, validation ZIP, CSS appliqué. Optionnel.
 - [~] Durcissements du mur : Quotas mémoire hors recherche (taille max du mur, nombre de signals) — plafonds généreux sur presence, signal, relais et mur ; le mur est une chaîne d’ajouts (48 Mio / 4 000 enregistrements) et non plus un blob remplaçable ; la file de signaux reste à 20
 
 ## À faire — Client
 
+- [x] Bot/LLM : modèle expert facultatif défini par l’admin, sélectionnable dans le chat du bot
 - [ ] Templates : autoriser d'autres tags (ex: fieldset)
 - [~] Sélection + upload de templates (CSS appliqué) — **expérimental**
 - [ ] Support IPv6 complet dans les connexions P2P (actuellement blocklist seulement)

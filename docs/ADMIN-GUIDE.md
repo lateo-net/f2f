@@ -35,6 +35,7 @@ Aucun flag métier n’est nécessaire (seul `-config` ou `F2F_CONFIG`).
   "db": "/var/lib/f2f/f2f.db",
   "ollama_url": "http://127.0.0.1:11434",
   "ollama_model": "ministral-3:3b",
+  "ollama_expert_model": "",
   "mod_level": "warn",
   "index_ttl_hours": 48,
   "max_clients": 32,
@@ -70,6 +71,7 @@ Le fichier n’est relu qu’au démarrage : redémarre le serveur après une mo
 | `F2F_AUTO_BLUETACK` | `1` ou `true` pour activer Level1 |
 | `OLLAMA_URL` | URL Ollama (vide = bot sans LLM) |
 | `OLLAMA_MODEL` | Modèle Ollama |
+| `OLLAMA_EXPERT_MODEL` | Modèle expert optionnel, proposé aux membres dans le chat privé du bot |
 
 Les métriques sont historisées dans un fichier séparé (`*.metrics`).  
 Les échantillons de plus de **30 jours** sont purgés automatiquement (toutes les 6 h).
@@ -163,7 +165,7 @@ Un membre peut quitter (`POST /v1/community/leave`, payload signé `leave`). S�
 
 ## Bot Ollama (expérimental)
 
-L’intégration Ollama est **expérimentale**. Elle est entièrement optionnelle : sans `ollama_url`, le bot reste présent mais sans capacités LLM. `ollama_model` est le nom que connaît Ollama. Sans cette clé, le serveur demande `gemma4:e4b`. Un essai peut nommer un petit modèle, par exemple `ministral-3:3b`. En production, `gemma4:e4b` convient, ainsi qu’un modèle plus grand (jusqu’à environ 20 milliards de paramètres) si sa fenêtre de contexte couvre le prompt. Au démarrage, dans le bloc de configuration, le journal dit `[config] ollama not configured` s’il n’y a pas d’adresse, `[config] ollama ok` avec l’adresse et le modèle si le service répond, ou `[config] ollama not responding` si l’adresse est là mais le service ne répond pas. La ligne `[config] text moderation` est le filtrage des textes (`off`, `warn`, `censor`, `ban`). `off` n’évalue rien. Avec un endpoint, l’évaluation passe par Ollama (`via ollama`). Sans endpoint, elle utilise une courte liste de mots-clés (`via keywords`). Quand le service répondait au démarrage, le serveur le revérifie chaque minute. Il écrit `ollama: unreachable` quand il cesse de répondre, puis `ollama: reachable again` quand il répond de nouveau. `/status` suit le même état (`Ollama : en échec` ou l’adresse).
+L’intégration Ollama est **expérimentale**. Elle est entièrement optionnelle : sans `ollama_url`, le bot reste présent mais sans capacités LLM. `ollama_model` est le nom que connaît Ollama. Sans cette clé, le serveur demande `gemma4:e4b`. `ollama_expert_model` est facultatif : il définit le seul modèle alternatif que les membres peuvent choisir, dans le chat privé avec le bot. La sélection est un profil, jamais un nom de modèle fourni par le client. Laisser cette clé vide désactive le choix expert. Si le tag est identique au modèle standard, l’alternative est aussi désactivée. Le modèle standard reste utilisé pour la modération, les commandes, les relectures et par défaut pour le bot. Ollama peut charger le modèle expert lors de sa première requête. Une requête expert peut durer jusqu’à cinq minutes ; le serveur n’en exécute qu’une à la fois et limite chaque membre à une toutes les 30 secondes. Au démarrage, dans le bloc de configuration, le journal dit `[config] ollama not configured` s’il n’y a pas d’adresse, `[config] ollama ok` avec l’adresse et le modèle si le service répond, ou `[config] ollama not responding` si l’adresse est là mais le service ne répond pas. La ligne `[config] text moderation` est le filtrage des textes (`off`, `warn`, `censor`, `ban`). `off` n’évalue rien. Avec un endpoint, l’évaluation passe par Ollama (`via ollama`). Sans endpoint, elle utilise une courte liste de mots-clés (`via keywords`). Quand le service répondait au démarrage, le serveur le revérifie chaque minute. Il écrit `ollama: unreachable` quand il cesse de répondre, puis `ollama: reachable again` quand il répond de nouveau. `/status` suit le même état (`Ollama : en échec` ou l’adresse).
 
 Quand elle est activée :
 - Assistance conversationnelle. Le modèle reçoit, en entier, au plus deux sections des guides compilés dans le serveur qui correspondent à la question (guide utilisateur, installation du client, webhooks ; guide du modérateur si l’auteur est modérateur). Le guide administrateur n’est pas envoyé au modèle. Ces sections servent aux questions sur f2f. Une autre question reçoit une réponse normale, sans être ramenée vers les guides. Pour f2f, une commande absente du passage n’est pas inventée.

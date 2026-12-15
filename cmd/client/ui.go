@@ -46,6 +46,7 @@ func (c *Client) probeServer() {
 				IndexMemoryPercent int    `json:"index_memory_percent"`
 				Ollama             bool   `json:"ollama"`
 				OllamaUp           bool   `json:"ollama_up"`
+				OllamaExpert       bool   `json:"ollama_expert"`
 				TermsSHA256        string `json:"terms_sha256"`
 				FilterWords        *bool  `json:"filter_words"`
 			}
@@ -62,6 +63,7 @@ func (c *Client) probeServer() {
 			c.indexMemoryPct = info.IndexMemoryPercent
 			c.ollamaOn = info.Ollama
 			c.ollamaUp = info.OllamaUp
+			c.ollamaExpert = info.OllamaExpert
 			c.filterWords = words
 			c.mu.Unlock()
 			c.noteTerms(raw, info.TermsSHA256)
@@ -273,6 +275,7 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"moderator":            c.moderator,
 		"ollama":               c.ollamaOn,
 		"ollama_up":            c.ollamaUp,
+		"ollama_expert":        c.ollamaExpert,
 		"index_memory":         c.indexMemory,
 		"index_memory_percent": c.indexMemoryPct,
 		"listen":               c.config.ListenAddr,
@@ -284,6 +287,7 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"download_dir":         c.config.DownloadDir,
 		"share_downloads":      c.config.ShareDownloads,
 		"git_auto_check":       c.config.GitAutoCheck,
+		"persist_chat_outbox":  c.config.PersistChatOutbox,
 		"git_check":            c.gitCheckNote,
 		"max_file_size":        c.config.MaxFileSize,
 		"communities":          comms,
@@ -494,16 +498,17 @@ func (c *Client) handleSetTemplate(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// handleSettings stores the local file-size limit.
+// handleSettings stores local transfer and pending-chat persistence settings.
 func (c *Client) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
 	}
 	var req struct {
-		MaxFileMB *int64 `json:"max_file_mb"`
+		MaxFileMB         *int64 `json:"max_file_mb"`
+		PersistChatOutbox *bool  `json:"persist_chat_outbox"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -511,10 +516,19 @@ func (c *Client) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if req.MaxFileMB != nil && *req.MaxFileMB >= 0 {
 		c.config.MaxFileSize = *req.MaxFileMB << 20
 	}
+	if req.PersistChatOutbox != nil {
+		c.config.PersistChatOutbox = *req.PersistChatOutbox
+	}
 	c.mu.Unlock()
 	if err := c.saveConfig(); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	if req.PersistChatOutbox != nil {
+		if err := c.persistChatOutbox(); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -603,13 +617,19 @@ func (c *Client) handleMute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Peer string `json:"peer"`
+		Community string `json:"community"`
+		Peer      string `json:"peer"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Peer == "" {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.Peer == "" || req.Community == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	c.mu.Lock()
+	if !c.creatorOf[req.Community] {
+		c.mu.Unlock()
+		http.Error(w, "not moderator", http.StatusForbidden)
+		return
+	}
 	if c.muted == nil {
 		c.muted = map[string]bool{}
 	}
@@ -630,8 +650,29 @@ func (c *Client) handleWallDelete(w http.ResponseWriter, r *http.Request) {
 		Community string `json:"community"`
 		TS        int64  `json:"ts"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Community == "" {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.Community == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	c.mu.RLock()
+	canDelete := c.creatorOf[req.Community]
+	foundMessage := false
+	if !canDelete {
+		canDelete = true
+		for _, msg := range c.wall[req.Community] {
+			if msg.TS == req.TS {
+				foundMessage = true
+				if msg.From != c.identity.ID {
+					canDelete = false
+					break
+				}
+			}
+		}
+		canDelete = canDelete && foundMessage
+	}
+	c.mu.RUnlock()
+	if !canDelete {
+		http.Error(w, "not allowed to delete this wall message", http.StatusForbidden)
 		return
 	}
 	if err := c.deleteWallMessage(req.Community, req.TS); err != nil {
@@ -729,15 +770,21 @@ fieldset.soon { opacity: .45; border: 1px dashed #b9b9b9; border-radius: 8px; }
 .chat { display: grid; grid-template-columns: 260px 1fr; min-height: 440px; border: 1px solid #e1e4ea; border-radius: 10px; overflow: hidden; background: white; }
 .people { background: #f7f8fa; border-right: 1px solid #e1e4ea; overflow: auto; }
 .people h3 { font-size: .85rem; margin: .7rem .8rem .3rem; color: #444; }
-.person, button.pick { width: 100%; text-align: left; background: transparent; color: inherit; border: none; border-bottom: 1px solid #eceff3; padding: .55rem .8rem; cursor: pointer; }
+.person, button.pick { box-sizing: border-box; width: 100%; text-align: left; background: transparent; color: inherit; border: none; border-bottom: 1px solid #eceff3; padding: .55rem .8rem; cursor: pointer; }
 button.pick { border-bottom: none; padding-bottom: .2rem; }
+.person button.pick { display: flex; align-items: center; gap: .55rem; min-width: 0; padding: .2rem 0; }
+.person button.pick span { min-width: 0; }
 .person.active { background: #e7f0fb; }
+.person.active button.pick { background: #e7f0fb; }
 .person small { display: block; color: #555; font-size: .78rem; }
-.thread { display: flex; flex-direction: column; min-width: 0; }
+.thread { position: relative; z-index: 1; display: flex; flex-direction: column; min-width: 0; }
+.bot-model-choice { padding: .45rem .7rem 0; font-size: .9rem; }
+.bot-model-choice select { margin-left: .5rem; }
 .msgs { flex: 1; overflow: auto; padding: .8rem 1rem; min-height: 280px; }
 .msg { display: flex; gap: .6rem; align-items: flex-start; margin: 0 0 .7rem; }
 .msg .body { min-width: 0; flex: 1; }
 .msg .who, .post .who { display: inline-flex; align-items: baseline; gap: .4rem; max-width: 100%; margin: 0 0 .35rem; padding: .12rem .55rem; border: 1px solid #c5ceda; border-radius: 999px; background: #e8edf5; color: #1a2332; font-size: .82rem; font-weight: 650; }
+.delivery-status { color: #586273; font-size: .75rem; font-weight: 450; }
 .msg .who time, .post .who time { font-weight: 450; color: #4d5968; font-size: .78rem; }
 .msg .text { white-space: pre-wrap; word-break: break-word; }
 .msg .text.rich { white-space: normal; }
@@ -1012,6 +1059,10 @@ ul.plain { padding-left: 1.1rem; }
         <input name="max" id="max-mb" type="number" min="0" style="width:90px">
         <button data-t="save"></button>
       </form>
+      <form id="form-chat-outbox" class="row">
+        <label><input id="persist-chat-outbox" type="checkbox"> <span data-t="persist_chat_outbox"></span> <button type="button" class="info" data-tip-key="persist_chat_outbox_help">i</button></label>
+        <button data-t="save"></button>
+      </form>
     </div>
   </details>
   <details class="dropdown" id="backup" data-section="backup">
@@ -1055,6 +1106,9 @@ ul.plain { padding-left: 1.1rem; }
       <aside class="people" id="pm-people"></aside>
       <div class="thread">
         <div class="msgs" id="pm-messages"></div>
+        <label class="bot-model-choice" id="bot-model-choice" hidden><span data-t="bot_model_label"></span>
+          <select id="bot-model-profile"><option value="default" data-t="bot_model_default"></option><option value="expert" data-t="bot_model_expert" hidden></option></select>
+        </label>
         <form class="composer" id="form-pm" autocomplete="off">
           <input class="composer-text" autocomplete="off" data-ph="message_placeholder">
           <button type="button" class="ghost emoji-open" data-emoji-for="pm" data-tip-key="emoji_help">☺</button>
@@ -2136,12 +2190,13 @@ function fillMessages(el, msgs, emptyText) {
     var when = m.ts ? new Date(m.ts * 1000).toLocaleString() : '';
     var stamp = when ? '<time>' + esc(when) + '</time>' : '';
     var src = chatCopySource(m.text);
+    var delivery = m.delivery_status ? '<span class="delivery-status">' + esc(T['delivery_' + m.delivery_status] || '') + '</span>' : '';
     var copy = '';
     if (String(src).trim()) {
       copy = '<button type="button" class="ghost copy-msg" data-copy="msg">' + esc(T.copy_msg || '') + '</button><textarea class="copy-src" hidden readonly>' + esc(src) + '</textarea>';
     }
     var body = '<div class="text rich">' + renderChatBody(m.text) + '</div>';
-    return '<div class="msg">' + avatarMarkup(m.from) + '<div class="body"><div class="msg-head"><div class="who"><span>' + esc(authorName(m.from)) + '</span>' + stamp + '</div>' + copy + '</div>' + body + '</div></div>';
+    return '<div class="msg">' + avatarMarkup(m.from) + '<div class="body"><div class="msg-head"><div class="who"><span>' + esc(authorName(m.from)) + '</span>' + stamp + '</div>' + delivery + copy + '</div>' + body + '</div></div>';
   }).join('');
   if (near) el.scrollTop = el.scrollHeight;
 }
@@ -2224,16 +2279,10 @@ function peopleHTML(list, selected) {
   var online = list.filter(function (p) { return p.connected; });
   var offline = list.filter(function (p) { return !p.connected; });
   if (!online.length) h += '<p class="help" style="padding:0 .8rem">' + esc(T.no_peers) + '</p>';
-  var creator = isCreator();
   online.forEach(function (p) {
     var id = esc(p.peer_id);
     var label = p.name || short(p.peer_id);
-    h += '<div class="person' + (selected === p.peer_id ? ' active' : '') + '" data-peer="' + id + '"><button type="button" class="pick" data-peer="' + id + '"><strong>' + esc(label) + '</strong><small>' + esc(p.endpoint || '') + (p.relay ? ' · ' + esc(T.relay_badge) : '') + '</small></button>';
-    if (creator) h += '<button type="button" class="ghost" data-act="transfer" data-peer="' + id + '">' + esc(T.transfer) + '</button>';
-    h += '<button type="button" class="ghost" data-act="mute" data-peer="' + id + '">' + esc(T.mute) + '</button>';
-    h += '<button type="button" class="ghost" data-act="silence" data-peer="' + id + '">' + esc(T.silence) + '</button>';
-    h += '<button type="button" class="ghost" data-act="kick" data-peer="' + id + '">' + esc(T.kick) + '</button>';
-    h += '<button type="button" class="ghost" data-act="ban" data-peer="' + id + '">' + esc(T.ban) + '</button></div>';
+    h += '<div class="person' + (selected === p.peer_id ? ' active' : '') + '" data-peer="' + id + '"><button type="button" class="pick" data-peer="' + id + '">' + avatarMarkup(p.peer_id) + '<span><strong>' + esc(label) + '</strong><small>' + esc(p.endpoint || '') + (p.relay ? ' · ' + esc(T.relay_badge) : '') + '</small></span></button></div>';
   });
   if (offline.length) {
     h += '<h3>' + esc(T.known_peers) + '</h3>';
@@ -2281,11 +2330,18 @@ function paintChats() {
   document.getElementById('pm-people').innerHTML = peopleHTML(people, selectedPM);
   document.getElementById('room-people').innerHTML = peopleHTML(people, '');
   var thread = (state && state.pm && state.pm[selectedPM]) || [];
+  var modelChoice = document.getElementById('bot-model-choice');
+  var expertOption = document.querySelector('#bot-model-profile option[value="expert"]');
+  if (modelChoice) modelChoice.hidden = selectedPM !== 'bot' || !(state && state.ollama_expert);
+  if (expertOption) expertOption.hidden = !(state && state.ollama_expert);
+  var profileSelect = document.getElementById('bot-model-profile');
+  if (profileSelect && !(state && state.ollama_expert)) profileSelect.value = 'default';
   var relay = people.some(function (p) { return p.peer_id === selectedPM && p.relay; });
   fillMessages(document.getElementById('pm-messages'), thread, selectedPM ? (relay ? T.relay_note + ' ' + T.empty_pm : T.empty_pm) : T.pick_peer);
   var room = ((state && state.chat && state.chat[cid]) || []).filter(function (m) { return !m.pm; });
   fillMessages(document.getElementById('room-messages'), room, T.empty_room);
   var wall = (state && state.wall && state.wall[cid]) || [];
+  var wallModerator = isCreator();
   var loading = !!(cid && state && state.wall_loading && state.wall_loading[cid]);
   var loadEl = document.getElementById('wall-loading');
   if (loadEl) {
@@ -2296,7 +2352,7 @@ function paintChats() {
   var olderBtn = document.getElementById('wall-older');
   if (olderBtn) olderBtn.hidden = !(cid && state && state.wall_older && state.wall_older[cid]);
   var box = document.getElementById('wall-messages');
-    var sig = JSON.stringify(wall) + (loading ? ':1' : ':0') + (imageSrc(state && state.avatar) ? ':a' : '') + ':' + ((state && state.self) || '');
+	var sig = JSON.stringify(wall) + (loading ? ':1' : ':0') + (imageSrc(state && state.avatar) ? ':a' : '') + ':' + ((state && state.self) || '') + (wallModerator ? ':mod' : ':member');
   if (box.dataset.sig !== sig) {
     var near = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
     var prev = box.scrollTop;
@@ -2308,7 +2364,8 @@ function paintChats() {
         var when = m.ts ? new Date(m.ts * 1000).toLocaleString() : '';
         var stamp = when ? '<time>' + esc(when) + '</time>' : '';
         var reportBtn = (state && m.from === state.self) ? '' : '<button type="button" class="ghost" data-wall="report" data-ts="' + m.ts + '">' + esc(T.report) + '</button> ';
-        return '<article class="post">' + avatarMarkup(m.from) + '<div class="post-body"><div class="who"><span>' + esc(authorName(m.from)) + '</span>' + stamp + '</div><div class="text rich">' + renderWallBody(m.text) + '</div>' + reactionBar(m) + '<div class="msg-actions">' + reportBtn + '<button type="button" class="ghost" data-wall="delete" data-ts="' + m.ts + '">' + esc(T.delete_msg) + '</button></div></div></article>';
+        var deleteBtn = (wallModerator || (state && m.from === state.self)) ? '<button type="button" class="ghost" data-wall="delete" data-ts="' + m.ts + '">' + esc(T.delete_msg) + '</button>' : '';
+        return '<article class="post">' + avatarMarkup(m.from) + '<div class="post-body"><div class="who"><span>' + esc(authorName(m.from)) + '</span>' + stamp + '</div><div class="text rich">' + renderWallBody(m.text) + '</div>' + reactionBar(m) + '<div class="msg-actions">' + reportBtn + deleteBtn + '</div></div></article>';
       }).join('');
     }
     box.scrollTop = near ? box.scrollHeight : prev;
@@ -2360,8 +2417,19 @@ function paintSearch() {
     var open = h.path ? ' <button type="button" class="ghost" data-open="' + esc(h.path) + '">' + esc(T.open_location) + '</button>' : '';
     return '<li>' + esc(h.name) + ' <span class="meta">(' + fmtBytes(h.size) + ')</span>' + open + '</li>';
   }).join('');
-  var peerRows = remote.map(function (h) {
-    return '<li>' + esc(h.name) + ' <span class="meta">(' + fmtBytes(h.size) + ' · ' + esc(short(h.peer_id)) + ')</span> <button type="button" class="ghost" data-dl="' + esc(h.peer_id) + '" data-name="' + esc(h.name) + '" data-size="' + Number(h.size || 0) + '">' + esc(T.download) + '</button></li>';
+  var groups = Object.create(null);
+  remote.forEach(function (h) {
+    var key = JSON.stringify([h.name, h.size, h.hash || '']);
+    var group = groups[key];
+    if (!group) group = groups[key] = {hit: h, peers: []};
+    if (h.peer_id && group.peers.indexOf(h.peer_id) < 0) group.peers.push(h.peer_id);
+  });
+  var peerRows = Object.keys(groups).map(function (key) {
+    var group = groups[key];
+    var h = group.hit;
+    var count = group.peers.length;
+    var sourceLabel = count === 1 ? T.search_source : T.search_sources;
+    return '<li>' + esc(h.name) + ' <span class="meta">(' + fmtBytes(h.size) + ' · ' + count + ' ' + esc(sourceLabel) + ')</span> <button type="button" class="ghost" data-dl-peers="' + esc(JSON.stringify(group.peers)) + '" data-name="' + esc(h.name) + '" data-size="' + Number(h.size || 0) + '">' + esc(T.download) + '</button></li>';
   }).join('');
   document.getElementById('search-local').innerHTML = local.length ? searchDropdown('search-local-drop', T.search_local_heading + ' (' + local.length + ')', localOpen, localRows) : '';
   document.getElementById('search-peers').innerHTML = remote.length ? searchDropdown('search-peer-drop', T.search_peer_heading + ' (' + remote.length + ')', peerOpen, peerRows) : '';
@@ -2433,6 +2501,8 @@ function paintSettings() {
   loadTemplates(false);
   var max = document.getElementById('max-mb');
   if (document.activeElement !== max) max.value = Math.round((state.max_file_size || 0) / 1048576);
+  var persistChatOutbox = document.getElementById('persist-chat-outbox');
+  if (persistChatOutbox && document.activeElement !== persistChatOutbox) persistChatOutbox.checked = !!state.persist_chat_outbox;
   var nick = document.getElementById('nick');
   if (nick && document.activeElement !== nick) nick.value = state.nickname || '';
   var gitRemote = document.getElementById('git-remote');
@@ -2932,6 +3002,11 @@ document.getElementById('form-max').addEventListener('submit', function (ev) {
   ev.preventDefault();
   postJSON('/settings', {max_file_mb: parseInt(field(ev.target, 'max'), 10) || 0}).then(function () { notice(T.saved); }).catch(function (e) { notice(e.message); });
 });
+document.getElementById('form-chat-outbox').addEventListener('submit', function (ev) {
+  ev.preventDefault();
+  var enabled = document.getElementById('persist-chat-outbox').checked;
+  postJSON('/settings', {persist_chat_outbox: enabled}).then(function () { notice(T.saved); tick(); }).catch(function (e) { notice(e.message); tick(); });
+});
 document.getElementById('shared-list').addEventListener('click', function (ev) {
   var path = ev.target.dataset && ev.target.dataset.unshare;
   if (!path) return;
@@ -2946,22 +3021,6 @@ function onPeopleClick(ev, openPM) {
   if (!peer) return;
   if (act === 'connect') {
     postJSON('/connect', {community: currentCommunity(), peer: peer}).then(function (t) { notice(t || T.saved); tick(); }).catch(function (e) { notice(e.message); });
-    return;
-  }
-  if (act === 'mute') {
-    postJSON('/mute', {peer: peer}).then(function () { notice(T.saved); }).catch(function (e) { notice(e.message); });
-    return;
-  }
-  if (act === 'transfer') {
-    var q = (T.transfer_confirm || '').replace('{peer}', short(peer));
-    if (!confirm(q)) return;
-    postJSON('/transfer', {community: currentCommunity(), target: peer}).then(function () { notice(T.saved); tick(); }).catch(function (e) { notice(e.message); });
-    return;
-  }
-  if (act === 'silence' || act === 'kick' || act === 'ban') {
-    var actLabel = {silence: T.silence, kick: T.kick, ban: T.ban}[act] || act;
-    if (!confirm(actLabel + ' ' + short(peer) + ' ?')) return;
-    postJSON('/mod', {community: currentCommunity(), target: peer, action: act}).then(function () { notice(T.saved); tick(); }).catch(function (e) { notice(e.message); });
     return;
   }
   if (openPM) {
@@ -3001,10 +3060,16 @@ function slashChoices(prefix) {
     ['/peers', 'cmd_peers'],
     ['/status', mod ? 'cmd_status_mod' : 'cmd_status'],
     ['/diag', 'cmd_diag'],
-    ['/clear', 'cmd_clear']
+    ['/clear', 'cmd_clear'],
+    ['/mute', 'cmd_mute'],
+    ['/unmute', 'cmd_unmute']
   ];
   if (!mod) all.splice(3, 0, ['/claim', 'cmd_claim']);
   if (mod) {
+    all.push(['/silence', 'cmd_silence']);
+    all.push(['/kick', 'cmd_kick']);
+    all.push(['/ban', 'cmd_ban']);
+    all.push(['/transfer', 'cmd_transfer']);
     all.push(['/info part', 'cmd_info_part']);
     all.push(['/info mem', 'cmd_info_mem']);
     all.push(['/info gpu', 'cmd_info_gpu']);
@@ -3023,7 +3088,15 @@ function isBotCommand(text) {
   var t = String(text || '').trim().toLowerCase();
   if (t === '/help' || t === '/peers' || t === '/status' || t === '/diag' || t === '/clear') return true;
   if (t === '/info' || t.indexOf('/info ') === 0) return true;
-  return t === '/claim' || t.indexOf('/claim ') === 0;
+  if (t === '/claim' || t.indexOf('/claim ') === 0) return true;
+  return /^\/(mute|unmute|silence|kick|ban|transfer)(\s|$)/.test(t);
+}
+// peerActionCommand identifies a mute or moderation command and its target text.
+function peerActionCommand(message) {
+  var parts = String(message || '').trim().split(/\s+/);
+  var action = (parts[0] || '').slice(1).toLowerCase();
+  if (['mute', 'unmute', 'silence', 'kick', 'ban', 'transfer'].indexOf(action) < 0) return null;
+  return {action: action, target: parts.slice(1).join(' ')};
 }
 // botBusy stays on this page until POST /bot settles. The 2s poll must not
 // clear it: the reply is stored only after that call returns. One request
@@ -3050,6 +3123,11 @@ function sendChat(which, form) {
   var raw = field.value;
   var text = messageWithImage(which, raw);
   if (!String(text || '').trim()) return;
+  var modCommand = peerActionCommand(raw);
+  if (modCommand && modCommand.target && moderatorHere() && ['silence', 'kick', 'ban', 'transfer'].indexOf(modCommand.action) >= 0) {
+    var confirmText = (T.mod_cmd_confirm || '').replace('{action}', T[modCommand.action] || modCommand.action).replace('{target}', modCommand.target);
+    if (!confirm(confirmText)) return;
+  }
   var done = function () { field.value = ''; clearPending(which); tick(); };
   var command = isBotCommand(raw);
   var toBot = command || (which === 'pm' && selectedPM === 'bot');
@@ -3064,7 +3142,9 @@ function sendChat(which, form) {
     if (submit) submit.disabled = true;
     var sent = raw;
     var stay = which === 'pm' && selectedPM === 'bot';
-    postJSON('/bot', {community: currentCommunity(), message: command ? raw.trim() : raw}).then(function () {
+    var profileSelect = document.getElementById('bot-model-profile');
+    var profile = which === 'pm' && selectedPM === 'bot' && profileSelect ? profileSelect.value : 'default';
+    postJSON('/bot', {community: currentCommunity(), message: command ? raw.trim() : raw, profile: profile}).then(function () {
       if (field.value === sent) field.value = '';
       clearPending(which);
       if (command) {
@@ -3266,9 +3346,11 @@ document.getElementById('search-results').addEventListener('click', function (ev
     postJSON('/open-location', {path: openBtn.dataset.open}).catch(function (e) { notice(e.message); });
     return;
   }
-  var btn = ev.target.closest && ev.target.closest('[data-dl]');
+  var btn = ev.target.closest && ev.target.closest('[data-dl-peers]');
   if (!btn) return;
-  postJSON('/download', {peer: btn.dataset.dl, name: btn.dataset.name, size: Number(btn.dataset.size)}).then(function () { tick(); }).catch(function (e) { notice(e.message); });
+  var peers = [];
+  try { peers = JSON.parse(btn.dataset.dlPeers || '[]'); } catch (e) {}
+  postJSON('/download', {peers: peers, name: btn.dataset.name, size: Number(btn.dataset.size)}).then(function () { tick(); }).catch(function (e) { notice(e.message); });
 });
 document.getElementById('ctx-community').addEventListener('change', function () { paintChats(); });
 applyTexts();

@@ -6,14 +6,16 @@ La personne qui crée la communauté en est le modérateur. Il n’y en a qu’u
 
 ## Actions sur un participant
 
-Dans la liste des participants du chat privé et du salon, sur un membre en ligne (pas le bot) :
+Dans le chat du bot, le modérateur utilise les commandes slash ci-dessous avec le préfixe d’au moins 8 caractères du pair affiché par `/peers`, ou son pseudonyme exact s’il est unique dans la communauté ouverte. Ces commandes agissent sur la communauté ouverte. `/silence`, `/kick`, `/ban` et `/transfer` demandent une confirmation dans l’interface.
 
-| Bouton | Effet |
-|--------|--------|
-| **Silence** | Pendant 30 minutes, le pair reste visible mais le serveur refuse ses messages de chat et de mur. Le délai est en mémoire : un redémarrage du serveur l’oublie. |
-| **Kick** | Déconnexion immédiate. Le pair peut revenir. |
-| **Ban** | Exclusion durable de la communauté, conservée en base. |
-| **Transférer** | Le pair en ligne devient modérateur. Une ligne sur le mur l’annonce. Les actions de ce guide passent avec lui. |
+| Commande | Effet |
+|----------|-------|
+| `/silence <id>` | Pendant 30 minutes, le serveur refuse les messages de chat et de mur du pair. Le délai est en mémoire : un redémarrage du serveur l’oublie. |
+| `/kick <id>` | Déconnexion immédiate. Le pair peut revenir. |
+| `/ban <id>` | Exclusion durable de la communauté, conservée en base. |
+| `/transfer <id>` | Le pair en ligne devient modérateur. Une ligne sur le mur l’annonce. Les actions de ce guide passent avec lui. |
+
+`/peers` affiche les identifiants courts utilisables comme cible. Si un préfixe correspond à plusieurs pairs, rallonge-le. Les commandes de modération n’apparaissent dans les suggestions slash que pour le modérateur. `/mute` et `/unmute` acceptent aussi un pseudonyme unique et sont disponibles à tous les membres ; leur fonctionnement est décrit dans le [Guide utilisateur](USER-GUIDE.md).
 
 Le serveur n’accepte ces actions que de la part du modérateur, et jamais contre le modérateur lui-même. Un modérateur banni ne peut plus les utiliser.
 

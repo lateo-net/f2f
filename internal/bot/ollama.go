@@ -85,7 +85,12 @@ func (c *Connector) noteOK() {
 // Generate sends a prompt and returns the model response.
 // The body stays model, prompt, and stream, so the assistant is not given sampling options.
 func (c *Connector) Generate(prompt string) (string, error) {
-	return c.generate(prompt, nil)
+	return c.generate(prompt, nil, 30*time.Second)
+}
+
+// GenerateLong allows time for an administrator-configured large model to load.
+func (c *Connector) GenerateLong(prompt string) (string, error) {
+	return c.generate(prompt, nil, 5*time.Minute)
 }
 
 // GenerateShort asks for a few tokens at temperature zero.
@@ -94,11 +99,11 @@ func (c *Connector) GenerateShort(prompt string) (string, error) {
 	return c.generate(prompt, map[string]any{
 		"temperature": 0,
 		"num_predict": 8,
-	})
+	}, 30*time.Second)
 }
 
 // generate posts one completion. options is omitted when empty.
-func (c *Connector) generate(prompt string, options map[string]any) (string, error) {
+func (c *Connector) generate(prompt string, options map[string]any, timeout time.Duration) (string, error) {
 	if !c.Enabled() {
 		return "", fmt.Errorf("ollama disabled")
 	}
@@ -111,7 +116,7 @@ func (c *Connector) generate(prompt string, options map[string]any) (string, err
 		body["options"] = options
 	}
 	b, _ := json.Marshal(body)
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := &http.Client{Timeout: timeout}
 	resp, err := client.Post(c.URL+"/api/generate", "application/json", bytes.NewReader(b))
 	if err != nil {
 		c.NoteFailure(err.Error())

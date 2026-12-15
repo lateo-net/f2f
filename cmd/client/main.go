@@ -65,30 +65,31 @@ type BackupJob struct {
 }
 
 type Config struct {
-	ServerURL        string            `json:"server_url"`
-	Communities      []CommunityConfig `json:"communities"`
-	SharedDirs       []SharedDir       `json:"shared_dirs"`
-	DownloadDir      string            `json:"download_dir,omitempty"`
-	ShareDownloads   bool              `json:"share_downloads,omitempty"`
-	ListenAddr       string            `json:"listen_addr"`
-	RecentPeers      map[string]string `json:"recent_peers"`
-	Avatar           string            `json:"avatar"`
-	UIToken          string            `json:"ui_token"`
-	HookTokens       map[string]string `json:"hook_tokens,omitempty"` // community id -> workflow token; same sensitivity as the community secret
-	PeerID           string            `json:"peer_id,omitempty"`
-	PrivateKey       string            `json:"private_key,omitempty"` // hex Ed25519 private key; same file as the community secrets
-	MaxFileSize      int64             `json:"max_file_size"`
-	RateLimitGlobal  int64             `json:"rate_limit_global"`
-	RateLimitPerPeer int64             `json:"rate_limit_per_peer"`
-	IndexPollSeconds int               `json:"index_poll_seconds"`
-	Language         string            `json:"language"`
-	TemplateID       string            `json:"template_id"`
-	Nickname         string            `json:"nickname,omitempty"`
-	IndexPaused      bool              `json:"index_paused,omitempty"`
-	GitRemote        string            `json:"git_remote,omitempty"`
-	GitBranch        string            `json:"git_branch,omitempty"`
-	GitAutoCheck     bool              `json:"git_auto_check,omitempty"`
-	TermsAccepted    string            `json:"terms_accepted,omitempty"` // hex SHA-256 of the server terms this user accepted
+	ServerURL         string            `json:"server_url"`
+	Communities       []CommunityConfig `json:"communities"`
+	SharedDirs        []SharedDir       `json:"shared_dirs"`
+	DownloadDir       string            `json:"download_dir,omitempty"`
+	ShareDownloads    bool              `json:"share_downloads,omitempty"`
+	ListenAddr        string            `json:"listen_addr"`
+	RecentPeers       map[string]string `json:"recent_peers"`
+	Avatar            string            `json:"avatar"`
+	UIToken           string            `json:"ui_token"`
+	HookTokens        map[string]string `json:"hook_tokens,omitempty"` // community id -> workflow token; same sensitivity as the community secret
+	PeerID            string            `json:"peer_id,omitempty"`
+	PrivateKey        string            `json:"private_key,omitempty"` // hex Ed25519 private key; same file as the community secrets
+	MaxFileSize       int64             `json:"max_file_size"`
+	RateLimitGlobal   int64             `json:"rate_limit_global"`
+	RateLimitPerPeer  int64             `json:"rate_limit_per_peer"`
+	IndexPollSeconds  int               `json:"index_poll_seconds"`
+	Language          string            `json:"language"`
+	TemplateID        string            `json:"template_id"`
+	Nickname          string            `json:"nickname,omitempty"`
+	IndexPaused       bool              `json:"index_paused,omitempty"`
+	GitRemote         string            `json:"git_remote,omitempty"`
+	GitBranch         string            `json:"git_branch,omitempty"`
+	GitAutoCheck      bool              `json:"git_auto_check,omitempty"`
+	PersistChatOutbox bool              `json:"persist_chat_outbox,omitempty"`
+	TermsAccepted     string            `json:"terms_accepted,omitempty"` // hex SHA-256 of the server terms this user accepted
 	// Experimental distributed backup
 	BackupOffers []BackupOffer `json:"backup_offers,omitempty"`
 	BackupJobs   []BackupJob   `json:"backup_jobs,omitempty"`
@@ -103,6 +104,7 @@ type Client struct {
 	config         Config
 	peers          map[string][]PeerView
 	conns          map[string]*session.SecureConn
+	dialing        map[string]bool // community + peer keys currently being connected
 	relayMode      map[string]bool
 	muted          map[string]bool
 	chat           map[string][]ChatMsg
@@ -112,6 +114,9 @@ type Client struct {
 	downloads      map[string]*Download
 	uploads        map[string]*Download
 	searchResults  map[string][]SearchHit
+	chatOutbox     []ChatDelivery
+	seenDeliveries map[string]time.Time
+	outboxSaveMu   sync.Mutex
 	searchStatus   string
 	searchQuery    string
 	searchKind     string
@@ -134,6 +139,7 @@ type Client struct {
 	reviewReported bool
 	ollamaOn       bool // server has an Ollama-compatible endpoint configured
 	ollamaUp       bool // that endpoint has answered
+	ollamaExpert   bool // server administrator configured an optional expert profile
 	moderator      bool
 	creatorOf      map[string]bool
 	modPolicy      map[string]communityPolicy
@@ -190,16 +196,18 @@ type SearchHit struct {
 }
 
 type ChatMsg struct {
-	From      string              `json:"from"`
-	Text      string              `json:"text"`
-	TS        int64               `json:"ts"`
-	PM        bool                `json:"pm"`
-	Peer      string              `json:"peer,omitempty"`
-	Reported  bool                `json:"reported,omitempty"`
-	Reports   int                 `json:"reports,omitempty"`
-	Reactions map[string][]string `json:"reactions,omitempty"` // emoji shortcode -> peer ids
-	Pending   bool                `json:"pending,omitempty"`   // shown locally, not yet in the server chain
-	Rec       string              `json:"rec,omitempty"`       // server record hash, when this post was appended
+	From           string              `json:"from"`
+	Text           string              `json:"text"`
+	TS             int64               `json:"ts"`
+	PM             bool                `json:"pm"`
+	Peer           string              `json:"peer,omitempty"`
+	Reported       bool                `json:"reported,omitempty"`
+	Reports        int                 `json:"reports,omitempty"`
+	Reactions      map[string][]string `json:"reactions,omitempty"` // emoji shortcode -> peer ids
+	Pending        bool                `json:"pending,omitempty"`   // shown locally, not yet in the server chain
+	Rec            string              `json:"rec,omitempty"`       // server record hash, when this post was appended
+	DeliveryID     string              `json:"delivery_id,omitempty"`
+	DeliveryStatus string              `json:"delivery_status,omitempty"`
 }
 
 type PeerView struct {
@@ -228,25 +236,27 @@ func NewClient() (*Client, error) {
 			Language:    "fr_FR",
 			GitRemote:   defaultGitRemote,
 		},
-		peers:         make(map[string][]PeerView),
-		conns:         make(map[string]*session.SecureConn),
-		relayMode:     make(map[string]bool),
-		muted:         make(map[string]bool),
-		chat:          make(map[string][]ChatMsg),
-		wall:          make(map[string][]ChatMsg),
-		fileIdx:       make(map[string]files.FileMeta),
-		trigramIdx:    make(map[string][]string),
-		downloads:     make(map[string]*Download),
-		uploads:       make(map[string]*Download),
-		searchResults: make(map[string][]SearchHit),
-		searchSeen:    make(map[string]time.Time),
-		wallLoading:   make(map[string]bool),
-		wallSum:       make(map[string][32]byte),
-		creatorOf:     make(map[string]bool),
-		filterWords:   true,
-		peerScores:    make(map[string]int64),
-		gitAutoWake:   make(chan struct{}, 1),
-		pm:            make(map[string][]ChatMsg),
+		peers:          make(map[string][]PeerView),
+		conns:          make(map[string]*session.SecureConn),
+		dialing:        make(map[string]bool),
+		relayMode:      make(map[string]bool),
+		muted:          make(map[string]bool),
+		chat:           make(map[string][]ChatMsg),
+		wall:           make(map[string][]ChatMsg),
+		fileIdx:        make(map[string]files.FileMeta),
+		trigramIdx:     make(map[string][]string),
+		downloads:      make(map[string]*Download),
+		uploads:        make(map[string]*Download),
+		searchResults:  make(map[string][]SearchHit),
+		searchSeen:     make(map[string]time.Time),
+		wallLoading:    make(map[string]bool),
+		wallSum:        make(map[string][32]byte),
+		creatorOf:      make(map[string]bool),
+		filterWords:    true,
+		peerScores:     make(map[string]int64),
+		gitAutoWake:    make(chan struct{}, 1),
+		pm:             make(map[string][]ChatMsg),
+		seenDeliveries: make(map[string]time.Time),
 	}, nil
 }
 
@@ -1127,6 +1137,18 @@ func (c *Client) forgetCommunity(id, name string) {
 	delete(c.peers, id)
 	delete(c.chat, id)
 	delete(c.wall, id)
+	keptDeliveries := c.chatOutbox[:0]
+	for _, delivery := range c.chatOutbox {
+		if delivery.CommunityID != id {
+			keptDeliveries = append(keptDeliveries, delivery)
+		}
+	}
+	c.chatOutbox = keptDeliveries
+	for key := range c.seenDeliveries {
+		if strings.HasPrefix(key, id+"|") {
+			delete(c.seenDeliveries, key)
+		}
+	}
 	if c.wallLoading != nil {
 		delete(c.wallLoading, id)
 	}
@@ -1141,6 +1163,9 @@ func (c *Client) forgetCommunity(id, name string) {
 		}
 	}
 	c.mu.Unlock()
+	if err := c.persistChatOutbox(); err != nil {
+		log.Printf("save pending chat messages: %v", err)
+	}
 	_ = os.Remove(c.wallPath(id))
 	if err := c.saveConfig(); err != nil {
 		log.Printf("save config: %v", err)
@@ -1358,6 +1383,40 @@ func (c *Client) startListener() error {
 	return nil
 }
 
+// advertisedListenAddr replaces a wildcard listener host with a usable local IPv4 address.
+func advertisedListenAddr(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	ip := net.ParseIP(host)
+	if ip != nil && !ip.IsUnspecified() {
+		return addr
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return addr
+	}
+	var fallback string
+	for _, candidate := range addrs {
+		ipNet, ok := candidate.(*net.IPNet)
+		if !ok || ipNet.IP.IsLoopback() || ipNet.IP.To4() == nil {
+			continue
+		}
+		candidateAddr := net.JoinHostPort(ipNet.IP.To4().String(), port)
+		if ipNet.IP.IsPrivate() {
+			return candidateAddr
+		}
+		if fallback == "" {
+			fallback = candidateAddr
+		}
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return addr
+}
+
 func (c *Client) acceptLoop() {
 	for {
 		conn, err := c.ln.Accept()
@@ -1413,7 +1472,9 @@ func (c *Client) handleIncoming(conn net.Conn) {
 	log.Printf("secure P2P established with %s in community %s", peerID[:8], communityID[:8])
 	c.mu.Lock()
 	c.conns[peerID] = sec
+	delete(c.relayMode, peerID)
 	c.mu.Unlock()
+	go c.sendPendingChatToPeer(peerID)
 	go c.resumePending()
 	c.messageLoop(sec, peerID, communityID)
 }
@@ -1483,6 +1544,14 @@ func sanitize(text string) string {
 }
 
 func (c *Client) handleMessage(from, communityID string, raw []byte) {
+	if id, ok := isDeliveryAck(raw); ok {
+		c.acknowledgeChatDelivery(from, id)
+		return
+	}
+	if id, payload, ok := deliveryPayload(raw); ok {
+		c.acceptChatDelivery(from, communityID, id, payload)
+		return
+	}
 	c.mu.RLock()
 	if c.muted[from] {
 		c.mu.RUnlock()
@@ -1627,10 +1696,34 @@ func (c *Client) postWall(communityID, text string) error {
 	for k, v := range c.conns {
 		conns[k] = v
 	}
+	relaySecret := ""
+	for _, comm := range c.config.Communities {
+		if comm.ID == communityID {
+			relaySecret = comm.Secret
+			break
+		}
+	}
+	server := c.config.ServerURL
+	relayPeers := make([]string, 0, len(c.relayMode))
+	for peer, on := range c.relayMode {
+		if on {
+			relayPeers = append(relayPeers, peer)
+		}
+	}
 	c.mu.RUnlock()
 
-	for _, sec := range conns {
-		sec.WriteMessage(wire)
+	for peer, sec := range conns {
+		if err := sec.WriteMessage(wire); err != nil {
+			log.Printf("send wall to %s: %v", peer[:8], err)
+		}
+	}
+	for _, peer := range relayPeers {
+		if _, direct := conns[peer]; direct {
+			continue
+		}
+		if err := client.RelayMessage(server, communityID, relaySecret, peer, string(wire), c.identity); err != nil {
+			log.Printf("relay wall to %s: %v", peer[:8], err)
+		}
 	}
 
 	// store locally too. The queue is filled before return so a following
@@ -1923,28 +2016,37 @@ func (c *Client) broadcastChat(communityID, text string) error {
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("message vide")
 	}
-	msg := []byte("CHAT " + text)
+	wire := "CHAT " + text
 	c.mu.RLock()
-	conns := make(map[string]*session.SecureConn, len(c.conns))
-	for k, v := range c.conns {
-		conns[k] = v
+	peers := make(map[string]bool, len(c.peers[communityID])+len(c.conns))
+	for _, peer := range c.peers[communityID] {
+		peers[peer.PeerID] = true
 	}
 	c.mu.RUnlock()
-
-	for peerID, sec := range conns {
-		if err := sec.WriteMessage(msg); err != nil {
-			log.Printf("send chat to %s: %v", peerID[:8], err)
-		}
+	recipients := make([]string, 0, len(peers))
+	for peer := range peers {
+		recipients = append(recipients, peer)
 	}
-
+	id, err := c.queueChatDeliveries(communityID, wire, recipients)
+	if err != nil {
+		return err
+	}
 	c.mu.Lock()
 	c.chat[communityID] = append(c.chat[communityID], ChatMsg{
-		From: c.identity.ID,
-		Text: text,
-		TS:   time.Now().Unix(),
-		PM:   false,
+		From:           c.identity.ID,
+		Text:           text,
+		TS:             time.Now().Unix(),
+		PM:             false,
+		DeliveryID:     id,
+		DeliveryStatus: deliveryStatus(id),
 	})
+	if len(c.chat[communityID]) > 200 {
+		c.chat[communityID] = c.chat[communityID][len(c.chat[communityID])-200:]
+	}
 	c.mu.Unlock()
+	for _, peer := range recipients {
+		c.sendPendingChatToPeer(peer)
+	}
 	return nil
 }
 
@@ -1969,34 +2071,52 @@ func (c *Client) sendPM(communityID, peerID, text string) error {
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("message vide")
 	}
+	wire := []byte("PM " + text)
 	c.mu.RLock()
-	sec, ok := c.conns[peerID]
-	c.mu.RUnlock()
-	if !ok {
-		return fmt.Errorf("no connection to %s", peerID)
+	cid := communityID
+	secret := ""
+	if cid == "" && len(c.config.Communities) > 0 {
+		cid = c.config.Communities[0].ID
 	}
-	if err := sec.WriteMessage([]byte("PM " + text)); err != nil {
+	for _, comm := range c.config.Communities {
+		if comm.ID == cid {
+			secret = comm.Secret
+			break
+		}
+	}
+	c.mu.RUnlock()
+	if cid == "" || secret == "" {
+		return fmt.Errorf("community is unavailable for queued private message")
+	}
+	id, err := c.queueChatDeliveries(cid, string(wire), []string{peerID})
+	if err != nil {
 		return err
 	}
-	c.appendPM(peerID, c.identity.ID, text)
+	c.appendPM(peerID, c.identity.ID, text, id)
+	c.sendPendingChatToPeer(peerID)
 	return nil
 }
 
 // appendPM stores one private message in the thread with peerID.
-// from is the author: the local peer, the remote peer, or "bot".
-func (c *Client) appendPM(peerID, from, text string) {
+// from is the author: the local peer, the remote peer, or "bot"; deliveryID is optional for queued sends.
+func (c *Client) appendPM(peerID, from, text string, deliveryID ...string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.pm == nil {
 		c.pm = map[string][]ChatMsg{}
 	}
-	c.pm[peerID] = append(c.pm[peerID], ChatMsg{
+	msg := ChatMsg{
 		From: from,
 		Peer: peerID,
 		Text: text,
 		TS:   time.Now().Unix(),
 		PM:   true,
-	})
+	}
+	if len(deliveryID) > 0 && deliveryID[0] != "" {
+		msg.DeliveryID = deliveryID[0]
+		msg.DeliveryStatus = "pending"
+	}
+	c.pm[peerID] = append(c.pm[peerID], msg)
 	if len(c.pm[peerID]) > 200 {
 		c.pm[peerID] = c.pm[peerID][len(c.pm[peerID])-200:]
 	}
@@ -2013,6 +2133,117 @@ func (c *Client) clearBotChat() {
 // clearCommand reports the exact assistant command that empties its own thread.
 func clearCommand(msg string) bool {
 	return strings.EqualFold(strings.TrimSpace(msg), "/clear")
+}
+
+// runPeerActionCommand handles local mute controls and moderator actions sent
+// through the bot chat. Targets resolve by peer-ID prefix or by a unique exact
+// nickname in the open community; ambiguous targets are rejected.
+func (c *Client) runPeerActionCommand(communityID, message string) (string, bool) {
+	trimmed := strings.TrimSpace(message)
+	parts := strings.Fields(trimmed)
+	if len(parts) == 0 {
+		return "", false
+	}
+	action := strings.TrimPrefix(strings.ToLower(parts[0]), "/")
+	switch action {
+	case "mute", "unmute", "silence", "kick", "ban", "transfer":
+	default:
+		return "", false
+	}
+	c.mu.RLock()
+	lang := c.config.Language
+	c.mu.RUnlock()
+	commandEnd := strings.IndexAny(trimmed, " \t\r\n")
+	if commandEnd < 0 || strings.TrimSpace(trimmed[commandEnd:]) == "" {
+		return i18n.T(lang, "mod_cmd_usage"), true
+	}
+	query := strings.TrimSpace(trimmed[commandEnd:])
+	c.mu.RLock()
+	requiresModerator := action != "mute" && action != "unmute"
+	if communityID == "" || (requiresModerator && !c.creatorOf[communityID]) {
+		c.mu.RUnlock()
+		return i18n.T(lang, "mod_cmd_no_rights"), true
+	}
+	peers := append([]PeerView(nil), c.peers[communityID]...)
+	mutedPeers := make([]string, 0, len(c.muted))
+	if action == "unmute" {
+		for id, muted := range c.muted {
+			if muted {
+				mutedPeers = append(mutedPeers, id)
+			}
+		}
+	}
+	server := c.config.ServerURL
+	self := c.identity.ID
+	c.mu.RUnlock()
+	var target string
+	matched := make(map[string]bool)
+	if validHexID(query) {
+		prefix := strings.ToLower(query)
+		for _, peer := range peers {
+			if strings.HasPrefix(strings.ToLower(peer.PeerID), prefix) {
+				matched[peer.PeerID] = true
+			}
+		}
+		for _, peerID := range mutedPeers {
+			if strings.HasPrefix(strings.ToLower(peerID), prefix) {
+				matched[peerID] = true
+			}
+		}
+	}
+	if len(matched) == 0 {
+		for _, peer := range peers {
+			if peer.Name != "" && strings.EqualFold(strings.TrimSpace(peer.Name), query) {
+				matched[peer.PeerID] = true
+			}
+		}
+	}
+	if len(matched) > 1 {
+		return i18n.T(lang, "mod_cmd_ambiguous"), true
+	}
+	for id := range matched {
+		target = id
+	}
+	if target == "" {
+		return i18n.T(lang, "mod_cmd_not_found"), true
+	}
+	if target == self {
+		return i18n.T(lang, "mod_cmd_self"), true
+	}
+	if action == "mute" || action == "unmute" {
+		c.mu.Lock()
+		if requiresModerator && !c.creatorOf[communityID] {
+			c.mu.Unlock()
+			return i18n.T(lang, "mod_cmd_no_rights"), true
+		}
+		if c.muted == nil {
+			c.muted = make(map[string]bool)
+		}
+		muted := action == "mute"
+		if muted {
+			c.muted[target] = true
+		} else {
+			delete(c.muted, target)
+		}
+		c.mu.Unlock()
+		key := "mod_cmd_unmuted"
+		if muted {
+			key = "mod_cmd_muted"
+		}
+		return strings.ReplaceAll(i18n.T(lang, key), "{peer}", target[:min(8, len(target))]), true
+	}
+	var err error
+	if action == "transfer" {
+		err = c.transferCommunity(communityID, target)
+	} else {
+		err = client.Moderate(server, communityID, action, target, c.identity)
+	}
+	if err != nil {
+		return strings.ReplaceAll(i18n.T(lang, "mod_cmd_failed"), "{error}", err.Error()), true
+	}
+	label := i18n.T(lang, action)
+	reply := strings.ReplaceAll(i18n.T(lang, "mod_cmd_applied"), "{action}", label)
+	return strings.ReplaceAll(reply, "{peer}", target[:min(8, len(target))]), true
 }
 
 func (c *Client) dedupByHash(hits []SearchHit) []SearchHit {
@@ -2233,10 +2464,11 @@ func (c *Client) startMultiDownload(name string, total int64, peers []string) {
 // searchQueryMin and searchQueryMax bound every search, local or from a peer.
 // An empty query used to return the whole library.
 const (
-	searchQueryMin = 2
-	searchQueryMax = 64
-	maxSearchHits  = 100
-	searchInterval = 5 * time.Second
+	searchQueryMin     = 2
+	searchQueryMax     = 64
+	maxSearchHits      = 100
+	maxDownloadSources = 8
+	searchInterval     = 5 * time.Second
 )
 
 // acceptSearchQuery keeps a short trimmed query.
@@ -2665,6 +2897,7 @@ func (c *Client) heartbeatLoop() {
 		c.refreshWallPosts()
 		c.refreshWordFilters()
 		c.refreshPeers()
+		c.retryChatDeliveries()
 		c.mu.RLock()
 		up := c.serverOK
 		c.mu.RUnlock()
@@ -2695,7 +2928,7 @@ func (c *Client) syncAllWalls() {
 func (c *Client) sendAllPresence() {
 	c.mu.RLock()
 	comms := append([]CommunityConfig(nil), c.config.Communities...)
-	endpoint := c.config.ListenAddr
+	endpoint := advertisedListenAddr(c.config.ListenAddr)
 	server := c.config.ServerURL
 	name := c.config.Nickname
 	c.mu.RUnlock()
@@ -2799,6 +3032,7 @@ func (c *Client) applyPeerEvents(cid string, page client.PeerEventPage) {
 			list = kept
 			continue
 		}
+		delete(c.relayMode, ev.PeerID)
 		found := false
 		for i := range list {
 			if list[i].PeerID != ev.PeerID {
@@ -2833,6 +3067,7 @@ func (c *Client) applyPeerEvents(cid string, page client.PeerEventPage) {
 			log.Printf("save config: %v", err)
 		}
 	}
+	c.autoConnectCommunity(cid)
 }
 
 func (c *Client) refreshPeers() {
@@ -2868,9 +3103,80 @@ func (c *Client) refreshPeers() {
 		if changed {
 			c.saveConfig()
 		}
+		c.autoConnectCommunity(comm.ID)
 	}
 	c.resumePending()
 	c.reassignStalled()
+}
+
+// autoConnectCommunity starts one outgoing connection for each newly online peer.
+func (c *Client) autoConnectCommunity(cid string) {
+	c.mu.RLock()
+	if c.identity == nil || c.config.ServerURL == "" {
+		c.mu.RUnlock()
+		return
+	}
+	var secret string
+	for _, comm := range c.config.Communities {
+		if comm.ID == cid {
+			secret = comm.Secret
+			break
+		}
+	}
+	peers := append([]PeerView(nil), c.peers[cid]...)
+	server := c.config.ServerURL
+	c.mu.RUnlock()
+	if secret == "" {
+		return
+	}
+	for _, peer := range peers {
+		// A stable ID ordering makes exactly one endpoint initiate each connection.
+		if peer.PeerID == "" || c.identity.ID > peer.PeerID || peer.Endpoint == "" {
+			continue
+		}
+		key := cid + "|" + peer.PeerID
+		c.mu.Lock()
+		_, connected := c.conns[peer.PeerID]
+		if connected || c.relayMode[peer.PeerID] || c.dialing[key] {
+			c.mu.Unlock()
+			continue
+		}
+		c.dialing[key] = true
+		c.mu.Unlock()
+		go c.connectPeer(cid, peer.PeerID, peer.Endpoint, secret, server, key)
+	}
+}
+
+// connectPeer establishes a direct link, then requests reciprocal dialing for relay fallback.
+func (c *Client) connectPeer(cid, peerID, endpoint, secret, server, key string) {
+	defer func() {
+		c.mu.Lock()
+		delete(c.dialing, key)
+		c.mu.Unlock()
+	}()
+	sec, err := client.DialPeer(endpoint, secret, c.identity, cid)
+	if err != nil {
+		c.mu.Lock()
+		c.relayMode[peerID] = true
+		c.mu.Unlock()
+		if signalErr := client.SendSignal(server, cid, peerID, "DIAL "+advertisedListenAddr(c.config.ListenAddr), c.identity); signalErr != nil {
+			log.Printf("automatic connection to %s failed; relay signal: %v", peerID[:8], signalErr)
+		}
+		return
+	}
+	c.mu.Lock()
+	if existing := c.conns[peerID]; existing != nil {
+		c.mu.Unlock()
+		sec.Close()
+		return
+	}
+	c.conns[peerID] = sec
+	delete(c.relayMode, peerID)
+	c.mu.Unlock()
+	log.Printf("automatic P2P connection established with %s in community %s", peerID[:8], cid[:8])
+	go c.sendPendingChatToPeer(peerID)
+	go c.resumePending()
+	go c.messageLoop(sec, peerID, cid)
 }
 
 func (c *Client) reassignStalled() {
@@ -3460,12 +3766,39 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 			Name  string   `json:"name"`
 			Size  int64    `json:"size"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
 			http.Error(w, "bad json", http.StatusBadRequest)
 			return
 		}
 		if len(req.Peers) > 1 {
-			c.startMultiDownload(req.Name, req.Size, req.Peers)
+			// Use only distinct, connected direct sources and cap fan-out so a
+			// crafted local request cannot create unbounded transfer workers.
+			c.mu.RLock()
+			seen := make(map[string]bool, len(req.Peers))
+			peers := make([]string, 0, min(len(req.Peers), maxDownloadSources))
+			for _, id := range req.Peers {
+				if id == "" || seen[id] || c.relayMode[id] {
+					continue
+				}
+				if _, connected := c.conns[id]; !connected {
+					continue
+				}
+				seen[id] = true
+				peers = append(peers, id)
+				if len(peers) == maxDownloadSources {
+					break
+				}
+			}
+			c.mu.RUnlock()
+			if len(peers) == 0 {
+				http.Error(w, "no connected direct sources", http.StatusServiceUnavailable)
+				return
+			}
+			if len(peers) > 1 {
+				c.startMultiDownload(req.Name, req.Size, peers)
+			} else {
+				c.startDownload(peers[0], req.Name, req.Size)
+			}
 		} else {
 			peer := req.Peer
 			if peer == "" && len(req.Peers) == 1 {
@@ -3582,6 +3915,7 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Community string `json:"community"`
 			Message   string `json:"message"`
+			Profile   string `json:"profile"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Message == "" {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -3632,21 +3966,28 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 		}
 		server := c.config.ServerURL
 		c.mu.RUnlock()
+		adminReply, adminCommand := c.runPeerActionCommand(cid, req.Message)
 		if !botCommand(req.Message) {
 			req.Message = c.maskChat(cid, req.Message)
 		}
 		var reply string
 		var commandRTT time.Duration
-		if cid == "" {
+		if adminCommand {
+			reply = adminReply
+		} else if cid == "" {
 			reply = c.localBot(lang, req.Message)
 		} else if name, claim := claimTarget(req.Message); claim && name != "" && !strings.EqualFold(name, commName) && !strings.EqualFold(name, cid) {
 			// The request is already bound to the open community. A different name must not claim it by surprise.
 			reply = i18n.Dict(lang)["claim_wrong_community"]
 		} else {
 			started := time.Now()
-			got, err := client.AskBot(server, cid, req.Message, lang, c.identity)
+			got, err := client.AskBotProfile(server, cid, req.Message, lang, req.Profile, c.identity)
 			commandRTT = time.Since(started)
 			if err != nil {
+				if req.Profile == "expert" {
+					http.Error(w, err.Error(), http.StatusBadGateway)
+					return
+				}
 				reply = c.localBot(lang, req.Message)
 				commandRTT = 0
 			} else {
@@ -3776,13 +4117,18 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 			c.mu.Lock()
 			c.relayMode[req.Peer] = true
 			c.mu.Unlock()
-			client.SendSignal(c.config.ServerURL, cid, req.Peer, "DIAL "+c.config.ListenAddr, c.identity)
+			if signalErr := client.SendSignal(c.config.ServerURL, cid, req.Peer, "DIAL "+advertisedListenAddr(c.config.ListenAddr), c.identity); signalErr != nil {
+				http.Error(w, fmt.Sprintf("direct failed (%v); relay signaling failed (%v)", err, signalErr), http.StatusBadGateway)
+				return
+			}
 			fmt.Fprintf(w, "direct failed (%v), switched to relay mode", err)
 			return
 		}
 		c.mu.Lock()
 		c.conns[req.Peer] = sec
+		delete(c.relayMode, req.Peer)
 		c.mu.Unlock()
+		go c.sendPendingChatToPeer(req.Peer)
 		go c.resumePending()
 		go c.messageLoop(sec, req.Peer, cid)
 		fmt.Fprint(w, "connected")
@@ -3889,18 +4235,39 @@ func (c *Client) signalLoop() {
 			}
 			for _, m := range msgs {
 				payload, _ := m["payload"].(string)
+				if strings.HasPrefix(payload, "RELAY ") {
+					from, _ := m["from"].(string)
+					encoded := strings.TrimPrefix(payload, "RELAY ")
+					ciphertext, decodeErr := base64.StdEncoding.DecodeString(encoded)
+					if decodeErr != nil {
+						log.Printf("invalid relay payload from %s", from[:8])
+						continue
+					}
+					plain, decryptErr := session.DecryptRelay(comm.Secret, comm.ID, ciphertext)
+					if decryptErr != nil {
+						log.Printf("could not decrypt relay payload from %s", from[:8])
+						continue
+					}
+					c.handleMessage(from, comm.ID, plain)
+					continue
+				}
 				if len(payload) > 5 && payload[:5] == "DIAL " {
 					endpoint := payload[5:]
+					from, _ := m["from"].(string)
 					log.Printf("received DIAL request to %s", endpoint)
 					sec, err := client.DialPeer(endpoint, comm.Secret, c.identity, comm.ID)
 					if err != nil {
 						log.Printf("dial back failed: %v", err)
+						c.mu.Lock()
+						c.relayMode[from] = true
+						c.mu.Unlock()
 						continue
 					}
-					from, _ := m["from"].(string)
 					c.mu.Lock()
 					c.conns[from] = sec
+					delete(c.relayMode, from)
 					c.mu.Unlock()
+					go c.sendPendingChatToPeer(from)
 					go c.resumePending()
 					go c.messageLoop(sec, from, comm.ID)
 				}
@@ -3965,6 +4332,9 @@ func main() {
 
 	if err := c.loadConfig(); err != nil && !os.IsNotExist(err) {
 		log.Printf("load config: %v", err)
+	}
+	if err := c.loadChatOutbox(); err != nil {
+		log.Printf("load pending chat messages: %v", err)
 	}
 	c.ensureDownloadDir()
 

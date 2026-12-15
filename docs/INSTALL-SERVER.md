@@ -37,6 +37,7 @@ Principaux champs :
 - `db` : chemin SQLite
 - `ollama_url` : vide = bot sans LLM (intégration expérimentale)
 - `ollama_model` : nom du modèle connu d’Ollama. Sans cette clé, le serveur prend `gemma4:e4b`. Un essai peut utiliser un petit modèle, par exemple `ministral-3:3b`. En production, `gemma4:e4b` convient, ou un modèle plus grand (jusqu’à environ 20 milliards de paramètres) dont la fenêtre de contexte couvre le prompt.
+- `ollama_expert_model` : tag de modèle présent dans Ollama, défini par l’administrateur et sélectionnable par un membre dans le chat privé du bot. Vide ou identique à `ollama_model`, le choix expert est désactivé.
 - `mod_level` : `off` | `warn` | `censor` | `ban`
 - `filter_words` : masquage des grossièretés dans les chats. Absent ou `true` l’active. `false` le coupe, sauf si le modérateur d’une communauté le rallume
 - `blocklist` : fichier local (format PeerGuardian ou texte)
@@ -51,7 +52,7 @@ Les variables d’environnement (surchargent le fichier) :
 - `F2F_MOD_PROMPT` — prompt de politique personnalisé
 - `F2F_BLOCKLIST`
 - `F2F_AUTO_BLUETACK=1`
-- `OLLAMA_URL`, `OLLAMA_MODEL`
+- `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_EXPERT_MODEL`
 
 Aucune option en ligne de commande n’est nécessaire (sauf `-config`).
 

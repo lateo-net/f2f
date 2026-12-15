@@ -17,6 +17,7 @@ type BotRequest struct {
 	PeerID      string `json:"peer_id"`
 	Message     string `json:"message"`
 	Language    string `json:"language,omitempty"`
+	Profile     string `json:"profile,omitempty"` // default or admin-configured expert
 	Timestamp   int64  `json:"timestamp"`
 	Signature   string `json:"signature"`
 	PublicKey   string `json:"public_key"`
@@ -25,7 +26,12 @@ type BotRequest struct {
 // AskBot sends a message to the permanent server-side assistant and returns its reply.
 // language is display-only (fr_FR or en_US) and is not covered by the signature.
 func AskBot(serverURL, communityID, message, language string, id *protocol.PeerIdentity) (string, error) {
-	return postBot(serverURL, communityID, message, language, id, 0)
+	return AskBotProfile(serverURL, communityID, message, language, "default", id)
+}
+
+// AskBotProfile requests the default model or the server's preconfigured expert model.
+func AskBotProfile(serverURL, communityID, message, language, profile string, id *protocol.PeerIdentity) (string, error) {
+	return postBot(serverURL, communityID, message, language, profile, id, 0)
 }
 
 // DropBotMemory asks the server to forget this peer's recent assistant turns.
@@ -34,7 +40,7 @@ func AskBot(serverURL, communityID, message, language string, id *protocol.PeerI
 func DropBotMemory(serverURL, communityID, language string, id *protocol.PeerIdentity) error {
 	var err error
 	for try := 0; try < 2; try++ {
-		_, err = postBot(serverURL, communityID, "/clear", language, id, 2*time.Second)
+		_, err = postBot(serverURL, communityID, "/clear", language, "default", id, 2*time.Second)
 		if err == nil {
 			return nil
 		}
@@ -44,7 +50,7 @@ func DropBotMemory(serverURL, communityID, language string, id *protocol.PeerIde
 
 // postBot signs one assistant request. A positive timeout bounds a dead server.
 // Zero uses the default client, which waits until the connection ends.
-func postBot(serverURL, communityID, message, language string, id *protocol.PeerIdentity, timeout time.Duration) (string, error) {
+func postBot(serverURL, communityID, message, language, profile string, id *protocol.PeerIdentity, timeout time.Duration) (string, error) {
 	ts := time.Now().Unix()
 	pubB64 := base64.StdEncoding.EncodeToString(id.PublicKey)
 	sig := id.Sign(communityID, id.ID, ts, []byte(message))
@@ -54,6 +60,7 @@ func postBot(serverURL, communityID, message, language string, id *protocol.Peer
 		PeerID:      id.ID,
 		Message:     message,
 		Language:    language,
+		Profile:     profile,
 		Timestamp:   ts,
 		Signature:   base64.StdEncoding.EncodeToString(sig),
 		PublicKey:   pubB64,

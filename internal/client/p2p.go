@@ -1,10 +1,12 @@
 package client
 
 import (
+	"bufio"
 	"crypto/ed25519"
 	"encoding/base64"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 
 	"f2f/internal/protocol"
@@ -45,17 +47,17 @@ func DialPeer(endpoint, communitySecret string, id *protocol.PeerIdentity, commu
 	}
 
 	// Read OK
-	buf := make([]byte, 256)
 	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	n, err := conn.Read(buf)
+	response, err := bufio.NewReader(conn).ReadString('\n')
 	if err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("handshake read: %w", err)
 	}
-	if string(buf[:n])[:2] != "OK" {
+	if !strings.HasPrefix(response, "OK ") {
 		conn.Close()
 		return nil, fmt.Errorf("bad handshake response")
 	}
+	conn.SetReadDeadline(time.Time{})
 
 	// Nonce exchange
 	localNonce, remoteNonce, err := session.ExchangeNonces(conn)
@@ -70,13 +72,11 @@ func DialPeer(endpoint, communitySecret string, id *protocol.PeerIdentity, commu
 // HandleHandshake reads a HELLO from an incoming connection and verifies it.
 // Returns the remote peer ID, public key and the community ID claimed.
 func HandleHandshake(conn net.Conn) (peerID string, pub ed25519.PublicKey, communityID string, err error) {
-	buf := make([]byte, 512)
 	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	n, err := conn.Read(buf)
+	line, err := bufio.NewReader(conn).ReadString('\n')
 	if err != nil {
 		return "", nil, "", err
 	}
-	line := string(buf[:n])
 	// Very simple parse: HELLO <community> <peerid> <pubb64> <ts> <sigb64>
 	var pubB64, sigB64 string
 	var ts int64
@@ -100,5 +100,6 @@ func HandleHandshake(conn net.Conn) (peerID string, pub ed25519.PublicKey, commu
 
 	// Reply
 	fmt.Fprintf(conn, "OK %s\n", peerID)
+	conn.SetReadDeadline(time.Time{})
 	return peerID, pub, communityID, nil
 }

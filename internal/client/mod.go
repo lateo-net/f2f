@@ -13,7 +13,7 @@ import (
 	"f2f/internal/protocol"
 )
 
-// Moderate asks the server to kick or ban a peer. Only the community creator can succeed.
+// Moderate asks the server to silence, kick, or ban a peer. Only the community creator can succeed.
 func Moderate(serverURL, communityID, action, target string, id *protocol.PeerIdentity) error {
 	ts := time.Now().Unix()
 	pubB64 := base64.StdEncoding.EncodeToString(id.PublicKey)

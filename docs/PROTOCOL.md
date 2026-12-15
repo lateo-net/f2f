@@ -33,7 +33,7 @@ Il ne stocke jamais le secret.
 | GET | `/v1/peers` | Liste des pairs de la communauté |
 | GET | `/v1/peer-events` | Attente (20 s au plus) des changements de présence : arrivée, départ, timeout, changement de pseudonyme ou d’adresse. `since` est le dernier `seq` reçu. `reset` demande de relire `/v1/peers`. Signature sur le payload `events`. |
 | POST/GET | `/v1/signal` | Signaling (DIAL, messages opaques). POST : corps 256 Kio au plus, file de 20 par destinataire. GET signé sur `signal-poll`. Une communauté inconnue renvoie une liste vide et n’est pas créée. |
-| POST | `/v1/relay` | Mode fallback (chat/mur uniquement). Corps 2 Mio au plus. Même file de 20. |
+| POST | `/v1/relay` | Mode fallback pour chat, messages privés et mur. Le destinataire doit être présent. Corps 2 Mio au plus. Même file de 20. |
 | POST | `/v1/mod` | Silence / kick / ban (créateur uniquement) |
 | POST | `/v1/community/leave` | Le pair signé quitte la communauté. S’il en est le créateur, le rôle est libéré. Son index de fichiers est retiré. |
 | POST | `/v1/community/transfer` | Le créateur signe `transfer\|{peer}` pour donner le rôle à un pair présent et non banni. |
@@ -49,6 +49,8 @@ Il ne stocke jamais le secret.
 
 Mur, relais, signal et index n’inscrivent pas un pair. Sans présence préalable la réponse est 403 `not a member`. Une clé bannie reçoit 403 `banned`. Une communauté déjà au plafond de clients reçoit 429 `community is full` pour un pair qui n’y est pas. L’identifiant annoncé doit être le SHA-256 de la clé publique, sinon 401. Les POST mur, relais et signal partagent un budget de 5 requêtes par seconde et par adresse, rafale de 40. Le budget de l’index (2/s, rafale 8) est un autre compteur. Le serveur ne lit pas le texte clair.
 
+`POST /v1/bot` accepte `profile` égal à `default` ou `expert`. Le profil expert n’est utilisable que si l’administrateur a configuré `ollama_expert_model` ; le client ne transmet jamais de nom de modèle. Une requête est limitée à 8 000 caractères. Le profil expert est limité à une génération par pair toutes les 30 secondes et une seule génération experte peut tourner à la fois sur le serveur. Les commandes bot ne consomment pas cette limite.
+
 ## 4. Chiffrement P2P
 
 1. Handshake : échange d’identités + nonces
@@ -56,6 +58,8 @@ Mur, relais, signal et index n’inscrivent pas un pair. Sans présence préalab
 3. Messages chiffrés en AES-256-GCM
 
 Le serveur ne participe pas au chiffrement P2P.
+
+Les messages CHAT et PM sont envoyés avec un identifiant aléatoire de livraison. Le destinataire les déduplique pendant une heure et accuse réception ; sans accusé, l’expéditeur les renvoie sur le lien direct ou par relais. Chaque client conserve au plus 1 000 livraisons en attente et 8 Mio, avec expiration après une heure. Le relais transporte les enveloppes chiffrées avec le secret de communauté. L’option locale persist_chat_outbox (désactivée par défaut) chiffre la file sur disque avec AES-GCM et une clé dérivée de la clé privée d’identité. Elle restaure les messages à remettre après un redémarrage, pas l’historique des conversations.
 
 ### Création de communauté
 
@@ -109,9 +113,11 @@ Le serveur journalise `hook {id} queued` ou `hook rejected`, jamais le jeton ni 
 
 Si la connexion directe entre pairs échoue :
 - Le client bascule en mode relay.
-- Chat et mur transitent par `/v1/relay`.
+- Chat, messages privés et mur sont chiffrés avec le secret de communauté, transitent par `/v1/relay`, puis sont récupérés lors du prochain sondage des signaux.
 - **Le partage de fichiers est désactivé**.
 - L’UI affiche un avertissement.
+
+Une adresse d’écoute wildcard (`0.0.0.0` ou `[::]`) est remplacée dans la présence par une adresse IPv4 d’interface locale, car une adresse wildcard ne peut pas servir de destination TCP.
 
 ## 7. Téléchargement multi-sources
 
