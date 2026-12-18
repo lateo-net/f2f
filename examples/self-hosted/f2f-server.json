@@ -20,5 +20,6 @@
   "blocklists": [
     "http://list.iblocklist.com/?list=ydxerpxkpcfqjaybcssw&fileformat=p2p&archiveformat=gz"
   ],
-  "ip_whitelist": []
+  "ip_whitelist": [],
+  "client_ports": []
 }

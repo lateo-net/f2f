@@ -14,7 +14,12 @@ import (
 )
 
 // MaxImageBytes is the largest single picture a template may embed.
-const MaxImageBytes = 400 * 1024
+// It matches the unpacked archive, so one picture can fill the theme.
+const MaxImageBytes = 1024 * 1024
+
+// MaxImageEdge is the largest side, in pixels, of one embedded picture.
+// The bound limits how much memory a decode can use.
+const MaxImageEdge = 8192
 
 // imageName matches a picture file the archive is allowed to carry.
 var imageName = regexp.MustCompile(`(?i)^[a-z0-9][a-z0-9._-]{0,48}\.(?:png|jpe?g|gif)$`)
@@ -83,7 +88,7 @@ func validImage(want string, raw []byte) error {
 	if err != nil || format != want {
 		return fmt.Errorf("unsupported image")
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 {
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > MaxImageEdge || cfg.Height > MaxImageEdge {
 		return fmt.Errorf("image dimensions")
 	}
 	if _, _, err = image.Decode(bytes.NewReader(raw)); err != nil {

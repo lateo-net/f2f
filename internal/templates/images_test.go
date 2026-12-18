@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"os"
 	"strings"
 	"testing"
 )
@@ -38,6 +39,26 @@ func zipBytes(t *testing.T, files map[string]string) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+// TestExtractRejectsANinthFile checks the archive entry cap.
+// Eight entries are the page, the stylesheet, the manifest, and five pictures.
+func TestExtractRejectsANinthFile(t *testing.T) {
+	files := map[string]string{
+		"index.html":    "<p>x</p>",
+		"style.css":     "body{}",
+		"template.json": "{}",
+	}
+	for i := 1; i <= 6; i++ {
+		files[string(rune('a'+i-1))+".png"] = string(tinyPNG(t))
+	}
+	if _, _, err := ExtractTemplate(zipBytes(t, files)); err == nil {
+		t.Fatal("nine files were accepted")
+	}
+	delete(files, "f.png")
+	if _, _, err := ExtractTemplate(zipBytes(t, files)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestExtractInlinesPNG(t *testing.T) {
@@ -94,5 +115,54 @@ func TestSanitizeAllowsImageTag(t *testing.T) {
 	}
 	if _, _, err := Sanitize("", `body{background:url("data:image/svg+xml;base64,PHN2Zz4=")}`); err == nil {
 		t.Fatal("svg data url was accepted")
+	}
+}
+
+// TestSanitizeAllowsReadingTags checks the tags a theme may use for a plate of text.
+// form stays rejected: a template must not submit.
+func TestSanitizeAllowsReadingTags(t *testing.T) {
+	html := `<fieldset><pre><code>index</code></pre><p><kbd>f2f</kbd> <samp>ok</samp></p></fieldset>`
+	if _, _, err := Sanitize(html, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Sanitize(`<fieldset><form></form></fieldset>`, ""); err == nil {
+		t.Fatal("form was accepted")
+	}
+}
+
+// TestExampleArchivesPassIngestion checks the local theme zips.
+// Extraction inlines each picture, and the sanitizer accepts the page.
+// The built-in dark theme stays separate from these archives.
+func TestExampleArchivesPassIngestion(t *testing.T) {
+	for _, path := range []string{
+		"../../examples/themes/gunnm.zip",
+		"../../examples/themes/asimov.zip",
+		"../../examples/themes/marc-aurele.zip",
+		"../../examples/themes/oiseau-du-temps.zip",
+		"../../examples/themes/enfance.zip",
+		"../../examples/themes/ichthus.zip",
+		"../../examples/themes/deftones.zip",
+		"../../examples/themes/tolkien.zip",
+		"../../examples/themes/army.zip",
+		"../../examples/themes/blade-runner.zip",
+	} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		html, css, err := ExtractTemplate(raw)
+		if err != nil {
+			t.Fatal(path, err)
+		}
+		inlined := strings.Contains(css, `url("data:image/png;base64,`) || strings.Contains(css, `url("data:image/jpeg;base64,`)
+		if html == "" || !inlined {
+			t.Fatal(path, "archive did not yield html and an inlined picture")
+		}
+		if _, _, err := Sanitize(html, css); err != nil {
+			t.Fatal(path, err)
+		}
+	}
+	if _, ok := Lookup("dark"); !ok {
+		t.Fatal("built-in dark theme missing")
 	}
 }

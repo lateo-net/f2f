@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -41,16 +42,18 @@ func (c *Client) probeServer() {
 		ok = resp.StatusCode >= 200 && resp.StatusCode < 300
 		if ok {
 			var info struct {
-				ReviewReported     bool   `json:"review_reported"`
-				IndexMemory        string `json:"index_memory"`
-				IndexMemoryPercent int    `json:"index_memory_percent"`
-				Ollama             bool   `json:"ollama"`
-				OllamaUp           bool   `json:"ollama_up"`
-				OllamaExpert       bool   `json:"ollama_expert"`
-				TermsSHA256        string `json:"terms_sha256"`
-				FilterWords        *bool  `json:"filter_words"`
+				ReviewReported     bool    `json:"review_reported"`
+				IndexMemory        string  `json:"index_memory"`
+				IndexMemoryPercent int     `json:"index_memory_percent"`
+				Ollama             bool    `json:"ollama"`
+				OllamaUp           bool    `json:"ollama_up"`
+				OllamaExpert       bool    `json:"ollama_expert"`
+				TermsSHA256        string  `json:"terms_sha256"`
+				FilterWords        *bool   `json:"filter_words"`
+				ClientPorts        [][]int `json:"client_ports"`
+				ThemesRev          string  `json:"themes_rev"`
 			}
-			json.NewDecoder(resp.Body).Decode(&info)
+			decodeErr := json.NewDecoder(resp.Body).Decode(&info)
 			review = info.ReviewReported
 			// A missing key is an older server: filtering stays on.
 			// A present false is the admin switch. A failed probe leaves the previous value.
@@ -67,6 +70,11 @@ func (c *Client) probeServer() {
 			c.filterWords = words
 			c.mu.Unlock()
 			c.noteTerms(raw, info.TermsSHA256)
+			// A body that did not decode leaves the previous port ranges in place.
+			if decodeErr == nil {
+				c.noteClientPorts(info.ClientPorts)
+				c.noteThemeRev(info.ThemesRev)
+			}
 			latency = time.Since(started)
 		} else {
 			detail = resp.Status
@@ -138,37 +146,42 @@ func (c *Client) refreshModerator() {
 }
 
 // templateCSS returns the extra stylesheet for the selected appearance.
-// light is the page itself. dark is the built-in skin. Any other id is loaded
-// from the server. A missing server or template yields an empty string.
+// light is the page itself. dark is the built-in skin. An uploaded theme
+// already retrieved is applied from the local copy, so choosing it does not
+// download the stylesheet again. The server is asked only when that copy is
+// missing. The download is then stored. A theme the server says is gone is
+// not applied. A later list or revision read drops a local copy the server
+// no longer has.
 func (c *Client) templateCSS(server, id string) string {
 	id = strings.TrimSpace(id)
 	if id == "" || id == "light" {
 		return ""
 	}
 	if b, ok := templates.Lookup(id); ok {
-		return strings.ReplaceAll(b.CSS, "</", "<\\/")
+		return escapeTemplateCSS(b.CSS)
 	}
-	if server == "" {
+	if cached, ok := loadCachedTemplate(id); ok {
+		return escapeTemplateCSS(cached.CSS)
+	}
+	tpl, code, err := c.fetchRemoteTemplate(server, id)
+	if err == nil && code == http.StatusOK {
+		if storeErr := storeCachedTemplate(id, tpl.Name, tpl.CSS, ""); storeErr != nil {
+			log.Printf("template cache: %v", storeErr)
+			if _, clean, sanErr := templates.Sanitize("", tpl.CSS); sanErr == nil {
+				return escapeTemplateCSS(clean)
+			}
+			return ""
+		}
+		if cached, ok := loadCachedTemplate(id); ok {
+			return escapeTemplateCSS(cached.CSS)
+		}
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(server, "/")+"/v1/template?id="+url.QueryEscape(id), nil)
-	if err != nil {
+	if code == http.StatusNotFound {
+		dropCachedTemplate(id)
 		return ""
 	}
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return ""
-	}
-	defer resp.Body.Close()
-	var tpl struct {
-		CSS string `json:"css"`
-	}
-	if json.NewDecoder(resp.Body).Decode(&tpl) != nil {
-		return ""
-	}
-	return strings.ReplaceAll(tpl.CSS, "</", "<\\/")
+	return ""
 }
 
 // renderHome writes the tabbed local interface.
@@ -187,7 +200,9 @@ func (c *Client) renderHome(w http.ResponseWriter) {
 		return
 	}
 	page := strings.ReplaceAll(homePage, "__TEXTS__", string(texts))
-	page = strings.ReplaceAll(page, "__EXTRA_CSS__", c.templateCSS(server, tplID))
+	css := c.templateCSS(server, tplID)
+	c.noteTemplateStamp(tplID, css)
+	page = strings.ReplaceAll(page, "__EXTRA_CSS__", css)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	io.WriteString(w, page)
 }
@@ -284,6 +299,7 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"self":                 c.identity.ID,
 		"language":             c.config.Language,
 		"template_id":          c.config.TemplateID,
+		"template_stamp":       c.templateStamp,
 		"git_remote":           c.config.GitRemote,
 		"git_branch":           c.config.GitBranch,
 		"download_dir":         c.config.DownloadDir,
@@ -316,6 +332,7 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"search_status":        c.searchStatus,
 		"terms_text":           c.termsText,
 		"terms_pending":        c.termsPending(),
+		"reports":              c.reportState(),
 	})
 }
 
@@ -445,7 +462,8 @@ func (c *Client) handleSetLanguage(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleTemplateList returns the appearances the server offers.
-// light and dark are always included, even when the server cannot be reached.
+// light and dark are always included. When the server cannot be reached,
+// themes this client already retrieved stay in the list.
 func (c *Client) handleTemplateList(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "GET only", http.StatusMethodNotAllowed)
@@ -453,10 +471,15 @@ func (c *Client) handleTemplateList(w http.ResponseWriter, r *http.Request) {
 	}
 	fromServer := false
 	var remote []map[string]string
+	history := map[string][]templates.Upload{}
+	reported := []string{}
+	themeReports := []templateReportLine{}
 	c.mu.RLock()
 	server := strings.TrimRight(c.config.ServerURL, "/")
+	moderator := c.moderator
 	c.mu.RUnlock()
 	if server != "" {
+		c.noteTemplateListRequest()
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server+"/v1/templates", nil)
@@ -466,23 +489,158 @@ func (c *Client) handleTemplateList(w http.ResponseWriter, r *http.Request) {
 				if resp.StatusCode == http.StatusOK {
 					var body struct {
 						Templates []map[string]string `json:"templates"`
+						History   json.RawMessage     `json:"history"`
+						Reported  []string            `json:"reported"`
 					}
-					if json.NewDecoder(resp.Body).Decode(&body) == nil {
+					// The list is names, upload lines, and reported theme ids.
+					// A bound stops a huge body from being kept for the tooltip.
+					if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body) == nil {
 						remote = body.Templates
+						history = clipTemplateHistory(body.History)
+						reported = clipReportedIDs(body.Reported)
 						fromServer = true
 					}
 				}
 			}
 		}
 	}
+	if !fromServer {
+		remote = listCachedTemplates()
+	}
+	shown, replace := templates.Collapse(remote)
+	if fromServer {
+		c.askTemplateDrops(server, replace)
+		c.rememberListedTemplates(server, shown)
+		themeReports = c.fetchTemplateReports(server, moderator)
+	}
+	if themeReports == nil {
+		themeReports = []templateReportLine{}
+	}
+	merged := templates.Merge(shown)
+	for i := range merged {
+		merged[i]["name"] = templates.CapitalizeName(merged[i]["name"])
+		// Only a signed peer id is the user who uploaded the theme.
+		if !templateUploaderID(merged[i]["uploader"]) {
+			merged[i]["uploader"] = ""
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
-		"templates":   templates.Merge(remote),
-		"from_server": fromServer,
+		"templates":     merged,
+		"from_server":   fromServer,
+		"replaced":      replace,
+		"history":       history,
+		"reported":      reported,
+		"theme_reports": themeReports,
 	})
 }
 
+// clipTemplateHistory keeps the last uploads of each theme name.
+// A line is the template id, the time, and add or update. A stylesheet is
+// never accepted here. A list of bare times has no id, so it is dropped.
+func clipTemplateHistory(raw json.RawMessage) map[string][]templates.Upload {
+	out := map[string][]templates.Upload{}
+	if len(raw) == 0 || string(raw) == "null" {
+		return out
+	}
+	var objects map[string][]templates.Upload
+	if json.Unmarshal(raw, &objects) != nil {
+		return out
+	}
+	names := make([]string, 0, len(objects))
+	for name := range objects {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if len(out) >= 256 {
+			break
+		}
+		label := templates.CapitalizeName(name)
+		if label == "" || len(label) > 200 {
+			continue
+		}
+		var kept []templates.Upload
+		for _, row := range objects[name] {
+			if !templates.ValidTemplateID(row.ID) || !templates.ValidUploadOp(row.Op) || row.At <= 0 || row.At > 4_000_000_000 {
+				continue
+			}
+			kept = append(kept, templates.Upload{ID: row.ID, At: row.At, Op: row.Op})
+			if len(kept) >= templates.TemplateHistoryCap {
+				break
+			}
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		out[label] = kept
+	}
+	return out
+}
+
+// askTemplateDrops tells the server to delete older copies of one theme name.
+// The same set is sent once. When the selected appearance is one of those
+// older copies, the selection moves to the copy that is kept.
+func (c *Client) askTemplateDrops(server string, replace map[string]string) {
+	if len(replace) == 0 || server == "" {
+		return
+	}
+	ids := make([]string, 0, len(replace))
+	for id := range replace {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	key := strings.Join(ids, ",")
+	c.mu.Lock()
+	if c.templateDropKey == key {
+		c.mu.Unlock()
+		return
+	}
+	needSave := false
+	if keep, ok := replace[c.config.TemplateID]; ok && keep != "" && keep != c.config.TemplateID {
+		c.config.TemplateID = keep
+		needSave = true
+	}
+	c.mu.Unlock()
+	if needSave {
+		if err := c.saveConfig(); err != nil {
+			log.Printf("template selection: %v", err)
+		}
+	}
+	body, err := json.Marshal(map[string]any{"drop": ids})
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server+"/v1/templates/drop", bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		log.Printf("template drop: %v", err)
+		return
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode == http.StatusTooManyRequests {
+		log.Printf("template drop: %s", resp.Status)
+		return
+	}
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("template drop: %s", resp.Status)
+	}
+	c.mu.Lock()
+	c.templateDropKey = key
+	c.mu.Unlock()
+}
+
 // handleSetTemplate stores the optional appearance id.
+// An uploaded theme is accepted when this client already has its stylesheet,
+// or when the server can still provide it. A missing server does not block
+// a theme that was already retrieved.
 func (c *Client) handleSetTemplate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -495,8 +653,20 @@ func (c *Client) handleSetTemplate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	id := strings.TrimSpace(req.ID)
+	if id == "" {
+		id = "light"
+	}
+	if id != "light" && id != "dark" && !templates.ValidTemplateID(id) {
+		http.Error(w, "identifiant invalide", http.StatusBadRequest)
+		return
+	}
+	if !c.ensureTemplateAvailable(id) {
+		http.Error(w, "thème indisponible", http.StatusConflict)
+		return
+	}
 	c.mu.Lock()
-	c.config.TemplateID = strings.TrimSpace(req.ID)
+	c.config.TemplateID = id
 	c.mu.Unlock()
 	if err := c.saveConfig(); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -730,6 +900,28 @@ func (c *Client) handleWallDelete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleWallIgnore dismisses the reports of one post and leaves the post.
+// Only the moderator of that community may ask. A new report lists it again.
+func (c *Client) handleWallIgnore(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Community string `json:"community"`
+		TS        int64  `json:"ts"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.Community == "" || req.TS == 0 {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if err := c.ignoreWallReport(req.Community, req.TS); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // handleWallOlder asks the server for the wall and shows one older page
 // in front of the messages already on screen.
 func (c *Client) handleWallOlder(w http.ResponseWriter, r *http.Request) {
@@ -761,17 +953,54 @@ const homePage = `<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>f2f</title>
+<link rel="icon" href="/f2f_alt.png" type="image/png">
 <style>
 :root { color-scheme: light; }
 body { font-family: system-ui, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; max-width: 1080px; margin: 1.2rem auto 3rem; padding: 0 1rem; background: #f4f5f7; color: #1c1c1c; }
 body.chat-view { margin-bottom: 1rem; }
 h1 { margin-bottom: .2rem; }
 .topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .35rem .75rem; margin-bottom: .2rem; }
-.topbar h1 { margin: 0; }
-#terms-open { flex: none; margin: 0; }
-#terms-box { position: fixed; inset: 0; z-index: 90; background: rgba(28, 28, 28, .45); display: flex; align-items: center; justify-content: center; padding: 1rem; }
+/* The mark is part of the page. Theme CSS is injected later and can recolor
+   the title, but this rule keeps the picture on screen for light, dark, and
+   every uploaded stylesheet. */
+/* 1.65em is the heading's own font size, a little taller than the letters.
+   The negative margin uses the page's top gap so the row does not drop. */
+.topbar h1.brand { display: flex; align-items: center; gap: .4em; margin: -.8rem 0 0; line-height: 1; }
+.topbar h1.brand img { display: block !important; width: 1.65em !important; height: 1.65em !important; flex: none; border-radius: .35em; object-fit: contain; visibility: visible !important; opacity: 1 !important; }
+.topbar-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
+.topbar-user, .topbar-admin { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+/* A group with no visible button must not shift Conditions. */
+.topbar-user:not(:has(button:not([hidden]))),
+.topbar-admin:not(:has(button:not([hidden]))) { display: none; }
+.topbar-admin:has(button:not([hidden])) { margin-right: .75rem; }
+#terms-open, #reports-open { flex: none; margin: 0; }
+#terms-box, #reports-box { position: fixed; inset: 0; z-index: 90; background: rgba(28, 28, 28, .45); display: flex; align-items: center; justify-content: center; padding: 1rem; }
 .terms-card { background: #fff; color: #1c1c1c; width: min(100%, 40rem); max-height: min(80vh, 36rem); overflow: auto; border-radius: 10px; padding: 1rem 1.1rem; box-sizing: border-box; }
+/* The report list scrolls. The cross stays in the header, so closing does not
+   require reaching the bottom of a long list. */
+#reports-box .terms-card { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+#reports-box .dialog-bar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex: none; padding: .85rem 1rem .7rem; border-bottom: 1px solid color-mix(in srgb, currentColor 16%, transparent); }
+#reports-box .dialog-bar h2 { margin: 0; }
+#reports-box .dialog-x { flex: none; width: 2rem; height: 2rem; margin: 0; padding: 0; display: inline-flex; align-items: center; justify-content: center; font-size: 1.35rem; line-height: 1; background: transparent; color: inherit; border-color: color-mix(in srgb, currentColor 35%, transparent); }
 #terms-text { white-space: pre-wrap; word-break: break-word; margin: .4rem 0 .8rem; }
+#reports-list { word-break: break-word; margin: 0; overflow: auto; min-height: 0; flex: 1 1 auto; padding: .35rem 1.1rem .9rem; }
+#reports-list h3 { font-size: 1rem; margin: .85rem 0 .15rem; }
+#reports-list h3:first-child { margin-top: .2rem; }
+#reports-list h4 { font-size: .92rem; margin: .45rem 0 .05rem; font-weight: 650; }
+#reports-list details { border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent); padding: .35rem 0 .5rem; }
+#reports-list summary { cursor: pointer; }
+#reports-list summary .report-head { display: inline-flex; gap: .55rem; align-items: center; vertical-align: middle; }
+#reports-list summary .avatar { width: 1.7rem; height: 1.7rem; font-size: .65rem; }
+#reports-list .report-body { margin: .45rem 0 0 1.35rem; }
+#reports-list .poster { display: flex; align-items: center; gap: .55rem; margin: 0 0 .45rem; font-weight: 650; }
+#reports-list .poster .avatar { width: 1.7rem; height: 1.7rem; font-size: .65rem; }
+#reports-list .poster.unknown { font-weight: 450; }
+#reports-list .skin-name { margin: .2rem 0 .45rem; font-weight: 650; }
+#reports-list .skin-swatch { position: relative; margin: .2rem 0 .45rem; border-radius: 8px; overflow: hidden; }
+#reports-list .skin-swatch img { display: block; width: 100%; height: auto; }
+#reports-list .skin-swatch span { position: absolute; left: .7rem; right: .7rem; bottom: .55rem; font-weight: 650; text-shadow: 0 1px 2px rgba(0, 0, 0, .65); }
+#reports-list .skin-swatch.plain { min-height: 6rem; aspect-ratio: 16 / 9; display: flex; align-items: flex-end; padding: .55rem .7rem; }
+#reports-list .skin-swatch.plain span { position: static; }
 h2 { margin: 0 0 .4rem; font-size: 1.15rem; }
 .help { color: #333; line-height: 1.45; margin: .3rem 0 .8rem; }
 #git-status { white-space: pre-line; }
@@ -798,11 +1027,15 @@ h2 { margin: 0 0 .4rem; font-size: 1.15rem; }
 button.info { position: relative; width: 1.25rem; height: 1.25rem; padding: 0; margin: 0 .15rem; border-radius: 50%; border: 1px solid #9aa3b2; background: #f4f6f8; color: #333; font-size: .75rem; line-height: 1.15rem; vertical-align: middle; cursor: help; }
 /* Fixed so a bubble is not clipped by .chat (overflow hidden) or the viewport edge. */
 #tip { position: fixed; z-index: 80; box-sizing: border-box; max-width: min(22rem, calc(100vw - 16px)); margin: 0; padding: .6rem .75rem; background: #1c1c1c; color: #f4f5f7; border: 1px solid #d7dbe3; border-radius: 8px; font-size: .85rem; font-weight: 400; line-height: 1.45; text-align: left; white-space: pre-wrap; overflow-wrap: break-word; overflow: auto; box-shadow: 0 8px 24px rgba(0,0,0,.28); }
-nav.tabs { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: 1rem; }
+nav.tabs { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .35rem; }
 nav.tabs button { background: #e6e8ec; color: #1c1c1c; border: 1px solid #d0d4dc; border-radius: 999px; padding: .45rem .9rem; cursor: pointer; }
 nav.tabs button[aria-selected="true"] { background: #0b57d0; color: white; border-color: #0b57d0; }
 section.card { background: white; border: 1px solid #e1e4ea; border-radius: 10px; padding: 1rem 1.1rem; margin: 0 0 .9rem; }
 label { display: block; margin: .35rem 0; }
+.template-choice { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem; }
+.template-choice > label { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem; margin: 0; width: auto; }
+.template-choice select { margin: 0; }
+#template-history { cursor: help; border-bottom: 1px dotted currentColor; }
 input, select, button { padding: .4rem .6rem; margin: .15rem .15rem .15rem 0; font: inherit; }
 /* Example path on the disabled backup row. A span, not an input: a locked input can
    still show a value the browser restored, which would hide the local path. */
@@ -851,7 +1084,7 @@ button.pick { border-bottom: none; padding-bottom: .2rem; }
 .msg .who, .post .who { display: inline-flex; align-items: baseline; gap: .4rem; max-width: 100%; margin: 0 0 .35rem; padding: .12rem .55rem; border: 1px solid #c5ceda; border-radius: 999px; background: #e8edf5; color: #1a2332; font-size: .82rem; font-weight: 650; }
 .msg .who time, .post .who time { font-weight: 450; color: #4d5968; font-size: .78rem; }
 .msg .text { white-space: pre-wrap; word-break: break-word; }
-.msg .text.rich { white-space: normal; }
+.msg .text.rich, #reports-list .text.rich { white-space: normal; }
 .rich h1, .rich h2, .rich h3, .rich h4, .rich h5, .rich h6 { margin: .45rem 0 .15rem; line-height: 1.3; font-weight: 650; }
 .rich h1 { font-size: 1.15rem; }
 .rich h2 { font-size: 1.05rem; }
@@ -941,6 +1174,7 @@ button.copy-code { position: absolute; top: .3rem; right: .3rem; }
 .doc th, .doc td { border: 1px solid rgba(127, 127, 127, .45); border-color: color-mix(in srgb, currentColor 35%, transparent); padding: .25rem .45rem; vertical-align: top; }
 .doc blockquote { margin: .6rem 0; padding-left: .7rem; border-left: 3px solid rgba(127, 127, 127, .55); border-left-color: color-mix(in srgb, currentColor 40%, transparent); }
 .doc img { max-width: 100%; height: auto; }
+.doc img[src$="f2f_alt.png"] { width: 8rem; height: auto; }
 .doc a { text-decoration: underline; }
 #docs-pick { width: min(100%, 32rem); }
 .bar { height: 8px; background: #e6e8ec; border-radius: 99px; margin: .25rem 0; }
@@ -951,7 +1185,59 @@ ul.plain { padding-left: 1.1rem; }
 .hook label { display: inline; margin: 0; }
 .hook-url { word-break: break-all; }
 #mod-prompt { width: min(100%, 36rem); min-height: 8rem; resize: vertical; font: inherit; box-sizing: border-box; display: block; }
-#notice { min-height: 1.2rem; color: #0b57d0; }
+/* The notice sits between the tabs and the panel. A hidden banner takes no
+   space, so the tabs stay close to the content. A filled notice is a banner:
+   warnings stay readable even when a theme recolors links. The cross on the
+   right hides the banner. A confirmation also hides itself after a few seconds. */
+#notice { min-height: 0; margin: 0; }
+#notice:not([hidden]) {
+  display: flex;
+  align-items: flex-start;
+  gap: .65rem;
+  margin: .25rem 0 .55rem;
+  padding: .4rem .4rem .4rem .75rem;
+  border-radius: 8px;
+  border: 1px solid #b45309;
+  border-left-width: 4px;
+  background: #fff7ed;
+  color: #7c2d12 !important;
+  font-weight: 650;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+#notice-text { flex: 1 1 auto; min-width: 0; padding: .1rem 0; }
+/* The cross stays at the far right and keeps the banner color, including
+   when a theme restyles ghost buttons. */
+#notice button.notice-x {
+  flex: none;
+  width: 1.7rem;
+  height: 1.7rem;
+  margin: 0;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.25rem;
+  font-weight: 650;
+  line-height: 1;
+  background: transparent !important;
+  color: inherit !important;
+  border: 1px solid color-mix(in srgb, currentColor 40%, transparent) !important;
+  border-radius: 6px;
+  cursor: pointer;
+}
+#notice.notice-ok:not([hidden]) {
+  border-color: #2f6f4e;
+  background: #eef8f1;
+  color: #14532d !important;
+  font-weight: 600;
+}
+#notice.notice-info:not([hidden]) {
+  border-color: #0b57d0;
+  background: #eef4ff;
+  color: #0b3a82 !important;
+  font-weight: 600;
+}
 .split { display: grid; grid-template-columns: 1fr 1fr; gap: .8rem; }
 @media (max-width: 760px) {
   .chat { grid-template-columns: 1fr; }
@@ -963,8 +1249,14 @@ ul.plain { padding-left: 1.1rem; }
 </head>
 <body>
 <div class="topbar">
-<h1>f2f</h1>
+<h1 class="brand"><img class="mark" src="/f2f_alt.png" alt="" width="53" height="53">f2f</h1>
+<div class="topbar-actions">
+<div class="topbar-admin"></div>
+<div class="topbar-user">
+<button type="button" class="ghost" id="reports-open" hidden data-t="reports_open" data-tip-key="reports_help"></button>
 <button type="button" class="ghost" id="terms-open" hidden data-t="terms_open" data-tip-key="terms_help"></button>
+</div>
+</div>
 </div>
 <div class="status-row">
   <p id="banner" class="banner wait"></p>
@@ -985,6 +1277,15 @@ ul.plain { padding-left: 1.1rem; }
     </p>
   </div>
 </div>
+<div id="reports-box" hidden>
+  <div class="terms-card" role="dialog" aria-modal="true" aria-labelledby="reports-title">
+    <div class="dialog-bar">
+      <h2 id="reports-title" data-t="reports_title"></h2>
+      <button type="button" class="ghost dialog-x" id="reports-close" data-tip-key="reports_close">×</button>
+    </div>
+    <div id="reports-list"></div>
+  </div>
+</div>
 <p id="index-memory" class="banner wait" hidden></p>
 <nav class="tabs" role="tablist">
   <button type="button" role="tab" data-tab="wall" data-t="tab_wall"></button>
@@ -994,7 +1295,10 @@ ul.plain { padding-left: 1.1rem; }
   <button type="button" role="tab" data-tab="settings" data-t="tab_settings"></button>
   <button type="button" role="tab" data-tab="docs" data-t="tab_docs"></button>
 </nav>
-<p id="notice" class="help"></p>
+<div id="notice" hidden>
+  <span id="notice-text"></span>
+  <button type="button" class="ghost notice-x" id="notice-close" data-tip-key="notice_close">×</button>
+</div>
 
 <section id="panel-settings" class="panel" hidden>
   <h2><span data-t="tab_settings"></span> <button type="button" class="info" data-tip-key="settings_help">i</button></h2>
@@ -1023,12 +1327,17 @@ ul.plain { padding-left: 1.1rem; }
   <details class="dropdown" data-section="template">
     <summary><span data-t="template"></span> <button type="button" class="info" data-tip-key="appearance_help">i</button></summary>
     <div class="dropdown-body">
-      <label><span data-t="template"></span> <button type="button" class="info" data-tip-key="template_list_help">i</button>
-        <select id="template-id">
-          <option value="light">light</option>
-          <option value="dark">dark</option>
-        </select>
-      </label>
+      <div class="template-choice">
+        <label><span data-t="template"></span> <button type="button" class="info" data-tip-key="template_list_help">i</button>
+          <select id="template-id">
+            <option value="light">light</option>
+            <option value="dark">dark</option>
+          </select>
+        </label>
+        <span id="template-history" tabindex="0" data-t="template_history" data-tip="" hidden></span>
+        <button type="button" class="ghost" id="template-report" hidden data-t="template_report" data-tip-key="template_report_help"></button>
+        <button type="button" class="ghost" id="template-remove" hidden data-t="template_remove" data-tip-key="template_remove_help"></button>
+      </div>
       <p id="template-status" class="meta"></p>
       <form id="form-archive">
         <input name="tname" data-ph="name" required>
@@ -1348,6 +1657,7 @@ function applyTexts() {
     el.setAttribute('aria-label', v);
     el.removeAttribute('title');
   });
+  refreshTemplateHistory();
 }
 // placeTip keeps the help bubble inside the window: below the control when
 // there is room, otherwise above, then shifted left so it never runs off the side.
@@ -1429,11 +1739,18 @@ document.addEventListener('focusin', function (ev) {
 });
 document.addEventListener('focusout', function () { hideTipSoon(); });
 var termsRead = false;
+var reportsOpen = false;
 document.addEventListener('keydown', function (ev) {
   if (ev.key !== 'Escape') return;
   hideTipNow();
   var pop = document.getElementById('emoji-pop');
   if (pop) pop.hidden = true;
+  if (reportsOpen) {
+    reportsOpen = false;
+    resetReportWindow();
+    paintReports();
+    return;
+  }
   var box = document.getElementById('terms-box');
   var acceptBtn = document.getElementById('terms-accept');
   if (box && !box.hidden && acceptBtn && acceptBtn.hidden) {
@@ -1443,7 +1760,41 @@ document.addEventListener('keydown', function (ev) {
 });
 window.addEventListener('scroll', function (ev) { if (ev.target !== tipEl) hideTipNow(); }, true);
 window.addEventListener('resize', hideTipNow);
-function notice(text) { document.getElementById('notice').textContent = text || ''; }
+// noticeHold is how long a confirmation stays before it hides itself.
+// A warning stays until the close button.
+var noticeTimer = 0;
+var noticeHold = 5000;
+// notice shows one message between the tabs and the panel.
+// An empty text hides the banner. kind is ok, info, or warn. Anything else
+// is a warning, so an error stays visible without a separate call.
+// The text goes in #notice-text so the close button stays in the banner.
+// A confirmation hides itself after noticeHold. A warning or a hint stays
+// until the close button. A new message cancels the previous timer.
+function notice(text, kind) {
+  var el = document.getElementById('notice');
+  var body = document.getElementById('notice-text');
+  if (noticeTimer) {
+    clearTimeout(noticeTimer);
+    noticeTimer = 0;
+  }
+  body.textContent = text || '';
+  el.className = '';
+  el.removeAttribute('role');
+  if (!text) {
+    el.hidden = true;
+    return;
+  }
+  if (kind !== 'ok' && kind !== 'info') kind = 'warn';
+  el.className = 'notice-' + kind;
+  el.setAttribute('role', kind === 'warn' ? 'alert' : 'status');
+  el.hidden = false;
+  if (kind === 'ok') noticeTimer = setTimeout(closeNotice, noticeHold);
+}
+// closeNotice hides the banner. The next notice() call shows a new message.
+function closeNotice() {
+  notice('');
+}
+document.getElementById('notice-close').addEventListener('click', closeNotice);
 function currentCommunity() {
   var sel = document.getElementById('ctx-community');
   return sel ? sel.value : '';
@@ -2374,7 +2725,7 @@ function legacyCopy(text) {
 }
 function copyText(text) {
   text = String(text == null ? '' : text);
-  function ok() { notice(T.copied || ''); }
+  function ok() { notice(T.copied || '', 'ok'); }
   function fail() { notice(T.copy_failed || ''); }
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(text).then(ok, function () { if (legacyCopy(text)) ok(); else fail(); });
@@ -2654,28 +3005,138 @@ function paintSearch() {
 }
 let templateList = [];
 let templatesFor = null;
+let templateReplace = {};
+let templateHistory = {};
+let templateReported = {};
+let templateThemeReports = [];
+// templateWhen formats one upload time in the language of this page.
+function templateWhen(ts) {
+  var n = Number(ts);
+  if (!isFinite(n) || n <= 0) return '';
+  var d = new Date(n * 1000);
+  if (isNaN(d.getTime())) return '';
+  var lang = (state && state.language) === 'en_US' ? 'en-US' : 'fr-FR';
+  try {
+    return d.toLocaleString(lang, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  } catch (e) {
+    return '';
+  }
+}
+// templateHistoryLine renders one upload as "id date add" or "id date update".
+function templateHistoryLine(row) {
+  if (!row || typeof row !== 'object') return '';
+  var id = String(row.id || '');
+  var when = templateWhen(row.at);
+  var op = row.op === 'update' ? 'update' : (row.op === 'add' ? 'add' : '');
+  if (!id || !when || !op) return '';
+  return id + ' ' + when + ' ' + op;
+}
+// refreshTemplateHistory fills the tooltip beside the theme list.
+// The word is shown for an uploaded theme. light and dark are included
+// with the client, so the control stays hidden. At most 25 lines, newest first.
+function refreshTemplateHistory() {
+  var el = document.getElementById('template-history');
+  if (!el) return;
+  var sel = document.getElementById('template-id');
+  var id = sel ? sel.value : '';
+  el.hidden = id === 'light' || id === 'dark' || !id;
+  if (el.hidden) {
+    el.dataset.tip = '';
+    if (tipAnchor === el) hideTipNow();
+    return;
+  }
+  var current = null;
+  (templateList || []).forEach(function (t) {
+    if (t.id === id) current = t;
+  });
+  var name = current ? (current.name || '') : '';
+  var rows = (templateHistory && templateHistory[name]) || [];
+  var lines = [];
+  for (var i = 0; i < rows.length && lines.length < 25; i++) {
+    var line = templateHistoryLine(rows[i]);
+    if (line) lines.push(line);
+  }
+  if (!lines.length && current && current.created_at) {
+    var fallback = templateHistoryLine({id: current.id, at: current.created_at, op: 'add'});
+    if (fallback) lines.push(fallback);
+  }
+  el.dataset.tip = lines.length ? lines.join('\n') : (T.template_history_empty || '');
+  if (tipAnchor === el && tipEl && !tipEl.hidden) placeTip(el);
+}
+// refreshTemplateReports shows Signaler on an uploaded theme, and Supprimer
+// only for a moderator when that theme has already been reported.
+// light and dark stay. The server repeats both checks.
+function refreshTemplateReports() {
+  var report = document.getElementById('template-report');
+  var remove = document.getElementById('template-remove');
+  var sel = document.getElementById('template-id');
+  var id = sel ? sel.value : '';
+  var uploaded = !!id && id !== 'light' && id !== 'dark';
+  if (report) report.hidden = !uploaded;
+  if (remove) remove.hidden = !(uploaded && state && state.moderator && !!templateReported[id]);
+}
+function templateFault(text) {
+  var msg = String(text || '').trim();
+  if (msg === 'not reported') return T.template_not_reported || msg;
+  if (msg === 'not moderator') return T.template_not_moderator || msg;
+  return msg;
+}
+function reportTemplate(id) {
+  if (!id || id === 'light' || id === 'dark') return;
+  postJSON('/template-report', {id: id}).then(function () {
+    notice(T.template_reported || '', 'ok');
+    loadTemplates(true);
+  }).catch(function (e) { notice(templateFault(e.message)); });
+}
+function removeTemplate(id) {
+  if (!id || id === 'light' || id === 'dark') return;
+  if (!window.confirm(T.template_remove_confirm || '')) return;
+  postJSON('/template-remove', {id: id}).then(function () {
+    notice(T.template_removed || '', 'ok');
+    if (state && state.template_id === id) location.reload();
+    else loadTemplates(true);
+  }).catch(function (e) { notice(templateFault(e.message)); });
+}
+function ignoreTemplate(id) {
+  if (!id || id === 'light' || id === 'dark') return;
+  postJSON('/template-ignore', {id: id}).then(function () {
+    notice(T.report_ignored || '', 'ok');
+    loadTemplates(true);
+  }).catch(function (e) { notice(templateFault(e.message)); });
+}
 function paintTemplateSelect() {
   var sel = document.getElementById('template-id');
   if (!sel || sel.dataset.hold === '1' || document.activeElement === sel) return;
   var items = (templateList || []).map(function (t) { return {value: t.id, label: t.name || t.id}; });
-  if (!items.length) items = [{value: 'light', label: 'light'}, {value: 'dark', label: 'dark'}];
+  if (!items.length) items = [{value: 'light', label: 'Light'}, {value: 'dark', label: 'Dark'}];
   syncSelect(sel, items, false);
   var want = (state && state.template_id) || 'light';
+  if (templateReplace[want]) want = templateReplace[want];
   var values = Array.prototype.map.call(sel.options, function (o) { return o.value; });
   if (values.indexOf(want) >= 0) sel.value = want;
+  refreshTemplateHistory();
+  refreshTemplateReports();
 }
 async function loadTemplates(force) {
   var url = (state && state.server_url) || '';
-  if (!force && templatesFor === url) return;
+  var mark = url + '|' + (state && state.moderator ? '1' : '0');
+  if (!force && templatesFor === mark) return;
   try {
     var r = await fetch('/templates');
     if (!r.ok) return;
     var d = await r.json();
-    templatesFor = url;
+    templatesFor = mark;
     templateList = d.templates || [];
+    templateReplace = d.replaced || {};
+    templateHistory = d.history || {};
+    templateReported = {};
+    (d.reported || []).forEach(function (id) { templateReported[id] = true; });
+    templateThemeReports = d.theme_reports || [];
+    if (state && templateReplace[state.template_id]) state.template_id = templateReplace[state.template_id];
     var note = document.getElementById('template-status');
     if (note) note.textContent = d.from_server ? '' : (T.templates_offline || '');
     paintTemplateSelect();
+    paintReports();
   } catch (e) {}
 }
 function hookLine(c) {
@@ -2884,10 +3345,207 @@ function paintTerms() {
   close.hidden = pending || !show;
   if (show && body.textContent !== text) body.textContent = text;
 }
+// reportsPageSize is how many reports one section shows before the rest
+// stay behind the older-reports button. Each row starts folded.
+var reportsPageSize = 8;
+var reportsShown = { wall: reportsPageSize, theme: reportsPageSize };
+var reportsUnfolded = {};
+var templateSwatch = {};
+// resetReportWindow folds the list back to the first page.
+// Closing the dialog calls it, so the next open does not paint every report.
+function resetReportWindow() {
+  reportsShown = { wall: reportsPageSize, theme: reportsPageSize };
+  reportsUnfolded = {};
+}
+// reportWho is the nickname and the short id of one person.
+// A missing nickname leaves the short id alone. stored is the name kept with the post.
+function reportWho(peer, stored) {
+  var id = short(peer);
+  var name = authorName(peer, stored);
+  if (name && name !== id) return name + ' (' + id + ')';
+  return id;
+}
+// peerIDLike is true when the value can be a member id.
+function peerIDLike(id) {
+  return /^[0-9a-fA-F]{8,128}$/.test(String(id || ''));
+}
+// posterLabel is the author of a reported wall post.
+// A peer id becomes a nickname and a short id. Any other stored label is shown as text.
+function posterLabel(author, stored) {
+  author = String(author || '').trim();
+  if (!author) return '';
+  if (peerIDLike(author)) return reportWho(author, stored);
+  return author;
+}
+// uploaderLabel is the user who uploaded a reported theme.
+// Only a peer id is accepted. A free-text author label stays blank.
+function uploaderLabel(peer) {
+  peer = String(peer || '').trim();
+  if (!peerIDLike(peer)) return '';
+  return reportWho(peer);
+}
+// reportSentence is the visible line: kind, person, reporter, and receipt date.
+// A post names its author. A theme names the user who uploaded it.
+// An unknown person uses its own sentence so the French stays grammatical.
+function reportSentence(kind, peer, person, stored, when) {
+  var whenText = when || '—';
+  if (kind === 'skin') {
+    var uploaded = uploaderLabel(person);
+    var skinKey = uploaded ? 'reports_line_skin' : 'reports_line_skin_unknown';
+    return String(T[skinKey] || '').replace('{uploader}', uploaded).replace('{who}', reportWho(peer)).replace('{when}', whenText);
+  }
+  var known = !!posterLabel(person, stored);
+  var key = known ? 'reports_line_post' : 'reports_line_post_unknown';
+  return String(T[key] || '').replace('{author}', posterLabel(person, stored)).replace('{who}', reportWho(peer)).replace('{when}', whenText);
+}
+// posterChip is the person shown above the reported element.
+// kind is post or skin, so a theme uses the uploading user.
+function posterChip(kind, person, stored) {
+  if (kind === 'skin') {
+    if (!uploaderLabel(person)) return '<p class="poster unknown">' + esc(T.reports_uploader_unknown || '') + '</p>';
+    return '<div class="poster">' + avatarMarkup(String(person).trim()) + '<span>' + esc(uploaderLabel(person)) + '</span></div>';
+  }
+  if (!posterLabel(person, stored)) return '<p class="poster unknown">' + esc(T.reports_author_unknown || '') + '</p>';
+  person = String(person || '').trim();
+  if (peerIDLike(person)) {
+    return '<div class="poster">' + avatarMarkup(person, stored) + '<span>' + esc(posterLabel(person, stored)) + '</span></div>';
+  }
+  return '<p class="poster">' + esc(posterLabel(person, stored)) + '</p>';
+}
+// themeUploader is the peer who signed the upload.
+// The report line is preferred. The theme list fills a blank. A label is ignored.
+function themeUploader(id, row) {
+  var raw = row && row.uploader;
+  if (peerIDLike(raw)) return String(raw);
+  var found = '';
+  (templateList || []).forEach(function (t) {
+    if (!found && t && t.id === id && peerIDLike(t.uploader)) found = String(t.uploader);
+  });
+  return found;
+}
+// safePreviewColor accepts only a color that can sit in a style attribute.
+function safePreviewColor(c) {
+  return /^(#[0-9a-fA-F]{3,8}|rgba?\([^)]{1,40}\)|hsla?\([^)]{1,40}\))$/.test(String(c || '')) ? c : '';
+}
+// safePreviewImage accepts the JPEG swatch the server stored.
+// Anything else is dropped so the page does not load the full theme picture.
+function safePreviewImage(url) {
+  url = String(url || '');
+  if (url.length > 70000 || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(url)) return '';
+  return url;
+}
+// skinPreview is the theme name on the server's swatch.
+// The image keeps the pixel size the server stored, so the box matches the picture.
+function skinPreview(name, id) {
+  var sw = templateSwatch[id];
+  var color = sw ? safePreviewColor(sw.color) : '';
+  var ink = sw ? safePreviewColor(sw.ink) : '';
+  var img = sw ? safePreviewImage(sw.image) : '';
+  if (!color && !ink && !img) return '<p class="skin-name">' + esc(name) + '</p>';
+  var style = '';
+  if (color) style += 'background-color:' + color + ';';
+  if (ink) style += 'color:' + ink + ';';
+  var attr = style ? ' style="' + style + '"' : '';
+  if (!img) return '<div class="skin-swatch plain"' + attr + '><span>' + esc(name) + '</span></div>';
+  var w = Math.round(Number(sw.width) || 0);
+  var h = Math.round(Number(sw.height) || 0);
+  var ratio = (w >= 1 && h >= 1 && w <= 4096 && h <= 4096) ? ' style="aspect-ratio:' + w + ' / ' + h + '"' : '';
+  return '<div class="skin-swatch"' + attr + '><img alt="" src="' + esc(img) + '"' + ratio + '><span>' + esc(name) + '</span></div>';
+}
+// paintReports shows the moderator's report list beside the terms button.
+// Wall reports and theme reports are two sections. Each row is folded:
+// the summary names the kind, the post author or the uploading user, the reporter,
+// and the date. The reported element is inside, under that person's avatar. Only the newest
+// page of each section is painted.
+// The first opened row of a post or a theme has Ignore and Censor.
+function paintReports() {
+  var open = document.getElementById('reports-open');
+  var box = document.getElementById('reports-box');
+  var list = document.getElementById('reports-list');
+  if (!open || !box || !list) return;
+  var mod = !!(state && state.moderator);
+  open.hidden = !mod;
+  if (!mod) reportsOpen = false;
+  box.hidden = !reportsOpen;
+  if (!reportsOpen) return;
+  list.querySelectorAll('details[open][data-key]').forEach(function (d) {
+    reportsUnfolded[d.getAttribute('data-key')] = true;
+  });
+  var rows = (state && state.reports) || [];
+  var themes = (state && state.moderator && templateThemeReports) || [];
+  if (!rows.length && !themes.length) {
+    list.textContent = T.reports_empty || '';
+    return;
+  }
+  function reportActions(attrs) {
+    return '<div class="msg-actions"><button type="button" class="ghost" data-report="ignore" ' + attrs + '>' + esc(T.report_ignore || '') + '</button> '
+      + '<button type="button" class="ghost" data-report="censor" ' + attrs + '>' + esc(T.report_censor || '') + '</button></div>';
+  }
+  // reportCard is one folded report. The summary stays visible.
+  function reportCard(key, skin, peer, person, stored, when, body, actions) {
+    var kind = skin ? 'skin' : 'post';
+    var opened = reportsUnfolded[key] ? ' open' : '';
+    var skinAttr = skin ? ' data-skin="' + esc(skin) + '"' : '';
+    return '<details data-key="' + esc(key) + '"' + skinAttr + opened + '><summary><span class="report-head">'
+      + avatarMarkup(peer) + '<span>' + esc(reportSentence(kind, peer, person, stored, when)) + '</span></span></summary>'
+      + '<div class="report-body">' + posterChip(kind, person, stored) + body + (actions || '') + '</div></details>';
+  }
+  function moreButton(which, rest) {
+    var n = Math.min(reportsPageSize, rest);
+    return '<p><button type="button" class="ghost" data-reports-more="' + which + '">' + esc(String(T.reports_more || '').replace('{n}', String(n))) + '</button></p>';
+  }
+  var html = '';
+  if (rows.length) {
+    html += '<h3>' + esc(T.reports_wall || '') + '</h3>';
+    var shown = reportsShown.wall || reportsPageSize;
+    var visible = rows.slice(0, shown);
+    var seen = {};
+    visible.forEach(function (r) { if (r && r.id) seen[r.id] = true; });
+    var many = Object.keys(seen).length > 1;
+    var last = null;
+    var acted = {};
+    visible.forEach(function (r) {
+      if (!r) return;
+      if (many && r.id !== last) {
+        html += '<h4>' + esc(r.community || r.id || '') + '</h4>';
+        last = r.id;
+      }
+      var when = templateWhen(r.at);
+      var body = r.text ? '<div class="text rich">' + renderWallBody(String(r.text)) + '</div>' : '<p>' + esc(T.reports_missing || '') + '</p>';
+      var target = String(r.id || '') + '|' + String(r.ts || 0);
+      var actions = '';
+      if (r.id && r.ts && !acted[target]) {
+        acted[target] = true;
+        actions = reportActions('data-community="' + esc(r.id) + '" data-ts="' + esc(String(r.ts)) + '"');
+      }
+      html += reportCard('wall|' + target + '|' + String(r.peer || ''), '', r.peer, r.author, r.name, when, body, actions);
+    });
+    if (rows.length > visible.length) html += moreButton('wall', rows.length - visible.length);
+  }
+  if (themes.length) {
+    html += '<h3>' + esc(T.reports_themes || '') + '</h3>';
+    var shownThemes = reportsShown.theme || reportsPageSize;
+    var visibleThemes = themes.slice(0, shownThemes);
+    var dropped = {};
+    visibleThemes.forEach(function (r) {
+      if (!r || !r.id) return;
+      var actions = '';
+      if (!dropped[r.id]) {
+        dropped[r.id] = true;
+        actions = reportActions('data-theme="' + esc(r.id) + '"');
+      }
+      var name = String(r.name || r.id);
+      html += reportCard('skin|' + r.id + '|' + String(r.peer || ''), r.id, r.peer, themeUploader(r.id, r), '', templateWhen(r.at), skinPreview(name, r.id), actions);
+    });
+    if (themes.length > visibleThemes.length) html += moreButton('theme', themes.length - visibleThemes.length);
+  }
+  if (list.innerHTML !== html) list.innerHTML = html;
+}
 function paint() {
   if (!state) return;
   chooseHome();
   paintTerms();
+  paintReports();
   paintBanner();
   fillSearchKinds();
   paintIndex();
@@ -2897,6 +3555,7 @@ function paint() {
   paintTransfers();
 }
 var stateGen = 0;
+var seenTemplateStamp = '';
 async function tick() {
   var gen = ++stateGen;
   try {
@@ -2905,12 +3564,33 @@ async function tick() {
     var next = await r.json();
     if (gen !== stateGen) return;
     state = next;
+    if (next.template_stamp) {
+      if (seenTemplateStamp && seenTemplateStamp !== next.template_stamp) {
+        try { sessionStorage.setItem('f2f-theme-updated', '1'); } catch (e) {}
+        location.reload();
+        return;
+      }
+      seenTemplateStamp = next.template_stamp;
+    }
     paint();
   } catch (e) {}
 }
 document.getElementById('terms-open').addEventListener('click', function () {
   termsRead = true;
+  reportsOpen = false;
   paintTerms();
+  paintReports();
+});
+document.getElementById('reports-open').addEventListener('click', function () {
+  reportsOpen = true;
+  termsRead = false;
+  paintTerms();
+  paintReports();
+});
+document.getElementById('reports-close').addEventListener('click', function () {
+  reportsOpen = false;
+  resetReportWindow();
+  paintReports();
 });
 document.getElementById('terms-close').addEventListener('click', function () {
   termsRead = false;
@@ -3031,18 +3711,18 @@ document.getElementById('docs-body').addEventListener('click', function (ev) {
 });
 document.getElementById('form-server').addEventListener('submit', function (ev) {
   ev.preventDefault();
-  postJSON('/set-server', {url: document.getElementById('server-url').value}).then(function () { notice(T.saved); tick(); }).catch(function (e) { notice(e.message); });
+  postJSON('/set-server', {url: document.getElementById('server-url').value}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { notice(e.message); });
 });
 document.getElementById('git-auto').addEventListener('change', function () {
   var box = this;
-  postJSON('/git-auto', {enabled: box.checked}).then(function () { notice(T.saved); tick(); }).catch(function (e) { box.checked = !box.checked; notice(e.message); });
+  postJSON('/git-auto', {enabled: box.checked}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { box.checked = !box.checked; notice(e.message); });
 });
 document.getElementById('form-git').addEventListener('submit', function (ev) {
   ev.preventDefault();
   var note = document.getElementById('git-status');
   postJSON('/git-update', {remote: document.getElementById('git-remote').value, branch: document.getElementById('git-branch').value}).then(function (t) {
     if (note) note.textContent = t || '';
-    notice(t || T.saved);
+    notice(t || T.saved, 'ok');
     tick();
   }).catch(function (e) { if (note) note.textContent = e.message; notice(e.message); });
 });
@@ -3058,24 +3738,97 @@ document.getElementById('lang').addEventListener('change', function () {
     notice(e.message);
   });
 });
+document.getElementById('template-report').addEventListener('click', function () {
+  var sel = document.getElementById('template-id');
+  reportTemplate(sel ? sel.value : '');
+});
+document.getElementById('template-remove').addEventListener('click', function () {
+  var sel = document.getElementById('template-id');
+  removeTemplate(sel ? sel.value : '');
+});
+document.getElementById('reports-box').addEventListener('toggle', function (ev) {
+  var d = ev.target;
+  if (!d || !d.getAttribute) return;
+  var key = d.getAttribute('data-key') || '';
+  if (!d.open) {
+    if (key) delete reportsUnfolded[key];
+    return;
+  }
+  if (key) reportsUnfolded[key] = true;
+  var id = d.getAttribute('data-skin') || '';
+  if (!id || templateSwatch[id]) return;
+  templateSwatch[id] = { pending: true };
+  fetch('/template-preview?id=' + encodeURIComponent(id)).then(function (r) {
+    return r.ok ? r.json() : null;
+  }).then(function (sw) {
+    templateSwatch[id] = sw || {};
+    paintReports();
+  }).catch(function () { templateSwatch[id] = {}; });
+}, true);
+document.getElementById('reports-box').addEventListener('click', function (ev) {
+  var more = ev.target.closest && ev.target.closest('[data-reports-more]');
+  if (more) {
+    var which = more.getAttribute('data-reports-more') === 'theme' ? 'theme' : 'wall';
+    reportsShown[which] = (reportsShown[which] || reportsPageSize) + reportsPageSize;
+    paintReports();
+    return;
+  }
+  var btn = ev.target.closest && ev.target.closest('[data-report]');
+  if (!btn) return;
+  var action = btn.getAttribute('data-report') || '';
+  var theme = btn.getAttribute('data-theme') || '';
+  if (theme) {
+    if (action === 'censor') removeTemplate(theme);
+    else if (action === 'ignore') ignoreTemplate(theme);
+    return;
+  }
+  var community = btn.getAttribute('data-community') || '';
+  var ts = Number(btn.getAttribute('data-ts') || '0');
+  if (!community || !ts) return;
+  if (action === 'censor') {
+    if (!window.confirm(T.report_censor_confirm || '')) return;
+    postJSON('/wall-delete', {community: community, ts: ts}).then(function () {
+      notice(T.report_censored || '', 'ok');
+      tick();
+    }).catch(function (e) { notice(e.message); });
+    return;
+  }
+  if (action === 'ignore') {
+    postJSON('/wall-ignore', {community: community, ts: ts}).then(function () {
+      notice(T.report_ignored || '', 'ok');
+      tick();
+    }).catch(function (e) { notice(e.message); });
+  }
+});
 document.getElementById('template-id').addEventListener('change', function () {
   var sel = this;
   var chosen = sel.value;
   var current = (state && state.template_id) || 'light';
+  refreshTemplateHistory();
+  refreshTemplateReports();
   if (chosen === current) return;
   sel.dataset.hold = '1';
   postJSON('/set-template', {id: chosen}).then(function () { location.reload(); }).catch(function (e) {
     sel.dataset.hold = '';
     sel.value = current;
+    refreshTemplateHistory();
     notice(e.message);
   });
 });
 document.getElementById('form-archive').addEventListener('submit', function (ev) {
   ev.preventDefault();
+  var form = ev.target;
   var fd = new FormData();
-  fd.append('archive', ev.target.archive.files[0]);
-  fd.append('name', ev.target.tname.value);
-  fetch('/upload-template', {method:'POST', body: fd}).then(function (r) { return r.text().then(function (t) { if (!r.ok) throw new Error(t); notice(t || T.saved); loadTemplates(true); }); }).catch(function (e) { notice(e.message); });
+  fd.append('archive', form.archive.files[0]);
+  fd.append('name', form.tname.value);
+  fetch('/upload-template', {method:'POST', body: fd}).then(function (r) {
+    return r.text().then(function (t) {
+      if (!r.ok) throw new Error(t);
+      form.reset();
+      notice(t || T.saved, 'ok');
+      loadTemplates(true);
+    });
+  }).catch(function (e) { notice(e.message); });
 });
 document.getElementById('mod-community').addEventListener('change', fillModPolicy);
 document.getElementById('community-list').addEventListener('change', function (ev) {
@@ -3085,7 +3838,7 @@ document.getElementById('community-list').addEventListener('change', function (e
     postJSON('/wall-post', {id: id, mod_only: box.checked}).then(function () {
       if (!state.wall_mod_only) state.wall_mod_only = {};
       state.wall_mod_only[id] = box.checked;
-      notice(T.saved);
+      notice(T.saved, 'ok');
     }).catch(function (e) { box.checked = !box.checked; notice(e.message); });
     return;
   }
@@ -3095,7 +3848,7 @@ document.getElementById('community-list').addEventListener('change', function (e
   postJSON('/word-filter', {id: wid, enabled: box.checked}).then(function () {
     if (!state.word_filter) state.word_filter = {};
     state.word_filter[wid] = box.checked;
-    notice(T.saved);
+    notice(T.saved, 'ok');
   }).catch(function (e) { box.checked = !box.checked; notice(e.message); });
 });
 document.getElementById('form-mod-policy').addEventListener('submit', function (ev) {
@@ -3107,7 +3860,7 @@ document.getElementById('form-mod-policy').addEventListener('submit', function (
   postJSON('/mod-policy', {id: id, level: level, prompt: prompt}).then(function () {
     if (!state.mod_policies) state.mod_policies = {};
     state.mod_policies[id] = {level: level, prompt: prompt};
-    notice(T.saved);
+    notice(T.saved, 'ok');
     tick();
   }).catch(function (e) { notice(e.message); });
 });
@@ -3136,19 +3889,19 @@ document.getElementById('invite-file').addEventListener('change', function () {
   var reader = new FileReader();
   reader.onload = function () {
     fetch('/import-invite', {method:'POST', headers:{'Content-Type':'application/json'}, body: reader.result}).then(function (r) {
-      return r.text().then(function (t) { if (!r.ok) throw new Error(t); notice(T.created); showTab('wall'); tick(); });
+      return r.text().then(function (t) { if (!r.ok) throw new Error(t); notice(T.created, 'ok'); showTab('wall'); tick(); });
     }).catch(function (e) { notice(e.message); });
   };
   reader.readAsText(f);
 });
 document.getElementById('community-list').addEventListener('click', function (ev) {
   var restore = ev.target.closest && ev.target.closest('[data-wall-restore]');
-  if (restore) { postJSON('/wall-post', {id: restore.dataset.wallRestore, restore_peer: restore.dataset.peer}).then(function () { notice(T.saved); tick(); }).catch(function (e) { notice(e.message); }); return; }
+  if (restore) { postJSON('/wall-post', {id: restore.dataset.wallRestore, restore_peer: restore.dataset.peer}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { notice(e.message); }); return; }
   var hook = ev.target.closest && ev.target.closest('[data-hook]');
   if (hook) {
     if (hook.dataset.hook === 'off' && !confirm(T.hook_off_confirm || '')) return;
     if (hook.dataset.hook === 'rotate' && !confirm(T.hook_rotate_confirm || '')) return;
-    postJSON('/hook', {id: hook.dataset.id, action: hook.dataset.hook}).then(function () { notice(T.saved); tick(); }).catch(function (e) { notice(e.message); });
+    postJSON('/hook', {id: hook.dataset.id, action: hook.dataset.hook}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { notice(e.message); });
     return;
   }
   var leave = ev.target.closest && ev.target.closest('[data-leave]');
@@ -3156,7 +3909,7 @@ document.getElementById('community-list').addEventListener('click', function (ev
     var q = leave.dataset.creator === '1' ? T.leave_creator_confirm : T.leave_confirm;
     q = (q || '').replace('{name}', leave.dataset.name || '');
     if (!confirm(q)) return;
-    postJSON('/leave', {id: leave.dataset.leave}).then(function () { notice(T.saved); tick(); }).catch(function (e) { notice(e.message); });
+    postJSON('/leave', {id: leave.dataset.leave}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { notice(e.message); });
     return;
   }
   var link = ev.target.closest && ev.target.closest('[data-invite]');
@@ -3232,7 +3985,7 @@ function commitTransferField(el) {
   if (el.id === 'max-downloads' || el.id === 'max-uploads') {
     var n = parseInt(el.value, 10);
     if (!(n >= 1 && n <= 32)) {
-      notice((el.id === 'max-downloads' ? T.max_downloads_help : T.max_uploads_help) || '');
+      notice((el.id === 'max-downloads' ? T.max_downloads_help : T.max_uploads_help) || '', 'info');
       paintNumber(el, el.id === 'max-downloads' ? ((state && state.max_downloads) || 4) : ((state && state.max_uploads) || 2), true);
       return;
     }
@@ -3240,7 +3993,7 @@ function commitTransferField(el) {
   } else if (el.id === 'upload-mbps') {
     var mbps = Number(el.value);
     if (!isFinite(mbps) || mbps !== Math.trunc(mbps) || (mbps !== 0 && mbps !== -1 && (mbps < 1 || mbps > 1024))) {
-      notice(T.upload_mbps_help || '');
+      notice(T.upload_mbps_help || '', 'info');
       paintNumber(el, (state && state.upload_mbps) || 0, true);
       return;
     }
@@ -3300,13 +4053,13 @@ document.getElementById('form-avatar').addEventListener('submit', function (ev) 
   if (!f) return;
   var reader = new FileReader();
   reader.onload = function () {
-    postJSON('/avatar', {data: reader.result}).then(function () { notice(T.saved); tick(); }).catch(function (e) { notice(e.message); });
+    postJSON('/avatar', {data: reader.result}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { notice(e.message); });
   };
   reader.readAsDataURL(f);
 });
 document.getElementById('form-nick').addEventListener('submit', function (ev) {
   ev.preventDefault();
-  postJSON('/nickname', {name: field(ev.target, 'nick')}).then(function () { notice(T.saved); tick(); }).catch(function (e) { notice(e.message); });
+  postJSON('/nickname', {name: field(ev.target, 'nick')}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { notice(e.message); });
 });
 document.getElementById('index-pause').addEventListener('click', function () {
   var pause = this.dataset.pause === '1';
@@ -3321,7 +4074,7 @@ function commitMaxFile(el) {
   var n = Number(raw);
   // 8796093022207 MiB is the largest count whose byte size still fits in an int64.
   if (raw === '' || !isFinite(n) || n !== Math.trunc(n) || n < 0 || n > 8796093022207) {
-    notice(T.max_file_hint || '');
+    notice(T.max_file_hint || '', 'info');
     paintNumber(el, Math.round(((state && state.max_file_size) || 0) / 1048576), true);
     return;
   }
@@ -3329,7 +4082,7 @@ function commitMaxFile(el) {
   el.dataset.hold = '1';
   postJSON('/settings', {max_file_mb: n}).then(function () {
     if (String(el.value).trim() === sent) el.dataset.hold = '';
-    notice(T.saved);
+    notice(T.saved, 'ok');
     tick();
   }).catch(function (e) {
     el.dataset.hold = '';
@@ -3351,7 +4104,7 @@ document.getElementById('persist-chat-outbox').addEventListener('change', functi
   box.dataset.hold = '1';
   postJSON('/settings', {persist_chat_outbox: want}).then(function () {
     if (box.checked === want) box.dataset.hold = '';
-    notice(T.saved);
+    notice(T.saved, 'ok');
     tick();
   }).catch(function (e) {
     box.dataset.hold = '';
@@ -3379,7 +4132,7 @@ function onPeopleClick(ev, openPM) {
   var peer = (ev.target.dataset && ev.target.dataset.peer) || (ev.target.closest('[data-peer]') && ev.target.closest('[data-peer]').dataset.peer);
   if (!peer) return;
   if (act === 'connect') {
-    postJSON('/connect', {community: currentCommunity(), peer: peer}).then(function (t) { notice(t || T.saved); tick(); }).catch(function (e) { notice(e.message); });
+    postJSON('/connect', {community: currentCommunity(), peer: peer}).then(function (t) { notice(t || T.saved, 'ok'); tick(); }).catch(function (e) { notice(e.message); });
     return;
   }
   if (openPM) {
@@ -3807,6 +4560,12 @@ document.addEventListener('click', function (ev) {
 tick();
 setInterval(tick, 2000);
 loadBrowse('');
+try {
+  if (sessionStorage.getItem('f2f-theme-updated')) {
+    sessionStorage.removeItem('f2f-theme-updated');
+    notice(T.template_updated || '', 'info');
+  }
+} catch (e) {}
 </script>
 </body>
 </html>

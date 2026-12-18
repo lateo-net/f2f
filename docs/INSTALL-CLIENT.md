@@ -33,9 +33,10 @@ La mise à jour depuis un dépôt git déclaré est expérimentale et désactiv�
 
 - UI : http://127.0.0.1:1337/?token=...
 - L’URL complète est affichée dans les logs et écrite dans `f2f-ui.url`
-- Sous Windows et macOS, `-daemon` place une icône dans la zone de notification. Le clic ouvre un menu ; **Open UI** lance la page locale dans le navigateur. Le journal indique seulement `open UI`, sans le jeton.
+- Sous Windows et macOS, `-daemon` place le signe `docs/f2f_alt.png` dans la zone de notification. Le clic ouvre un menu ; **Open UI** lance la page locale dans le navigateur. Le journal indique seulement `open UI`, sans le jeton.
 - Sous Linux et FreeBSD, `-daemon` laisse le client tourner sans icône. La page s’ouvre par l’URL des logs ou par `f2f-ui.url`.
 - Au démarrage, la configuration effective forme un bloc entre deux rangées de `=`. Chaque ligne commence par `[config]` : dossier, serveur, écoute pair-à-pair, identité, langue, apparence, communautés (nom et identifiant court, sans le secret), partages, téléchargements, limites, index, dépôt Git. Le secret, la clé privée, le jeton de l’interface et l’image d’avatar n’y figurent pas.
+- Avant d’écouter, le client lit `GET /v1/info`. Si le serveur publie `client_ports`, le port pair-à-pair est choisi dans ces plages. Le port `1337` de l’interface locale ne change pas. Si le serveur est injoignable, l’écoute habituelle est conservée, puis le port est corrigé lorsque les plages deviennent connues.
 - Config : `f2f-config.json` dans le dossier de configuration du compte, créé au premier lancement
 
 `go run` place son binaire dans un dossier temporaire différent à chaque démarrage. La configuration n’y est plus écrite : un redémarrage conserverait sinon ni les communautés, ni les partages, ni l’identité du pair.
@@ -46,7 +47,55 @@ La mise à jour depuis un dépôt git déclaré est expérimentale et désactiv�
 | macOS | `~/Library/Application Support/f2f/` |
 | Windows | `%AppData%\f2f\` |
 
-Ce dossier contient `f2f-config.json` (communautés, partages, clé du pair), `f2f-ui.url`, `f2f-index.json` et `walls/`. Au premier lancement, un fichier déjà présent à côté d’un binaire installé, dans le répertoire courant, ou à côté d’un ancien `go run` encore sur le disque, est repris s’il contient au moins une communauté ou un partage. `F2F_CLIENT_DIR` force un autre dossier.
+Ce dossier contient `f2f-config.json` (communautés, partages, clé du pair), `f2f-ui.url`, `f2f-index.json`, `walls/` et `templates/`. Le dossier `templates/` garde les thèmes déjà récupérés. Un thème déjà présent y est appliqué sans être retéléchargé, et il reste choisissable si le serveur ne répond pas. Au premier lancement, un fichier déjà présent à côté d’un binaire installé, dans le répertoire courant, ou à côté d’un ancien `go run` encore sur le disque, est repris s’il contient au moins une communauté ou un partage. `F2F_CLIENT_DIR` force un autre dossier.
+
+## Réseau et pare-feu
+
+Le navigateur ne parle qu’au client, sur la machine locale. Le client parle au serveur pour se signaler, lire le mur et les index, et échanger des signaux. Les fichiers et le chat direct passent ensuite d’un client à l’autre.
+
+```
+  Navigateur ---- 127.0.0.1:1337 ----> Client
+                                         |
+                                         | port du serveur
+                                         | 443, ou 8080 sur un réseau fermé
+                                         v
+                                      Serveur
+                                         ^
+                                         | même serveur
+                                         |
+  Autre client <--- port pair-à-pair ---> Client
+       ^                                 |
+       |                                 |
+       +---- relais via le serveur ------+
+            seulement si le lien direct échoue
+            le partage de fichiers s’arrête alors
+```
+
+### Ports à laisser ouverts
+
+| Port | Où | Règle |
+| --- | --- | --- |
+| `1337/tcp` | cette machine | Reste local. Ne l’ouvre pas sur le réseau et ne le redirige pas sur la box. |
+| port du serveur | sortie vers le serveur | Autorise la sortie TCP vers l’adresse du serveur : `443` avec un proxy TLS, `8080` si le serveur est joint directement. |
+| port pair-à-pair | cette machine | Autorise l’entrée et la sortie TCP. Les autres membres s’y connectent pour le chat direct et les fichiers. |
+
+Le port pair-à-pair apparaît dans les logs, ligne `P2P listener`, et dans le bloc `[config]`. Sans plage publiée par le serveur, le système le choisit. Si l’administrateur a fixé `client_ports`, le client écoute dans ces plages : ouvre alors ces ports, pas toute la plage éphémère du système.
+
+### Box et pare-feu de la machine
+
+- Sur la box, redirige le port pair-à-pair TCP vers cette machine lorsque les autres membres sont sur Internet. Pour que la redirection reste valable, fixe `listen_addr` sur un port, par exemple `0.0.0.0:40000`, et vérifie qu’il appartient aux plages du serveur s’il y en a.
+- Sous Linux, ouvre ce port TCP dans le pare-feu de la machine. Exemple avec firewalld, pour la plage `40000-40100` :
+
+```bash
+sudo firewall-cmd --add-port=40000-40100/tcp --permanent
+sudo firewall-cmd --reload
+```
+
+- Sous Windows, autorise `f2f-client` en entrée sur le réseau utilisé. Le port `1337` n’a pas besoin de cette autorisation.
+- Deux clients sur le même réseau local se joignent en général sans redirection, si le pare-feu de chaque machine accepte le port pair-à-pair.
+- Si le lien direct reste impossible, le chat et le mur passent par le serveur. Le partage de fichiers reste coupé tant que ce lien manque.
+
+Le schéma complet, avec les ports du serveur, est dans [Installation du serveur](INSTALL-SERVER.md#réseau-et-pare-feu).
 
 ## Fonctionnalités
 
@@ -72,6 +121,7 @@ Dans `f2f-config.json` :
 - `communities` (nom + secret)
 - `shared_dirs`
 - `recent_peers` (mémorisés automatiquement)
+- `listen_addr` (écoute pair-à-pair ; le client peut le remplacer par un port des plages publiées par le serveur)
 
 ## Démarrage automatique
 
@@ -105,9 +155,9 @@ sudo cp f2f-client /usr/local/bin/
 
 ## Windows
 
-Raccourci vers `f2f-client.exe -daemon` dans le dossier Démarrage. L’icône de la zone de notification propose **Open UI** pour rouvrir l’interface.
+Raccourci vers `f2f-client.exe -daemon` dans le dossier Démarrage. L’icône de la zone de notification est le signe f2f et propose **Open UI** pour rouvrir l’interface.
 
 ## Mise à jour
 
 Remplacer le binaire et redémarrer.  
-Le dossier de configuration (`~/.config/f2f/` sous Linux) est conservé : communautés, partages, identité et murs locaux.
+Le dossier de configuration (`~/.config/f2f/` sous Linux) est conservé : communautés, partages, identité, murs locaux et thèmes déjà récupérés.

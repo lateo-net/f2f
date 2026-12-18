@@ -47,6 +47,9 @@ func TestDarkCSSIsAccepted(t *testing.T) {
 	if !strings.Contains(b.CSS, ".wall-sync, .delivery-status") || !strings.Contains(b.CSS, ".delivery-status.wait") || !strings.Contains(b.CSS, ".delivery-status.ok") || !strings.Contains(b.CSS, ".delivery-status.off") {
 		t.Fatal("dark theme should share the delivery pills with the wall")
 	}
+	if !strings.Contains(b.CSS, "#notice:not([hidden]) { background: #3a2412 !important; border-color: #e0a15a !important; color: #ffe8c7 !important; }") {
+		t.Fatal("dark theme should keep the warning banner readable")
+	}
 	light, ok := Lookup("light")
 	if !ok || light.CSS != "" || light.Name != "light" {
 		t.Fatalf("light = %#v", light)

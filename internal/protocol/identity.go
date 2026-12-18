@@ -65,4 +65,36 @@ func signatureMessage(communityID, peerID string, ts int64, payload []byte) []by
 	return []byte(fmt.Sprintf("%s|%s|%d|%s", communityID, peerID, ts, payload))
 }
 
+// TemplateScope is the community id signed for a global theme action.
+// A theme is not tied to one community. The word is long enough for the
+// signature-failure path, which reads the first eight characters.
+const TemplateScope = "templates"
+
+// TemplateReportPayload is the signed text for reporting one theme.
+func TemplateReportPayload(id string) string {
+	return "template-report|" + id
+}
+
+// TemplateRemovePayload is the signed text for deleting one reported theme.
+func TemplateRemovePayload(id string) string {
+	return "template-remove|" + id
+}
+
+// TemplateIgnorePayload is the signed text for dismissing reports of one theme.
+// The theme itself stays. A later report can list it again.
+func TemplateIgnorePayload(id string) string {
+	return "template-ignore|" + id
+}
+
+// TemplateReportsPayload is the signed text for reading theme reports.
+func TemplateReportsPayload() string {
+	return "template-reports"
+}
+
+// TemplateUploadPayload is the signed text for sending one theme.
+// id is the theme id, so the signature names the page that was uploaded.
+func TemplateUploadPayload(id string) string {
+	return "template-upload|" + id
+}
+
 var ErrBadSignature = errors.New("invalid signature or timestamp")

@@ -21,6 +21,19 @@ const maxGuideBytes = 1 << 20
 //go:embed docs/*.md README.md README-FR.md README-EN.md LICENSE
 var Files embed.FS
 
+// iconPNG is docs/f2f_alt.png. It is separate from Files so the guide list
+// stays markdown and LICENSE only.
+//
+//go:embed docs/f2f_alt.png
+var iconPNG []byte
+
+// IconPNG returns the f2f mark compiled from docs/f2f_alt.png.
+// The page and the notification icon use these bytes. A theme does not replace them.
+// The caller must not modify the slice.
+func IconPNG() []byte {
+	return iconPNG
+}
+
 // Root finds the repository from the working directory, then from the executable.
 // A go run binary lives under a temporary go-build directory and is ignored,
 // so the walk cannot escape that tree into an unrelated project.

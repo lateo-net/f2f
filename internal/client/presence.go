@@ -36,6 +36,7 @@ type PresenceReply struct {
 	WallRevSet bool
 	Signal     bool
 	SignalSet  bool
+	ThemesRev  string
 }
 
 // SendPresence registers or heartbeats with the server for one community.
@@ -82,6 +83,7 @@ func SendPresence(serverURL, communityID, endpoint, name string, id *protocol.Pe
 		out.WallRev = rev
 		out.WallRevSet = true
 	}
+	out.ThemesRev = strings.TrimSpace(resp.Header.Get(protocol.ThemesHeader))
 	switch strings.TrimSpace(resp.Header.Get(protocol.SignalHeader)) {
 	case "1":
 		out.Signal = true

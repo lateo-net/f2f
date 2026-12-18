@@ -20,3 +20,9 @@ const WallRevHeader = "X-F2f-Wall-Rev"
 // queue is empty. Clients that see the header poll only on "1", plus a slow
 // safety read.
 const SignalHeader = "X-F2f-Signal"
+
+// ThemesHeader is the revision of uploaded theme versions. It changes when
+// a theme is added, saved again, renamed, or removed. The stylesheets are
+// not in the header. light and dark are left out: the server rewrites them
+// at startup, and that rewrite is not a new theme.
+const ThemesHeader = "X-F2f-Themes"

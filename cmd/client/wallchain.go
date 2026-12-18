@@ -11,9 +11,18 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"f2f/internal/index"
 	"f2f/internal/protocol"
+)
+
+// wallReportCap is how many reports one community keeps for the moderator.
+// wallReportTextCap is the longest post excerpt, in runes, including the ellipsis when cut.
+// A longer list or a full ciphertext would be copied into the local page every two seconds.
+const (
+	wallReportCap     = 50
+	wallReportTextCap = 2000
 )
 
 // wallQueueCap is how many unpublished wall operations one community keeps.
@@ -33,18 +42,37 @@ type wallJob struct {
 	Rev   uint64
 }
 
+// wallRec is one chain entry as GET /v1/wall lists it.
+// At is the unix time the server stored the row. Zero means that time was not sent.
+type wallRec struct {
+	Hash   string `json:"hash"`
+	PeerID string `json:"peer_id"`
+	Prev   string `json:"prev"`
+	Kind   string `json:"kind"`
+	Body   string `json:"body"`
+	At     int64  `json:"at"`
+}
+
+// wallReport is one member report, already decrypted on this client.
+// Peer signed the report. Author wrote the post, and Name is the nickname
+// stored in that post. At is the server receipt time. TS is the message
+// time the buttons act on. Text is the post as it stood when the report was
+// replayed. An applied delete or a moderator ignore removes the line.
+type wallReport struct {
+	Peer   string
+	At     int64
+	TS     int64
+	Text   string
+	Author string
+	Name   string
+}
+
 // wallDownload is the unsigned GET /v1/wall body.
 // Legacy is the old single ciphertext. Records are the append-only chain.
 type wallDownload struct {
-	Tip     string `json:"tip"`
-	Legacy  string `json:"legacy"`
-	Records []struct {
-		Hash   string `json:"hash"`
-		PeerID string `json:"peer_id"`
-		Prev   string `json:"prev"`
-		Kind   string `json:"kind"`
-		Body   string `json:"body"`
-	} `json:"records"`
+	Tip     string    `json:"tip"`
+	Legacy  string    `json:"legacy"`
+	Records []wallRec `json:"records"`
 }
 
 // enqueueWallJob appends one operation. The caller holds c.mu.
@@ -267,7 +295,7 @@ func (c *Client) absorbWall(communityID, secret string, offset int, out wallDown
 		moderator = c.wallAuthor[communityID]
 	}
 	c.mu.RUnlock()
-	folded := foldWallChain(secret, moderator, legacy, out.Records)
+	folded, reports := foldWallChain(secret, moderator, legacy, out.Records)
 	present := map[string]bool{}
 	for _, m := range folded {
 		present[wallFoldKey(m.From, m.TS)] = true
@@ -277,6 +305,7 @@ func (c *Client) absorbWall(communityID, secret string, offset int, out wallDown
 		c.wallTip = map[string]string{}
 	}
 	c.wallTip[communityID] = out.Tip
+	c.noteWallReports(communityID, reports)
 	seeded := c.seedWallQueue(communityID, present, out.Legacy == "")
 	c.mu.Unlock()
 	if seeded {
@@ -398,17 +427,16 @@ func (c *Client) seedWallQueue(id string, present map[string]bool, rebuild bool)
 
 // foldWallChain replays legacy messages and then each visible record.
 // A message record's author is the signing key, not the name inside the ciphertext.
-// Reports from the same key count once per replay. A delete applies only when
-// the signer wrote the message or is the moderator.
-func foldWallChain(secret, moderator string, legacy []ChatMsg, recs []struct {
-	Hash   string `json:"hash"`
-	PeerID string `json:"peer_id"`
-	Prev   string `json:"prev"`
-	Kind   string `json:"kind"`
-	Body   string `json:"body"`
-}) []ChatMsg {
+// Reports from the same key count once per replay. Each counted report is also
+// returned with that signer, the server receipt time, and the post text at that
+// moment. A delete applies only when the signer wrote the message or is the
+// moderator, and then those report lines leave with the post. An ignore applies
+// only for the moderator: the post stays, the reports collected so far leave,
+// and a later report is listed again.
+func foldWallChain(secret, moderator string, legacy []ChatMsg, recs []wallRec) ([]ChatMsg, []wallReport) {
 	msgs := append([]ChatMsg(nil), legacy...)
 	reported := map[int64]map[string]bool{}
+	var reports []wallReport
 	for _, rec := range recs {
 		raw, err := base64.StdEncoding.DecodeString(rec.Body)
 		if err != nil || len(raw) == 0 {
@@ -452,11 +480,26 @@ func foldWallChain(secret, moderator string, legacy []ChatMsg, recs []struct {
 				continue
 			}
 			reported[op.TS][rec.PeerID] = true
+			text := ""
+			author := ""
+			name := ""
 			for i := range msgs {
 				if msgs[i].TS == op.TS {
 					msgs[i].Reports++
+					text = msgs[i].Text
+					author = msgs[i].From
+					// A nickname that would not be shown on the wall is not shown here either.
+					if cleaned, ok := protocol.CleanNickname(msgs[i].Name); ok {
+						name = cleaned
+					}
 					break
 				}
+			}
+			// An empty signer has nothing to show. The count above still matches a replay.
+			if rec.PeerID != "" {
+				reports = append(reports, wallReport{
+					Peer: rec.PeerID, At: rec.At, TS: op.TS, Text: text, Author: author, Name: name,
+				})
 			}
 		case "delete":
 			var op struct {
@@ -465,18 +508,146 @@ func foldWallChain(secret, moderator string, legacy []ChatMsg, recs []struct {
 			if index.DecryptWall(secret, raw, &op) != nil {
 				continue
 			}
+			// A moderator delete also clears reports when the post is already gone.
+			modDelete := moderator != "" && rec.PeerID == moderator
+			applied := false
 			kept := make([]ChatMsg, 0, len(msgs))
 			for _, m := range msgs {
-				if m.TS == op.TS && (rec.PeerID == m.From || (moderator != "" && rec.PeerID == moderator)) {
+				if m.TS == op.TS && (rec.PeerID == m.From || modDelete) {
+					applied = true
 					continue
 				}
 				kept = append(kept, m)
 			}
 			msgs = kept
+			if applied || modDelete {
+				reports = dropWallReports(reports, op.TS)
+				delete(reported, op.TS)
+			}
+		case "ignore":
+			var op struct {
+				TS int64 `json:"ts"`
+			}
+			if index.DecryptWall(secret, raw, &op) != nil {
+				continue
+			}
+			// Anyone else's ignore stays in the chain and changes nothing,
+			// so a member cannot dismiss a report the moderator still needs.
+			if moderator == "" || rec.PeerID != moderator {
+				continue
+			}
+			reports = dropWallReports(reports, op.TS)
+			delete(reported, op.TS)
+			for i := range msgs {
+				if msgs[i].TS == op.TS {
+					msgs[i].Reports = 0
+				}
+			}
 		}
 	}
 	cleanWallMessages(msgs)
-	return msgs
+	if reports == nil {
+		reports = []wallReport{}
+	}
+	return msgs, reports
+}
+
+// noteWallReports stores the clipped report list for one community.
+// The caller holds c.mu. An empty fold removes a list left by an older chain.
+// The plaintext stays on this client. It is not uploaded.
+func (c *Client) noteWallReports(id string, reports []wallReport) {
+	if c.wallReports == nil {
+		c.wallReports = map[string][]wallReport{}
+	}
+	if len(reports) == 0 {
+		delete(c.wallReports, id)
+		return
+	}
+	c.wallReports[id] = clipWallReports(reports)
+}
+
+// dropWallReports removes every line that names this message time.
+// A later report of the same time can be appended again.
+func dropWallReports(in []wallReport, ts int64) []wallReport {
+	out := make([]wallReport, 0, len(in))
+	for _, rep := range in {
+		if rep.TS != ts {
+			out = append(out, rep)
+		}
+	}
+	return out
+}
+
+// omitWallReports drops local lines for one message time.
+// The caller holds c.mu. The next chain replay restores a line the server still has.
+func (c *Client) omitWallReports(id string, ts int64) {
+	rows := c.wallReports[id]
+	if len(rows) == 0 || ts == 0 {
+		return
+	}
+	kept := make([]wallReport, 0, len(rows))
+	for _, rep := range rows {
+		if rep.TS != ts {
+			kept = append(kept, rep)
+		}
+	}
+	if len(kept) == 0 {
+		delete(c.wallReports, id)
+		return
+	}
+	c.wallReports[id] = kept
+}
+
+// clipWallReports keeps the newest reports and shortens each post.
+// The input is chain order, oldest first. The result is newest first.
+// A cut post ends with an ellipsis so the moderator can see it was shortened.
+func clipWallReports(in []wallReport) []wallReport {
+	if len(in) > wallReportCap {
+		in = in[len(in)-wallReportCap:]
+	}
+	out := make([]wallReport, len(in))
+	for i, rep := range in {
+		rep.Text = clipReportText(rep.Text)
+		out[len(in)-1-i] = rep
+	}
+	return out
+}
+
+// clipReportText limits one post to wallReportTextCap runes.
+func clipReportText(text string) string {
+	if utf8.RuneCountInString(text) <= wallReportTextCap {
+		return text
+	}
+	r := []rune(text)
+	return string(r[:wallReportTextCap-1]) + "…"
+}
+
+// reportState lists reports for communities this peer moderates.
+// Anyone else receives an empty list, so the local page does not show the posts.
+// The caller holds c.mu.
+func (c *Client) reportState() []map[string]any {
+	out := []map[string]any{}
+	if !c.moderator {
+		return out
+	}
+	for _, comm := range c.config.Communities {
+		if c.creatorOf == nil || !c.creatorOf[comm.ID] {
+			continue
+		}
+		for _, rep := range c.wallReports[comm.ID] {
+			out = append(out, map[string]any{
+				"community": comm.Name,
+				"id":        comm.ID,
+				"peer":      rep.Peer,
+				"author":    rep.Author,
+				"name":      rep.Name,
+				"at":        rep.At,
+				"ts":        rep.TS,
+				"text":      rep.Text,
+			})
+		}
+	}
+	return out
 }
 
 // applyWallReact removes this peer from every emoji on the post, then adds

@@ -18,5 +18,6 @@
   "blocklist": "$HOME/f2f/blocklist.txt",
   "auto_bluetack_level1": false,
   "blocklists": [],
-  "ip_whitelist": []
+  "ip_whitelist": [],
+  "client_ports": []
 }

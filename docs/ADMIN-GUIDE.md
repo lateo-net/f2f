@@ -106,6 +106,26 @@ Pour les bloquer (serveur exposé sur Internet uniquement) :
 "allow_private": false
 ```
 
+### Ports des clients
+
+Par défaut, chaque client choisit son port pair-à-pair. `listen_addr` vaut `0.0.0.0:0` et le système attribue un port libre. L’administrateur peut limiter ces ports :
+
+```json
+"client_ports": ["40000-40100", "41000"]
+```
+
+- Une entrée est un port, ou deux ports séparés par un tiret. Les bornes sont comprises, entre 1 et 65535.
+- Au plus 16 entrées. Une entrée illisible est ignorée et journalisée. Les plages qui se chevauchent ou se touchent sont fusionnées.
+- Une liste vide ou absente laisse le choix libre.
+- `GET /v1/info` publie `client_ports` sous la forme `[[40000,40100],[41000,41000]]`.
+- Une présence dont le port annoncé est hors plage reçoit `403` et le texte `port not allowed`. Le pair n’est pas inscrit.
+- Le client livré lit cette liste avant d’écouter. Il garde un port déjà enregistré s’il est encore dans une plage, sinon il en prend un autre dans l’union. Si le serveur ne répond pas au démarrage, le client écoute comme d’habitude, puis change de port dès que la liste est connue et que le port courant est hors plage.
+- Le port `1337` de l’interface locale reste inchangé.
+- Ces ports doivent être joignables sur les machines clientes lorsque les pairs ne sont pas sur le même réseau. Un port inférieur à 1024 demande des droits élevés sur le client.
+- Le journal de démarrage indique `[config] client ports any`, ou la liste fusionnée.
+
+La configuration est relue au démarrage. Après une modification, redémarre le serveur puis le client.
+
 ### Whitelist d’adresses IP
 
 Par défaut, aucune whitelist n’est active. Pour n’accepter que certaines adresses sources, configure `ip_whitelist` avec des plages CIDR IPv4 ou IPv6 :
@@ -132,9 +152,9 @@ Les exemples de configuration sont dans le dossier `examples/` :
 
 ### Templates d’interface
 
-Les utilisateurs choisissent une apparence dans la liste renvoyée par `GET /v1/templates`. `light` (apparence d’origine) et `dark` sont toujours disponibles. Les utilisateurs peuvent aussi soumettre un template avec `POST /v1/templates`.
+Les utilisateurs choisissent une apparence dans la liste renvoyée par `GET /v1/templates`. `light` (apparence d’origine) et `dark` sont toujours disponibles. Les utilisateurs peuvent aussi soumettre un template avec `POST /v1/templates`. Le client conserve une copie des thèmes déjà récupérés : un thème déjà présent est appliqué depuis cette copie, sans nouveau téléchargement. Sans serveur, ces thèmes restent sélectionnables. Un thème retiré du serveur disparaît de cette copie dès que le client revoit la liste. `GET /v1/info` publie `themes_rev`, et la présence acceptée publie `X-F2f-Themes` : la révision des thèmes envoyés. Elle change à l’ajout, à un nouvel enregistrement, à un renommage ou à un retrait. Tant que cette révision ne change pas, le client ne relit pas la liste. Lorsqu’elle change, il lit les versions et met à jour le thème actif si besoin. `light` et `dark` n’entrent pas dans cette révision. Au démarrage, le client journalise `template list requested` et `template revision` suivi de la révision reçue. Un téléchargement de feuille de style journalise `template <id> downloaded` côté client et `template <id> downloaded by <adresse>` côté serveur. Un envoi ou une mise à jour journalise `template <id> added` ou `updated`, avec la nouvelle révision.
 
-Les templates sont **globaux**, sans lien avec une communauté, et filtrés à l’ingestion : pas de script ni d’événement, balises limitées à une liste autorisée. Les images doivent être incluses dans l’archive (PNG, JPEG ou GIF) ; les adresses distantes ne sont pas acceptées.
+Les templates sont **globaux**, sans lien avec une communauté, et filtrés à l’ingestion : pas de script ni d’événement, balises limitées à une liste autorisée. Les images doivent être incluses dans l’archive (PNG, JPEG ou GIF) ; les adresses distantes ne sont pas acceptées. L’archive fait au plus 1024 Ko et huit fichiers. Le thème stocké, images intégrées, fait au plus 2048 Ko. Le nom est capitalisé. `POST /v1/templates/drop` retire une copie plus ancienne du même nom ; `light` et `dark` ne sont pas concernés. L’adresse est limitée à quelques appels. `GET /v1/templates` inclut `history` : pour chaque nom capitalisé, les 25 derniers envois (`id`, date unix `at`, `add` ou `update`). `add` est le premier enregistrement de cet identifiant. `update` est un nouvel envoi du même identifiant. L’ancienne feuille de style n’est pas conservée. Le même GET inclut `reported`, les identifiants signalés. `POST /v1/templates/report` enregistre un signalement signé. `POST /v1/templates/remove` ne retire un thème que pour un modérateur, et seulement si ce thème a été signalé. `POST /v1/templates/ignore` efface les signalements d’un thème et le conserve. `light` et `dark` restent. `GET /v1/template/preview` sert un JPEG d’au plus 480 pixels, aux proportions de l’image. Il est créé au dépôt, puis toutes les 24 heures pour les thèmes qui n’en ont pas. Un dépôt signé (`template-upload|id`) enregistre le pair dans `uploader`. `POST /v1/templates/reports` renvoie ce pair. Le champ `author` reste un libellé.
 
 Voir `TEMPLATE-GUIDE.md`.
 
@@ -433,6 +453,7 @@ caddy reload
 - Fais écouter f2f uniquement sur `127.0.0.1:8080`
 - N’expose pas le port 8080 directement
 - En air-gap : pas de `auto_bluetack_level1`, utilise un fichier blocklist local
+- Les ports à ouvrir, côté serveur et côté clients, sont décrits dans [Installation du serveur](INSTALL-SERVER.md#réseau-et-pare-feu)
 
 ## Logs
 
@@ -443,7 +464,7 @@ journalctl -u f2f-server -f
 Surveille notamment :
 
 - Les créations de communautés, lockouts, chargements de blocklists et erreurs Ollama.
-- Le bloc de configuration de démarrage : chaque ligne commence par `[config]`. Il indique l’écoute, la base, la modération, les limites, le stockage des index, les blocklists, la whitelist IP et l’état d’Ollama.
+- Le bloc de configuration de démarrage : chaque ligne commence par `[config]`. Il indique l’écoute, la base, la modération, les limites, les ports des clients, le stockage des index, les blocklists, la whitelist IP et l’état d’Ollama.
 - Le prompt de modération n’est jamais écrit dans les logs.
 
 ## Journal

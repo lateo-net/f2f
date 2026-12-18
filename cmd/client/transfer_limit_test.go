@@ -256,10 +256,21 @@ func TestAppearanceSavesOnChange(t *testing.T) {
 	}
 	for _, needle := range []string{
 		`id="template-id"`,
+		`id="template-history"`,
+		`id="template-report"`,
+		`id="template-remove"`,
+		`remove.hidden = !(uploaded && state && state.moderator && !!templateReported[id])`,
+		`data-t="template_history"`,
+		`el.hidden = id === 'light' || id === 'dark' || !id`,
+		`function refreshTemplateHistory`,
+		`return id + ' ' + when + ' ' + op`,
 		`getElementById('template-id').addEventListener('change'`,
 		`/set-template`,
 		`id="form-archive"`,
+		`form.reset()`,
 		`sel.dataset.hold === '1'`,
+		`seenTemplateStamp !== next.template_stamp`,
+		`location.reload()`,
 	} {
 		if !strings.Contains(homePage, needle) {
 			t.Fatalf("missing %s", needle)

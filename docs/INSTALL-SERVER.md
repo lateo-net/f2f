@@ -45,6 +45,7 @@ Principaux champs :
 - `auto_bluetack_level1` : `false` par défaut (air-gap friendly)
 - `blocklists` : URLs supplémentaires (optionnel)
 - `ip_whitelist` : plages CIDR IPv4/IPv6 autorisées uniquement ; vide ou absent désactive la restriction
+- `client_ports` : ports pair-à-pair que les clients peuvent annoncer. Vide ou absent : tous les ports. Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#ports-des-clients)
 
 Les variables d’environnement (surchargent le fichier) :
 - `F2F_CONFIG` — chemin du fichier JSON
@@ -86,6 +87,59 @@ Vérification :
 sudo service f2f status
 curl http://127.0.0.1:8080/health
 ```
+
+## Réseau et pare-feu
+
+Le serveur ne relaie pas les fichiers. Il sert la découverte, le mur chiffré, les index chiffrés, les signaux et, si le lien direct échoue, le relais des messages. Les fichiers passent d’un client à l’autre.
+
+```
+  Navigateur                 Client A                         Client B
+  de la machine A            machine A                        machine B
+       |                        |                                 |
+       | HTTP local             |                                 |
+       | 127.0.0.1:1337         |                                 |
+       +----------------------->|                                 |
+                                |                                 |
+                                | HTTP ou HTTPS                   |
+                                | 443, ou 8080 sans proxy         |
+                                +------------> Serveur f2f <------+
+                                |                  ^
+                                |                  | présence, mur,
+                                |                  | index, signaux
+                                |                  |
+                                | TCP pair-à-pair  |
+                                | port annoncé     |
+                                +-------------------------------->+
+                                |                                 |
+                                | si ce lien échoue :             |
+                                | relais chiffré via le serveur   |
+                                +------------> Serveur ---------->+
+```
+
+Le pair dont l’identifiant est le plus petit ouvre la connexion vers le port annoncé par l’autre. Si elle échoue, il demande à l’autre, par le serveur, de rappeler. Chaque client doit donc pouvoir sortir vers le serveur, sortir vers les ports des autres clients, et accepter les connexions entrantes sur son propre port pair-à-pair.
+
+### Ports du serveur
+
+| Port | Sens | À ouvrir sur le réseau |
+| --- | --- | --- |
+| `443/tcp` | entrant | Oui, lorsque un reverse proxy termine le TLS. C’est le cas recommandé sur Internet. |
+| `8080/tcp` | entrant | Seulement sur un réseau fermé, si les clients joignent le serveur sans proxy. En production, le proxy parle au serveur sur `127.0.0.1:8080` : ce port reste fermé depuis l’extérieur. |
+| `80/tcp` | entrant | Seulement le temps d’obtenir ou de renouveler un certificat Let’s Encrypt, si le proxy l’utilise. |
+| `11434/tcp` | local | Non. Ollama reste sur la machine du serveur, ou sur un réseau d’administration. |
+| sortant `80` et `443` | sortant | Oui, si le serveur télécharge des listes de blocage, ou si le proxy renouvelle un certificat. |
+
+En hébergement mutualisé, le binaire écoute une socket Unix ou `127.0.0.1`. Le port public est celui du site de l’hébergeur, en général `443`. Le détail est dans [Hébergement mutualisé](#hébergement-mutualisé).
+
+### Ports des clients, vus depuis le serveur
+
+| Port | Sens | À ouvrir |
+| --- | --- | --- |
+| `1337/tcp` | local | Non. L’interface n’écoute que `127.0.0.1`. |
+| port pair-à-pair | entrant et sortant, entre clients | Oui, sur chaque machine cliente et sur la box, dès que les pairs ne sont pas tous sur le même réseau local. |
+
+Sans `client_ports`, le client laisse le système choisir le port. Sur beaucoup de Linux, cette plage va de 32768 à 60999 ; ce n’est pas une limite de f2f. Pour n’ouvrir qu’une plage connue, fixe `client_ports` puis ouvre exactement ces ports TCP sur les machines clientes. Un client derrière une box a aussi besoin d’une redirection de son port pair-à-pair vers sa machine. Sans cette entrée, le chat peut passer par le relais ; le partage de fichiers, lui, demande le lien direct.
+
+Le guide d’installation du client reprend ces règles côté machine cliente.
 
 ## Sécurité
 

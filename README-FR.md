@@ -2,6 +2,8 @@
 
 [English](README-EN.md)
 
+![f2f](docs/f2f_alt.png)
+
 Application friend-to-friend (f2f) sécurisée, légère et multi-communautés.
 
 Projet né de ma nostalgie et inspiré de [WASTE](https://waste.sourceforge.net/), mais avec :
@@ -12,7 +14,7 @@ Projet né de ma nostalgie et inspiré de [WASTE](https://waste.sourceforge.net/
 - Chat privé, salon, mur et partage de fichiers
 - Isolation stricte entre communautés
 - Blocklist IP et whitelist CIDR IPv4/IPv6, configurables par l’administrateur
-- Assistant Ollama et templates d’interface (**expérimentaux**)
+- Assistant Ollama (**expérimental**) et templates d’interface
 
 ## Démarrage rapide
 
@@ -34,7 +36,7 @@ La fonctionnalité **backup distribué** est **expérimentale** : elle permet de
 
 La **mise à jour Git** est **expérimentale**. Le bouton reste désactivé. Une case, décochée par défaut, peut seulement comparer le dépôt déclaré à la copie locale.
 
-L’intégration **Ollama** (bot) et le **système de templates UI** sont également **expérimentaux** et entièrement optionnels.
+L’intégration **Ollama** (bot) est **expérimentale** et optionnelle. Les templates d’interface sont optionnels.
 
 Avant un usage en production réelle :
 

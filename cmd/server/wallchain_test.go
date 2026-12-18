@@ -99,6 +99,7 @@ type wallChainView struct {
 		PeerID string `json:"peer_id"`
 		Body   string `json:"body"`
 		Kind   string `json:"kind"`
+		At     int64  `json:"at"`
 	} `json:"records"`
 }
 
@@ -154,7 +155,7 @@ func TestWallChainAppendDropAndLock(t *testing.T) {
 	if stale.Code != http.StatusConflict || !strings.HasPrefix(stale.Body.String(), "conflict\n"+created.Hash) {
 		t.Fatalf("conflict: %d %s", stale.Code, stale.Body.String())
 	}
-	if view := getChain(t, s, cid); len(view.Records) != 1 || view.Tip != created.Hash {
+	if view := getChain(t, s, cid); len(view.Records) != 1 || view.Tip != created.Hash || view.Records[0].At <= 0 {
 		t.Fatalf("after conflict: %+v", view)
 	}
 	if rec := postDrop(s, cid, other, created.Hash); rec.Code != http.StatusForbidden {
@@ -204,6 +205,39 @@ func TestWallChainAppendDropAndLock(t *testing.T) {
 	tip = getChain(t, s, cid).Tip
 	if rec := postChain(s, cid, author, "msg", tip, []byte("yes")); rec.Code != http.StatusOK {
 		t.Fatalf("locked moderator: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestWallIgnoreIsModeratorOnly checks that a member cannot append an ignore
+// and that the community creator can. The ciphertext stays opaque.
+func TestWallIgnoreIsModeratorOnly(t *testing.T) {
+	s, cid := wallChainFixture(t)
+	author, err := protocol.NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := protocol.NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.SetCreator(cid, author.ID); err != nil {
+		t.Fatal(err)
+	}
+	announcePresence(t, s, cid, author)
+	announcePresence(t, s, cid, member)
+	raw := []byte("opaque-ignore")
+	if rec := postChain(s, cid, member, "ignore", "", raw); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "not moderator") {
+		t.Fatalf("member ignore: %d %s", rec.Code, rec.Body.String())
+	}
+	if view := getChain(t, s, cid); len(view.Records) != 0 {
+		t.Fatalf("member ignore was stored: %+v", view.Records)
+	}
+	if rec := postChain(s, cid, author, "ignore", "", raw); rec.Code != http.StatusOK {
+		t.Fatalf("creator ignore: %d %s", rec.Code, rec.Body.String())
+	}
+	view := getChain(t, s, cid)
+	if len(view.Records) != 1 || view.Records[0].Kind != "ignore" || view.Records[0].PeerID != author.ID {
+		t.Fatalf("chain: %+v", view.Records)
 	}
 }
 

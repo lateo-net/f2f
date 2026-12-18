@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -114,6 +115,15 @@ type Client struct {
 	profileSent     map[string]string      // peer -> hash of the profile last sent
 	linkCommunity   map[string]string      // peer -> community used to reach them
 	profileRev      uint64                 // bumps when a stored name or picture changes
+	templateDropKey string                 // last duplicate set already sent to the server
+	templateStamp   string                 // id and stylesheet hash of the appearance on screen
+	templateCheckMu sync.Mutex             // one active-theme check at a time
+	themeRev        string                 // last theme-version revision already compared
+	themeRevWanted  string                 // latest revision the server announced
+	themeRevBusy    bool                   // one theme-version read at a time
+	sawThemeRev     bool                   // server announced a theme revision
+	themeListAsked  bool                   // startup theme list request already logged
+	themeRevLogged  bool                   // startup theme revision already logged
 	conns           map[string]*session.SecureConn
 	dialing         map[string]bool // community + peer keys currently being connected
 	relayMode       map[string]bool
@@ -153,6 +163,8 @@ type Client struct {
 	rateGlobalBps   int64 // byte rate of rateGlobal; rebuilt when the cap changes
 	ratePerPeer     map[string]*rate.Limiter
 	ln              net.Listener
+	listenMu        sync.Mutex          // serializes the peer listener bind and a later rebind
+	clientPorts     protocol.PortRanges // empty: the server has not restricted peer ports
 	pm              map[string][]ChatMsg
 	serverOK        bool
 	serverDetail    string
@@ -190,8 +202,9 @@ type Client struct {
 	wallSum         map[string][32]byte // last downloaded tip hash, so an unchanged wall stays quiet
 	wallTip         map[string]string   // community -> chain tip the next append must name
 	wallQueue       map[string][]wallJob
-	wallSeeded      map[string]bool // local history already copied onto an empty chain
-	wallFlush       sync.Mutex      // one wall upload at a time, including the synchronous leave push
+	wallReports     map[string][]wallReport // community -> newest reports first; local only
+	wallSeeded      map[string]bool         // local history already copied onto an empty chain
+	wallFlush       sync.Mutex              // one wall upload at a time, including the synchronous leave push
 	lastWallReact   time.Time
 	termsHash       string // hex SHA-256 from the last /v1/info that also returned a matching text
 	termsText       string // public terms for termsHash; empty when the server publishes none
@@ -1240,6 +1253,7 @@ func (c *Client) forgetCommunity(id, name string) {
 	if c.wallLoading != nil {
 		delete(c.wallLoading, id)
 	}
+	delete(c.wallReports, id)
 	if c.creatorOf != nil {
 		delete(c.creatorOf, id)
 	}
@@ -1478,15 +1492,130 @@ func (c *Client) writeLimited(peerID string, sec *session.SecureConn, msg []byte
 }
 
 func (c *Client) startListener() error {
-	ln, err := net.Listen("tcp", c.config.ListenAddr)
+	c.listenMu.Lock()
+	defer c.listenMu.Unlock()
+	return c.bindPeerListenerLocked()
+}
+
+// bindPeerListenerLocked opens the peer listener.
+// With no server range, it binds listen_addr as configured.
+// With ranges, it keeps a saved port that is still allowed, otherwise it
+// tries ports inside the union. The caller holds listenMu.
+func (c *Client) bindPeerListenerLocked() error {
+	c.mu.RLock()
+	addr := c.config.ListenAddr
+	ranges := append(protocol.PortRanges(nil), c.clientPorts...)
+	c.mu.RUnlock()
+	if len(ranges) == 0 {
+		return c.listenAndSwapLocked(addr)
+	}
+	host, portText, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		host = "0.0.0.0"
+		portText = "0"
+	}
+	prefer, _ := strconv.Atoi(portText)
+	var last error
+	for _, port := range ranges.BindOrder(prefer) {
+		last = c.listenAndSwapLocked(net.JoinHostPort(host, strconv.Itoa(port)))
+		if last == nil {
+			return nil
+		}
+	}
+	if last == nil {
+		last = errNoClientPort
+	}
+	return last
+}
+
+// errNoClientPort is returned when the server published ranges and none could be bound.
+var errNoClientPort = errors.New("no allowed client port could be bound")
+
+// listenAndSwapLocked binds addr, publishes it, and closes the previous listener.
+// The new accept loop starts before the old socket is closed, so a rebind
+// does not leave the client without a listener. The caller holds listenMu.
+func (c *Client) listenAndSwapLocked(addr string) error {
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
+	c.mu.Lock()
+	old := c.ln
 	c.ln = ln
 	c.config.ListenAddr = ln.Addr().String()
-	log.Printf("P2P listener on %s", c.config.ListenAddr)
-	go c.acceptLoop()
+	shown := c.config.ListenAddr
+	c.mu.Unlock()
+	log.Printf("P2P listener on %s", shown)
+	go c.acceptLoop(ln)
+	if old != nil {
+		_ = old.Close()
+	}
 	return nil
+}
+
+// noteClientPorts stores the ranges from a successful /v1/info.
+// An empty list lifts the restriction and leaves the current port in place.
+// When the listener is already open and its port is outside the new ranges,
+// the client binds another port inside them.
+func (c *Client) noteClientPorts(pairs [][]int) {
+	ranges := protocol.RangesFromPairs(pairs)
+	c.mu.Lock()
+	c.clientPorts = ranges
+	started := c.ln != nil
+	addr := c.config.ListenAddr
+	c.mu.Unlock()
+	if !started || len(ranges) == 0 {
+		return
+	}
+	_, portText, err := net.SplitHostPort(addr)
+	port, convErr := strconv.Atoi(portText)
+	if err == nil && convErr == nil && ranges.Contains(port) {
+		return
+	}
+	c.listenMu.Lock()
+	defer c.listenMu.Unlock()
+	// Another probe may have rebound while this call waited for the lock.
+	c.mu.RLock()
+	addr = c.config.ListenAddr
+	ranges = append(protocol.PortRanges(nil), c.clientPorts...)
+	c.mu.RUnlock()
+	_, portText, err = net.SplitHostPort(addr)
+	port, convErr = strconv.Atoi(portText)
+	if err == nil && convErr == nil && ranges.Contains(port) {
+		return
+	}
+	if err := c.bindPeerListenerLocked(); err != nil {
+		log.Printf("P2P port outside the server range, rebind failed: %v", err)
+	}
+}
+
+// fetchClientPorts asks the server for its peer-port ranges before the first bind.
+// A server that is down leaves the usual listen_addr behavior in place.
+func (c *Client) fetchClientPorts() {
+	c.mu.RLock()
+	raw := strings.TrimRight(c.config.ServerURL, "/")
+	c.mu.RUnlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw+"/v1/info", nil)
+	if err != nil {
+		return
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return
+	}
+	var info struct {
+		ClientPorts [][]int `json:"client_ports"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&info) != nil {
+		return
+	}
+	c.noteClientPorts(info.ClientPorts)
 }
 
 // advertisedListenAddr replaces a wildcard listener host with a usable local IPv4 address.
@@ -1523,11 +1652,17 @@ func advertisedListenAddr(addr string) string {
 	return addr
 }
 
-func (c *Client) acceptLoop() {
+func (c *Client) acceptLoop(ln net.Listener) {
 	for {
-		conn, err := c.ln.Accept()
+		conn, err := ln.Accept()
 		if err != nil {
-			log.Printf("accept error: %v", err)
+			// A rebind closes the previous listener. That exit is expected.
+			c.mu.RLock()
+			replaced := c.ln != ln
+			c.mu.RUnlock()
+			if !replaced {
+				log.Printf("accept error: %v", err)
+			}
 			return
 		}
 		if tc, ok := conn.(*net.TCPConn); ok {
@@ -2052,9 +2187,14 @@ func (c *Client) botReviewReported(communityID, secret string, ts int64) {
 	}
 }
 
+// deleteWallMessage hides one post and publishes a delete record.
+// The author can do this for a post that is on screen. The moderator can
+// also do it for a reported post that is outside that window. The matching
+// report lines leave the local list at once. A later download puts them
+// back if the server did not store the delete.
 func (c *Client) deleteWallMessage(communityID string, ts int64) error {
-	// only creator should call this (enforced in UI + optional server check)
 	c.mu.Lock()
+	moderator := c.creatorOf != nil && c.creatorOf[communityID]
 	msgs := c.wall[communityID]
 	var kept []ChatMsg
 	var drops []string
@@ -2067,25 +2207,66 @@ func (c *Client) deleteWallMessage(communityID string, ts int64) error {
 		removed = true
 		// The ciphertext leaves the server only for the author or the moderator.
 		// A delete record still hides it on honest clients when there is no hash.
-		if m.Rec != "" && (m.From == c.identity.ID || (c.creatorOf != nil && c.creatorOf[communityID])) {
+		if m.Rec != "" && (m.From == c.identity.ID || moderator) {
 			drops = append(drops, m.Rec)
 		}
 	}
-	if removed {
+	if removed || (moderator && ts != 0) {
 		c.bumpWallRev(communityID)
 		plain, _ := json.Marshal(struct {
 			TS int64 `json:"ts"`
 		}{ts})
 		rev := c.wallRev[communityID]
-		c.enqueueWallJob(communityID, wallJob{Kind: "delete", Plain: plain, Rev: rev})
-		for _, hash := range drops {
-			c.enqueueWallJob(communityID, wallJob{Kind: "drop", Hash: hash, Rev: rev})
+		if c.enqueueWallJob(communityID, wallJob{Kind: "delete", Plain: plain, Rev: rev}) {
+			for _, hash := range drops {
+				c.enqueueWallJob(communityID, wallJob{Kind: "drop", Hash: hash, Rev: rev})
+			}
+			c.omitWallReports(communityID, ts)
 		}
 	}
-	c.wall[communityID] = kept
+	if removed {
+		c.wall[communityID] = kept
+	}
 	c.mu.Unlock()
 	c.saveWall(communityID)
 
+	var secret string
+	c.mu.RLock()
+	for _, comm := range c.config.Communities {
+		if comm.ID == communityID {
+			secret = comm.Secret
+			break
+		}
+	}
+	c.mu.RUnlock()
+	if secret != "" {
+		c.pushWall(communityID, secret)
+	}
+	return nil
+}
+
+// ignoreWallReport publishes a moderator ignore for one message time.
+// The post stays. The local report lines leave until the next download.
+// A member is refused, and a full queue leaves the lines in place.
+func (c *Client) ignoreWallReport(communityID string, ts int64) error {
+	c.mu.Lock()
+	if c.creatorOf == nil || !c.creatorOf[communityID] || ts == 0 {
+		c.mu.Unlock()
+		return fmt.Errorf("not moderator")
+	}
+	plain, _ := json.Marshal(struct {
+		TS int64 `json:"ts"`
+	}{ts})
+	c.bumpWallRev(communityID)
+	rev := c.wallRev[communityID]
+	queued := c.enqueueWallJob(communityID, wallJob{Kind: "ignore", Plain: plain, Rev: rev})
+	if queued {
+		c.omitWallReports(communityID, ts)
+	}
+	c.mu.Unlock()
+	if !queued {
+		return fmt.Errorf("file d'attente du mur pleine")
+	}
 	var secret string
 	c.mu.RLock()
 	for _, comm := range c.config.Communities {
@@ -3170,6 +3351,7 @@ func (c *Client) sendPresence(honorRefresh bool) map[string]bool {
 			c.noteWallRev(comm, reply)
 			c.noteSignal(comm, reply)
 		}
+		c.noteThemeRev(reply.ThemesRev)
 	}
 	return held
 }
@@ -3602,6 +3784,8 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/":
 		c.renderHome(w)
+	case "/f2f_alt.png", "/docs/f2f_alt.png":
+		c.handleIcon(w, r)
 	case "/state":
 		c.handleState(w, r)
 	case "/browse":
@@ -3616,6 +3800,14 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 		c.handleSetTemplate(w, r)
 	case "/templates":
 		c.handleTemplateList(w, r)
+	case "/template-preview":
+		c.handleTemplatePreview(w, r)
+	case "/template-report":
+		c.handleTemplateReport(w, r)
+	case "/template-ignore":
+		c.handleTemplateIgnore(w, r)
+	case "/template-remove":
+		c.handleTemplateRemove(w, r)
 	case "/settings":
 		c.handleSettings(w, r)
 	case "/nickname":
@@ -3669,6 +3861,8 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 		c.handleMute(w, r)
 	case "/wall-delete":
 		c.handleWallDelete(w, r)
+	case "/wall-ignore":
+		c.handleWallIgnore(w, r)
 	case "/wall-react":
 		c.handleWallReact(w, r)
 	case "/wall-older":
@@ -3724,9 +3918,9 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer file.Close()
-		name := r.FormValue("name")
+		name := templates.CapitalizeName(r.FormValue("name"))
 		if name == "" {
-			name = "custom"
+			name = "Custom"
 		}
 		// forward to server (server will extract + sanitize)
 		data, _ := io.ReadAll(file)
@@ -3735,10 +3929,19 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "archive rejected: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		payload := map[string]string{
+		// The signature names this client as the user who uploaded the theme.
+		// author stays unset: that field is a free label, not this user.
+		payload := map[string]any{
 			"name": name,
 			"html": html,
 			"css":  css,
+		}
+		if c.identity != nil {
+			peer, pub, sig, ts := c.signTemplate(protocol.TemplateUploadPayload(templates.ID(name, html)))
+			payload["peer_id"] = peer
+			payload["public_key"] = pub
+			payload["signature"] = sig
+			payload["timestamp"] = ts
 		}
 		jb, _ := json.Marshal(payload)
 		resp, err := http.Post(c.config.ServerURL+"/v1/templates", "application/json", bytes.NewReader(jb))
@@ -3747,6 +3950,13 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer resp.Body.Close()
+		// An accepted upload is kept here so this theme can be chosen again
+		// if the server later stops answering.
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			if err := storeCachedTemplate(templates.ID(name, html), name, css, ""); err != nil {
+				log.Printf("template cache: %v", err)
+			}
+		}
 		io.Copy(w, resp.Body)
 	case "/chat":
 		c.mu.RLock()
@@ -4640,6 +4850,7 @@ func main() {
 		log.Printf("joined community %s", args[0])
 	}
 
+	c.fetchClientPorts()
 	if err := c.startListener(); err != nil {
 		log.Fatal(err)
 	}
@@ -4653,6 +4864,7 @@ func main() {
 	mux.HandleFunc("/chat", c.handleUI)
 	mux.HandleFunc("/wall", c.handleUI)
 	mux.HandleFunc("/wall-delete", c.handleUI)
+	mux.HandleFunc("/wall-ignore", c.handleUI)
 	mux.HandleFunc("/wall-react", c.handleUI)
 	mux.HandleFunc("/wall-report", c.handleUI)
 	mux.HandleFunc("/send", c.handleUI)
@@ -4680,6 +4892,8 @@ func main() {
 	mux.HandleFunc("/upload-template", c.handleUI)
 	mux.HandleFunc("/set-template", c.handleUI)
 	mux.HandleFunc("/templates", c.handleUI)
+	mux.HandleFunc("/template-preview", c.handleUI)
+	mux.HandleFunc("/template-ignore", c.handleUI)
 	mux.HandleFunc("/git-update", c.handleUI)
 	mux.HandleFunc("/git-auto", c.handleUI)
 	mux.HandleFunc("/backup-offer", c.handleUI)

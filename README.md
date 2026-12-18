@@ -2,6 +2,8 @@
 
 [Français](README-FR.md) · [English](README-EN.md) · [Screenshots](docs/SCREENSHOTS.md)
 
+![f2f](docs/f2f_alt.png)
+
 Secure friend-to-friend (f2f) application.\
 Centralized discovery, encrypted P2P, multi-community isolation.
 
@@ -17,7 +19,7 @@ Designed to be simple to deploy and usable on both the Internet and air-gapped n
 - Optional Ollama bot for assistance and moderation (**experimental**)
 - IP blocklist and optional administrator-configured IPv4/IPv6 CIDR whitelist
 - i18n (French default, English)
-- UI templates (global, sanitized) (**experimental**)
+- UI templates (global, sanitized)
 
 ## Quick start
 
@@ -43,13 +45,13 @@ go run ./cmd/client -daemon
 | docs/USER-GUIDE.md | User guide |
 | docs/MODERATOR-GUIDE.md | Community moderator guide |
 | docs/WEBHOOKS.md | GitHub and Forgejo wall notices |
-| docs/TEMPLATE-GUIDE.md | UI templates (experimental) |
+| docs/TEMPLATE-GUIDE.md | UI templates |
 | docs/BUILD.md | Build and CI |
 | docs/TODO.md | Roadmap |
 
 ## Status
 
-Core features are ready for lab testing. The Ollama assistant and UI templates are experimental and optional.\
+Core features are ready for lab testing. The Ollama assistant is experimental and optional. UI templates are optional.\
 Distributed backup is inactive; it does not copy data.\
 Git update is experimental. Automatic checking is off by default, and the update button stays disabled.
 

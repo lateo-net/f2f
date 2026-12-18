@@ -24,9 +24,61 @@ Le serveur n’accepte ces actions que de la part du modérateur, et jamais cont
 
 ## Mur
 
-Sur chaque message, le modérateur a **Supprimer**. Les autres membres ont **Signaler** sur les messages qui ne sont pas les leurs.
+### Boutons sur un message
+
+- **Signaler** : les autres membres, sur un message qui n’est pas le leur.
+- **Supprimer** : l’auteur, et toi sur chaque message.
+
+### Fenêtre Signalements
+
+**Signalements** est à gauche de **Conditions**, dans le groupe des boutons de l’utilisateur. Il n’apparaît que pour le modérateur. **Conditions** reste le plus à droite. Les boutons d’administration du serveur forment l’autre groupe, à gauche.
+
+- La croix en haut ferme la fenêtre. La liste défile en dessous.
+- La fenêtre a deux parties : **Mur** et **Thèmes**.
+- Une ligne repliée se lit « Publication de … signalée par … le … : ». Le premier nom est l’auteur.
+- Ouvrir la ligne montre l’avatar, le pseudonyme et l’identifiant court de la personne qui a signalé, puis le message avec la même mise en forme que sur le mur.
+- Si cette personne n’est pas connue, la ligne le dit. À défaut de pseudonyme ou d’avatar, le client affiche un identifiant court et des initiales.
+- La date est l’heure d’enregistrement sur le serveur. Si elle manque, le serveur en cours ne l’envoie pas encore : elle apparaît après son redémarrage.
+- Les huit signalements les plus récents sont affichés. Un bouton révèle les plus anciens, huit par huit.
+
+### Ignorer ou censurer
+
+La première ligne d’une publication porte les deux actions.
+
+| Action | Effet |
+| --- | --- |
+| **Ignorer** | Retire ces signalements et laisse le message. Un signalement plus récent le réaffiche. |
+| **Censurer** | Retire le message pour tout le monde, après confirmation. |
+
+Le client garde les 50 signalements les plus récents de chaque communauté. Un message de plus de 2 000 caractères est coupé dans cette liste. Le serveur ne reçoit pas la liste : le client la relit dans le mur chiffré qu’il a déjà.
 
 La relecture d’un message signalé par l’assistant du serveur se règle sur le serveur (`review_reported`), pas dans le client. Le détail est dans le [Guide administrateur](ADMIN-GUIDE.md).
+
+## Thèmes
+
+Les thèmes sont globaux : un retrait vaut pour tout le serveur, pas pour une seule communauté.
+
+### Signaler et supprimer
+
+Dans **Paramètres**, section **Apparence** :
+
+- **Signaler** concerne un thème envoyé. **Light** et **Dark** n’ont pas ce bouton.
+- **Supprimer** n’apparaît que pour toi, et seulement si ce thème a déjà été signalé.
+- La demande retire le thème pour tout le monde. Sans signalement, le serveur la refuse.
+
+### Lire un signalement de thème
+
+Les lignes sont dans **Signalements**, sous **Thèmes**.
+
+- La ligne repliée se lit « Thème envoyé par … signalé par … le … : ».
+- L’ouvrir montre l’utilisateur qui a envoyé le thème, le nom, et l’aperçu préparé par le serveur, aux proportions de l’image.
+- Cet utilisateur est le pair qui a signé le dépôt. Un thème déjà stocké sans cette signature reste « utilisateur inconnu » jusqu’à un nouvel envoi signé.
+- Le client garde 50 signalements de thèmes. Les huit plus récents sont affichés ; un bouton révèle les suivants, huit par huit.
+
+| Action | Effet |
+| --- | --- |
+| **Ignorer** | Efface les signalements et garde le thème. |
+| **Censurer** | Même retrait que **Supprimer**. |
 
 ### Réserver la publication
 

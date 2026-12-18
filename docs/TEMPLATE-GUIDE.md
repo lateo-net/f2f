@@ -1,10 +1,7 @@
-# Guide d’élaboration d’un template f2f (expérimental)
-
-> **Expérimental.** Le système de templates est optionnel et peut évoluer.  
-> Les templates sont globaux (non liés à une communauté) et strictement sanitizés.
+# Guide d’élaboration d’un template f2f
 
 Les templates personnalisent l’apparence de l’interface client.  
-Ils sont **globaux** sur le serveur (non liés à une communauté).
+Ils sont **globaux** sur le serveur (non liés à une communauté) et strictement filtrés.
 
 ## Séparation langue / template
 
@@ -12,19 +9,65 @@ Ils sont **globaux** sur le serveur (non liés à une communauté).
 - Le **template** contrôle la structure HTML et le CSS.
 - Un template peut indiquer une langue préférée, mais le choix de l’utilisateur prime.
 
+## Créer une archive
+
+Des archives prêtes à envoyer sont dans `examples/themes/`. Elles servent d’exemple. Elles ne font pas partie des thèmes fournis avec le client : **Light** et **Dark** restent les deux apparences incluses.
+
+Pour en préparer une :
+
+1. Crée un dossier. Place-y `style.css`, et si besoin `index.html`.
+2. Ajoute les images à côté de ces fichiers. Dans le CSS, cite-les par leur seul nom de fichier, par exemple `url(fond.jpg)`.
+3. `template.json` est facultatif. Le nom enregistré est celui saisi dans le formulaire, pas celui de ce fichier.
+4. Compresse le contenu du dossier dans une archive `.zip`. Seuls les noms autorisés sont acceptés. Un dossier dans l’archive ne change rien : seul le nom du fichier compte. Un nom caché est refusé.
+5. Dans **Paramètres**, section **Apparence**, saisis un nom, choisis l’archive, puis envoie-la.
+6. Après un envoi accepté, choisis le thème dans la liste. La page se recharge et applique le CSS.
+
+L’interface n’applique que la feuille de style. Le HTML est vérifié et conservé, mais il n’est pas injecté dans la page. Au moment de l’envoi, chaque image citée est intégrée dans le CSS. Le navigateur ne va donc rien chercher ailleurs.
+
+Le nom du fichier image commence par une lettre ou un chiffre, puis seulement des lettres, des chiffres, un point, un tiret ou un souligné. L’extension est `.png`, `.jpg`, `.jpeg` ou `.gif`.
+
 ## Soumettre un template
 
 ### Depuis l’interface client (recommandé)
 
 1. Section **Apparence** (distincte de la section Langue)
-2. La liste est remplie depuis le serveur. **light** est l’apparence d’origine du client (aucun CSS ajouté). **dark** est un thème sombre inclus pour essayer la fonction. Le choix s’applique tout de suite et recharge la page.
+2. La liste est remplie depuis le serveur. **light** est l’apparence d’origine du client (aucun CSS ajouté). **dark** est un thème sombre inclus pour essayer la fonction. Le choix s’applique tout de suite et recharge la page. Le client garde une copie des thèmes déjà récupérés ou envoyés : choisir un de ces thèmes applique cette copie, sans la retélécharger. Si le serveur ne répond plus, ces thèmes restent sélectionnables. Le serveur annonce la révision des thèmes au démarrage et lors d’un ajout ou d’un retrait. Le client compare alors les versions. Tant que cette révision ne change pas, il ne relit pas la liste. Si le thème actif a changé, il récupère la feuille de style puis recharge la page.
 3. À côté : indique un nom et sélectionne une archive `.zip` contenant :
    - `index.html` (optionnel)
    - `style.css` (optionnel)
    - des images `png`, `jpeg` ou `gif` (optionnel), référencées par leur nom de fichier
-4. Clique sur **Uploader une archive**
+4. Clique sur **Uploader une archive**. Après un envoi accepté, le nom et le fichier sont effacés.
 
-Le client envoie l’archive au serveur, qui l’extrait et la vérifie.
+Le client envoie l’archive au serveur, qui l’extrait et la vérifie. Le nom est capitalisé, mot par mot (`nuit bleue` devient `Nuit Bleue`). Deux dépôts du même nom ne laissent qu’une entrée, la plus récente, affichée avec cette capitale. Le client demande alors au serveur de supprimer l’autre. `light` et `dark` restent, affichés `Light` et `Dark`. Un tiret ne sépare pas deux mots : le libellé garde ce tiret.
+
+À côté de la liste, **Historique** apparaît pour un thème envoyé. Au survol, chaque ligne est `identifiant date add` ou `identifiant date update`. `add` est le premier enregistrement de cet identifiant. `update` est un nouvel envoi du même identifiant. Seules ces lignes sont conservées, au plus 25 : l’ancienne feuille de style reste supprimée. Les thèmes inclus, Light et Dark, n’affichent pas ce mot.
+
+### Signaler un thème
+
+**Signaler** est à côté de la liste, pour un thème envoyé. **Light** et **Dark** ne se signalent pas.
+
+- Le serveur garde l’identifiant du membre et la date. Il ne garde pas une copie de la feuille de style pour ce signalement.
+- Au plus 32 membres sont enregistrés par thème.
+- Le signalement ne retire pas le thème.
+
+### Ce que voit le modérateur
+
+**Supprimer** n’est proposé au modérateur que si le thème a déjà été signalé. Sans signalement, le serveur refuse la suppression.
+
+Dans **Signalements**, sous **Thèmes** :
+
+- La ligne repliée se lit « Thème envoyé par … signalé par … le … : ».
+- L’ouvrir montre l’utilisateur qui a envoyé le thème, le nom et l’aperçu préparé par le serveur. La feuille de style n’est pas affichée.
+- **Ignorer** efface ces signalements et garde le thème.
+- **Censurer** est le même retrait que **Supprimer**.
+
+L’aperçu est un JPEG dont le plus grand côté fait au plus 480 pixels, aux proportions de l’image. Le serveur le crée au dépôt, puis toutes les 24 heures pour chaque thème qui n’en a pas encore. **Light** et **Dark** n’en ont pas.
+
+### Qui a envoyé le thème
+
+Le client signe le dépôt. Le serveur enregistre ce pair comme l’utilisateur qui a envoyé le thème, une seule fois. Le champ `author` reste un libellé libre. Un dépôt sans signature laisse cet utilisateur inconnu.
+
+Le nettoyage d’un doublon de nom est une autre demande : il retire la copie plus ancienne, pas un thème signalé.
 
 ### Via l’API
 
@@ -40,23 +83,28 @@ curl -X POST http://serveur:8080/v1/templates \
   }'
 ```
 
-## Validation de l’archive
+Cet exemple n’est pas signé : le thème est enregistré, et l’utilisateur qui l’a envoyé reste inconnu. Pour le nommer, le client ajoute `peer_id`, `timestamp`, `signature` et `public_key`. La signature couvre `template-upload|id` sous la portée `templates`, où `id` est l’identifiant de la page déjà nettoyée.
 
-Le client et le serveur vérifient :
+## Limites acceptées
+
+Le client et le serveur refusent une archive qui dépasse l’une de ces limites.
 
 | Contrôle | Limite |
 |----------|--------|
 | Signature ZIP | doit commencer par `PK` |
-| Taille compressée | ≤ 200 Ko |
-| Taille décompressée totale | ≤ 500 Ko |
-| Nombre de fichiers | ≤ 10 |
-| Noms autorisés | `index.html`, `style.css`, `template.json`, et des images `png` / `jpeg` / `gif` |
-| Une image | ≤ 400 Ko, 4096 pixels de côté au plus |
-| HTML + CSS stockés | ≤ 700 Ko, images incluses |
-| Path traversal | `..` et noms cachés rejetés |
-| Zip bomb | taille non compressée plafonnée |
+| Taille compressée | ≤ 1024 Ko |
+| Taille décompressée totale | ≤ 1024 Ko |
+| Nombre de fichiers | ≤ 8 |
+| Contenu minimal | `index.html`, `style.css`, ou les deux |
+| Noms autorisés | `index.html`, `style.css`, `template.json`, et des images `png`, `jpeg` ou `gif` |
+| Une image | ≤ 1024 Ko, 8192 pixels de côté au plus, fichier décodable |
+| HTML + CSS stockés | ≤ 2048 Ko, images incluses |
+| Chemin | `..` et noms cachés rejetés |
+| Nom d’image | lettre ou chiffre au début, 49 caractères au plus avant l’extension |
 
-Après extraction, le contenu passe par la sanitization HTML/CSS (voir plus bas).
+Huit fichiers couvrent la page, la feuille de style, le manifeste et cinq images. Une image JPEG se compresse peu dans le zip : la limite de l’archive est donc la même que celle du contenu décompressé. Après intégration, le texte stocké peut atteindre le double, parce que l’image devient du base64.
+
+Après extraction, le contenu passe encore par les règles de sécurité ci-dessous.
 
 ## Récupérer
 
@@ -74,18 +122,18 @@ Le serveur **rejette** tout template contenant :
 | URLs actives | `javascript:`, `vbscript:`, `data:text/html` |
 | CSS dangereux | `expression()`, `behavior:`, `@import` |
 | Balises hors whitelist | Tout ce qui n’est pas dans la liste ci-dessous |
-| Taille > 700 Ko | HTML et CSS une fois les images intégrées |
+| Taille > 2048 Ko | HTML et CSS une fois les images intégrées |
 | Image distante | `url(https://…)`, SVG, `data:` autre qu’un PNG, JPEG ou GIF |
 
 ### Balises autorisées
 
-`div`, `span`, `p`, `h1`, `h2`, `h3`, `ul`, `ol`, `li`, `a`, `button`, `input`, `label`, `section`, `header`, `footer`, `nav`, `br`, `hr`, `strong`, `em`, `small`, `code`, `pre`, `img`
+`div`, `span`, `p`, `h1`, `h2`, `h3`, `ul`, `ol`, `li`, `a`, `button`, `input`, `label`, `section`, `header`, `footer`, `nav`, `br`, `hr`, `strong`, `em`, `small`, `code`, `kbd`, `samp`, `pre`, `fieldset`, `img`
 
 Les liens `<a>` doivent rester relatifs ou des ancres (`#`).
 
 ## Images
 
-Le client applique la feuille de style. Pour un fond ou une puce, place le fichier dans l’archive et écris dans `style.css` :
+Le client applique la feuille de style. Le signe en haut de la page fait partie du client : **Light**, **Dark** et un thème envoyé le laissent visible. La feuille de style ne le remplace pas. Pour un fond ou une puce, place le fichier dans l’archive et écris dans `style.css` :
 
 ```css
 body { background: url(fond.png) center / cover; }

@@ -125,6 +125,16 @@ func isGIF(data []byte) bool {
 // fit scales src so its longest side is at most maxEdge.
 // An already smaller picture is returned unchanged.
 func fit(src image.Image, maxEdge int) image.Image {
+	return FitEdge(src, maxEdge)
+}
+
+// FitEdge scales src so its longest side is at most maxEdge.
+// An already smaller picture is returned unchanged. The proportions stay,
+// and the picture is not enlarged. A nil image or a maxEdge below 1 is unchanged.
+func FitEdge(src image.Image, maxEdge int) image.Image {
+	if src == nil || maxEdge < 1 {
+		return src
+	}
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if w <= maxEdge && h <= maxEdge {

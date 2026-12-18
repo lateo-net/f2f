@@ -83,55 +83,62 @@ type lockout struct {
 // Presence is in-memory. Creator, bans, and the encrypted wall are persisted in SQLite.
 // A workflow notice is short plaintext in that database until the moderator's client publishes it.
 type Server struct {
-	mu                  sync.RWMutex
-	communities         map[string]*Community
-	ollama              *bot.Connector
-	ollamaExpert        *bot.Connector // optional, administrator-selected model for explicit expert requests
-	ollamaExpertModel   string         // configured expert tag, including when it matches the standard model
-	ollamaDecisionModel string         // reserved model tag; decision-model behavior is not implemented yet
-	botMemory           map[string][]string
-	botEpoch            map[string]uint64 // bumps on /clear so an in-flight reply cannot restore that peer
-	store               *storage.Store
-	metrics             *storage.MetricsStore
-	modLevel            string
-	bl                  *blocklist.List
-	ipWhitelist         *blocklist.List // nil disables the administrator-configured source-IP whitelist
-	lockouts            map[string]*lockout
-	ipLimiter           map[string]*rate.Limiter // GET /v1/index, per address
-	indexPostLimiter    map[string]*rate.Limiter // POST /v1/index, per address
-	indexReplaceLimiter map[string]*rate.Limiter // a changed index, per member and community
-	modTextLimit        map[string]*rate.Limiter // POST /v1/moderate-text, separate from the index budget
-	expertBotLimit      map[string]*rate.Limiter // expensive expert generations, keyed by peer ID
-	expertBotSlots      chan struct{}            // at most expertBotConcurrency expert generations; Ollama queues those
-	botGenerationLimit  map[string]*rate.Limiter // standard generations, keyed by peer ID
-	botSlots            chan struct{}            // bound standard generations sharing the default model
-	peerScore           map[string]int
-	createCount         map[string][]int64
-	maxCreates          int
-	indexBytes          int64
-	maxClients          int // indexes kept per community, one per allowed client
-	indexLevel          string
-	indexLevelLog       time.Time
-	powChallenges       map[string]time.Time
-	allowCreate         bool
-	reviewReported      bool
-	filterWords         bool // chat word lists; a per-community setting can override this either way
-	persistIndexes      bool
-	indexTTLHours       int    // server-side lifetime for submitted search indexes
-	terms               string // public terms text; empty means none. Set once at startup.
-	termsHash           string // hex SHA-256 of terms; empty when terms is empty
-	dataDir             string // volume checked by /status; no path is shown to members
-	blockFails          int    // configured blocklists that failed to load
-	wallFetches         map[string]*wallFetch
-	writeLimiter        map[string]*rate.Limiter // wall, relay, and signal writes; not the index budget
-	wallPeerLimiter     map[string]*rate.Limiter // wall appends per signing key
-	ollamaWatched       atomic.Bool              // true while the periodic availability watcher is active
-	hookMu              sync.Mutex
-	hookOK              map[string][]time.Time // community -> accepted workflow notices, last hour
-	hookFail            map[string][]time.Time // address -> guessed tokens, last minute
-	verSeen             map[string]time.Time   // rejected presence already logged this minute
-	infoNext            map[string]time.Time   // peer -> next time /info may read the host
-	indexAsk            map[string]indexAsk    // community|peer -> next ask when that member has no index
+	mu                     sync.RWMutex
+	communities            map[string]*Community
+	ollama                 *bot.Connector
+	ollamaExpert           *bot.Connector // optional, administrator-selected model for explicit expert requests
+	ollamaExpertModel      string         // configured expert tag, including when it matches the standard model
+	ollamaDecisionModel    string         // reserved model tag; decision-model behavior is not implemented yet
+	botMemory              map[string][]string
+	botEpoch               map[string]uint64 // bumps on /clear so an in-flight reply cannot restore that peer
+	store                  *storage.Store
+	metrics                *storage.MetricsStore
+	modLevel               string
+	bl                     *blocklist.List
+	ipWhitelist            *blocklist.List // nil disables the administrator-configured source-IP whitelist
+	lockouts               map[string]*lockout
+	ipLimiter              map[string]*rate.Limiter // GET /v1/index, per address
+	indexPostLimiter       map[string]*rate.Limiter // POST /v1/index, per address
+	templateDropLimiter    map[string]*rate.Limiter // POST /v1/templates/drop, per address
+	templateReportLimiter  map[string]*rate.Limiter // theme report and removal, per address
+	templatePreviewLimiter map[string]*rate.Limiter // theme swatch reads, per address
+	themeRev               string                   // revision of uploaded theme versions
+	themeRevReady          bool
+	themeRevGen            uint64
+	indexReplaceLimiter    map[string]*rate.Limiter // a changed index, per member and community
+	modTextLimit           map[string]*rate.Limiter // POST /v1/moderate-text, separate from the index budget
+	expertBotLimit         map[string]*rate.Limiter // expensive expert generations, keyed by peer ID
+	expertBotSlots         chan struct{}            // at most expertBotConcurrency expert generations; Ollama queues those
+	botGenerationLimit     map[string]*rate.Limiter // standard generations, keyed by peer ID
+	botSlots               chan struct{}            // bound standard generations sharing the default model
+	peerScore              map[string]int
+	createCount            map[string][]int64
+	maxCreates             int
+	indexBytes             int64
+	maxClients             int // indexes kept per community, one per allowed client
+	indexLevel             string
+	indexLevelLog          time.Time
+	powChallenges          map[string]time.Time
+	allowCreate            bool
+	reviewReported         bool
+	filterWords            bool // chat word lists; a per-community setting can override this either way
+	persistIndexes         bool
+	indexTTLHours          int                 // server-side lifetime for submitted search indexes
+	terms                  string              // public terms text; empty means none. Set once at startup.
+	termsHash              string              // hex SHA-256 of terms; empty when terms is empty
+	clientPorts            protocol.PortRanges // empty: clients may advertise any peer port
+	dataDir                string              // volume checked by /status; no path is shown to members
+	blockFails             int                 // configured blocklists that failed to load
+	wallFetches            map[string]*wallFetch
+	writeLimiter           map[string]*rate.Limiter // wall, relay, and signal writes; not the index budget
+	wallPeerLimiter        map[string]*rate.Limiter // wall appends per signing key
+	ollamaWatched          atomic.Bool              // true while the periodic availability watcher is active
+	hookMu                 sync.Mutex
+	hookOK                 map[string][]time.Time // community -> accepted workflow notices, last hour
+	hookFail               map[string][]time.Time // address -> guessed tokens, last minute
+	verSeen                map[string]time.Time   // rejected presence already logged this minute
+	infoNext               map[string]time.Time   // peer -> next time /info may read the host
+	indexAsk               map[string]indexAsk    // community|peer -> next ask when that member has no index
 }
 
 // NewServer creates a server with the given configuration.
@@ -154,35 +161,39 @@ func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, bloc
 		expert = bot.New(ollamaURL, ollamaExpertModel)
 	}
 	s := &Server{
-		communities:         make(map[string]*Community),
-		ollama:              bot.New(ollamaURL, ollamaModel),
-		ollamaExpert:        expert,
-		ollamaExpertModel:   strings.TrimSpace(ollamaExpertModel),
-		botMemory:           make(map[string][]string),
-		store:               store,
-		metrics:             metrics,
-		modLevel:            modLevel,
-		lockouts:            make(map[string]*lockout),
-		ipLimiter:           make(map[string]*rate.Limiter),
-		indexPostLimiter:    make(map[string]*rate.Limiter),
-		indexReplaceLimiter: make(map[string]*rate.Limiter),
-		writeLimiter:        make(map[string]*rate.Limiter),
-		wallPeerLimiter:     make(map[string]*rate.Limiter),
-		expertBotLimit:      make(map[string]*rate.Limiter),
-		expertBotSlots:      make(chan struct{}, expertBotConcurrency),
-		botGenerationLimit:  make(map[string]*rate.Limiter),
-		botSlots:            make(chan struct{}, 2),
-		peerScore:           make(map[string]int),
-		createCount:         make(map[string][]int64),
-		maxCreates:          defaultDailyCreates,
-		powChallenges:       make(map[string]time.Time),
-		allowCreate:         allowCreate,
-		persistIndexes:      persistIndexes,
-		indexTTLHours:       defaultIndexTTLHours,
-		dataDir:             filepath.Dir(dbPath),
+		communities:            make(map[string]*Community),
+		ollama:                 bot.New(ollamaURL, ollamaModel),
+		ollamaExpert:           expert,
+		ollamaExpertModel:      strings.TrimSpace(ollamaExpertModel),
+		botMemory:              make(map[string][]string),
+		store:                  store,
+		metrics:                metrics,
+		modLevel:               modLevel,
+		lockouts:               make(map[string]*lockout),
+		ipLimiter:              make(map[string]*rate.Limiter),
+		indexPostLimiter:       make(map[string]*rate.Limiter),
+		templateDropLimiter:    make(map[string]*rate.Limiter),
+		templateReportLimiter:  make(map[string]*rate.Limiter),
+		templatePreviewLimiter: make(map[string]*rate.Limiter),
+		indexReplaceLimiter:    make(map[string]*rate.Limiter),
+		writeLimiter:           make(map[string]*rate.Limiter),
+		wallPeerLimiter:        make(map[string]*rate.Limiter),
+		expertBotLimit:         make(map[string]*rate.Limiter),
+		expertBotSlots:         make(chan struct{}, expertBotConcurrency),
+		botGenerationLimit:     make(map[string]*rate.Limiter),
+		botSlots:               make(chan struct{}, 2),
+		peerScore:              make(map[string]int),
+		createCount:            make(map[string][]int64),
+		maxCreates:             defaultDailyCreates,
+		powChallenges:          make(map[string]time.Time),
+		allowCreate:            allowCreate,
+		persistIndexes:         persistIndexes,
+		indexTTLHours:          defaultIndexTTLHours,
+		dataDir:                filepath.Dir(dbPath),
 	}
 	s.reloadBlocklists(blockFile, extraLists, autoLevel1, allowPrivate)
 	s.ensureBuiltinTemplates()
+	go s.previewLoop()
 	go s.cleanup()
 	go s.purgeMetrics()
 	if s.ollama.Enabled() {
@@ -1000,6 +1011,15 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 	}
 	s.clearFailures(clientIP(r), req.CommunityID)
 
+	// The advertised port is what other members will dial. When the administrator
+	// published ranges, a port outside them is refused before the peer is stored
+	// and before a first presence can create the community.
+	if !s.clientPorts.EndpointAllowed(req.Endpoint) {
+		s.logRejected(req.PeerID, req.CommunityID, claimed, "port not allowed")
+		http.Error(w, "port not allowed", http.StatusForbidden)
+		return
+	}
+
 	c := s.getOrCreate(req.CommunityID)
 	c.mu.Lock()
 	if c.banned[req.PeerID] {
@@ -1045,6 +1065,9 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 	// The wall revision and the signal flag let the client skip empty reads.
 	// Zero and "0" are real values, so the headers are always set.
 	w.Header().Set(protocol.WallRevHeader, strconv.FormatUint(s.wallRevision(c), 10))
+	if rev := s.themeCatalogRev(); rev != "" {
+		w.Header().Set(protocol.ThemesHeader, rev)
+	}
 	if s.peerHasSignal(c, req.PeerID) {
 		w.Header().Set(protocol.SignalHeader, "1")
 	} else {
@@ -2463,6 +2486,7 @@ type Config struct {
 	AutoBluetackL1      bool     `json:"auto_bluetack_level1"`
 	Terms               string   `json:"terms"` // public terms; omitted uses defaultTerms, empty disables them
 	ProxyToken          string   `json:"proxy_token,omitempty"`
+	ClientPorts         []string `json:"client_ports,omitempty"` // peer ports clients may use; empty means any
 }
 
 func loadConfig(path string) Config {
@@ -2986,6 +3010,8 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		"ollama_up":            s.ollama.Up(),
 		"ollama_expert":        s.ollamaExpert != nil && s.ollamaExpert.Enabled(),
 		"terms_sha256":         s.termsHash,
+		"client_ports":         s.clientPorts.Pairs(),
+		"themes_rev":           s.themeCatalogRev(),
 	})
 }
 
@@ -3006,8 +3032,28 @@ func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "db error", http.StatusInternalServerError)
 			return
 		}
+		history, err := s.store.ListTemplateHistory()
+		if err != nil {
+			log.Printf("template history: %v", err)
+			history = map[string][]templates.Upload{}
+		}
+		if history == nil {
+			history = map[string][]templates.Upload{}
+		}
+		reported, err := s.store.ListReportedTemplateIDs()
+		if err != nil {
+			log.Printf("template reports: %v", err)
+			reported = []string{}
+		}
+		if reported == nil {
+			reported = []string{}
+		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"templates": templates.Merge(list)})
+		json.NewEncoder(w).Encode(map[string]any{
+			"templates": templates.Merge(list),
+			"history":   history,
+			"reported":  reported,
+		})
 	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, int64(templates.MaxTemplateSize)+8192)
 		var req struct {
@@ -3016,6 +3062,10 @@ func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
 			CSS           string `json:"css"`
 			Author        string `json:"author"`
 			PreferredLang string `json:"preferred_lang"`
+			PeerID        string `json:"peer_id"`
+			Timestamp     int64  `json:"timestamp"`
+			Signature     string `json:"signature"`
+			PublicKey     string `json:"public_key"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -3026,16 +3076,133 @@ func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "rejected: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		id := fmt.Sprintf("%x", sha256.Sum256([]byte(req.Name+cleanHTML)))[:16]
+		// The id follows the capitalized name, so a later upload of the same
+		// page under "asimov" or "Asimov" updates one row.
+		req.Name = templates.CapitalizeName(req.Name)
+		if req.Name == "" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		id := templates.ID(req.Name, cleanHTML)
+		// A signature names the peer who uploaded this page. A missing signature
+		// still saves the theme, with no user. A bad one is refused before the save,
+		// so a label in author cannot be stored as that user.
+		uploader, ok := s.signedTemplateUploader(w, r, id, req.PeerID, req.Signature, req.PublicKey, req.Timestamp)
+		if !ok {
+			return
+		}
+		// The same id means the same name and the same page, so this save is an
+		// update. A new id is an add. The check happens before the row is written.
+		op := "add"
+		existed, err := s.store.TemplateExists(id)
+		if err != nil {
+			log.Printf("template exists %s: %v", id, err)
+		} else if existed {
+			op = "update"
+		}
 		if err := s.store.SaveTemplate(id, req.Name, cleanHTML, cleanCSS, req.Author, req.PreferredLang); err != nil {
 			http.Error(w, "save failed", http.StatusInternalServerError)
 			return
 		}
+		// The first signed peer stays. A later upload does not replace that user.
+		if uploader != "" {
+			if err := s.store.NoteTemplateUploader(id, uploader); err != nil {
+				log.Printf("template uploader %s: %v", id, err)
+			}
+		}
+		// The menu keeps one row. The history tooltip still needs this upload.
+		if err := s.store.NoteTemplateUpload(req.Name, id, op, time.Now().Unix()); err != nil {
+			log.Printf("template history %s: %v", req.Name, err)
+		}
+		// The id can stay the same while the picture changes, so the swatch
+		// is rebuilt now. A failure leaves the theme saved; the daily pass retries.
+		s.refreshTemplatePreview(id)
+		s.forgetThemeCatalog()
+		// The next info or presence reply carries this revision, which is how
+		// connected clients learn that a theme was added or saved again.
+		log.Printf("template %s %s, revision %s", id, op, s.themeCatalogRev())
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{"id": id, "status": "saved"})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// allowTemplateDrop limits duplicate cleanup to a few calls per address.
+// The menu asks once when it sees an older copy. A burst covers two clients
+// opening the page together.
+func (s *Server) allowTemplateDrop(ip string) bool {
+	return s.allowLimiter(&s.templateDropLimiter, ip, rate.Every(10*time.Second), 3)
+}
+
+// templateDropID accepts the ids this server stores: a short hex hash, or a
+// built-in name made of letters. Anything else is ignored.
+func templateDropID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// handleTemplateDrop removes older copies of one capitalized theme name.
+// An id is deleted only when a newer row already has that name. light and dark
+// are never part of that set. Each kept row is stored under the capitalized label.
+func (s *Server) handleTemplateDrop(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.allowTemplateDrop(clientIP(r)) {
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	var req struct {
+		Drop []string `json:"drop"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Drop) == 0 || len(req.Drop) > 32 {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	list, err := s.store.ListTemplates()
+	if err != nil {
+		http.Error(w, "db error", http.StatusInternalServerError)
+		return
+	}
+	shown, replace := templates.Collapse(list)
+	var deleted []string
+	for _, id := range req.Drop {
+		if !templateDropID(id) {
+			continue
+		}
+		if _, ok := replace[id]; !ok {
+			continue
+		}
+		if err := s.store.DeleteTemplate(id); err != nil {
+			continue
+		}
+		deleted = append(deleted, id)
+	}
+	for _, row := range shown {
+		id, name := row["id"], row["name"]
+		if !templateDropID(id) || name == "" {
+			continue
+		}
+		if err := s.store.RenameTemplate(id, name); err != nil {
+			log.Printf("template rename %s: %v", id, err)
+		}
+	}
+	s.forgetThemeCatalog()
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"deleted": deleted})
 }
 
 func (s *Server) handleTemplateGet(w http.ResponseWriter, r *http.Request) {
@@ -3045,6 +3212,7 @@ func (s *Server) handleTemplateGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if b, ok := templates.Lookup(id); ok {
+		log.Printf("template %s downloaded by %s", id, clientIP(r))
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{
 			"id": id, "name": b.Name, "html": "", "css": b.CSS, "preferred_lang": "",
@@ -3056,6 +3224,7 @@ func (s *Server) handleTemplateGet(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
+	log.Printf("template %s downloaded by %s", id, clientIP(r))
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{
 		"id": id, "name": name, "html": html, "css": css, "preferred_lang": lang,
@@ -3172,6 +3341,11 @@ func main() {
 	s.termsHash = termsHash
 	s.reviewReported = cfg.ReviewReported
 	s.filterWords = cfg.FilterWords
+	ranges, skipped := protocol.ParsePortRanges(cfg.ClientPorts)
+	for _, entry := range skipped {
+		log.Printf("client ports: ignored %q", entry)
+	}
+	s.clientPorts = ranges
 	s.maxClients = cfg.MaxClients
 	if s.maxClients <= 0 {
 		s.maxClients = defaultMaxClients
@@ -3224,6 +3398,12 @@ func main() {
 	mux.HandleFunc("/v1/info", s.handleServerInfo)
 	mux.HandleFunc("/v1/terms", s.handleTerms)
 	mux.HandleFunc("/v1/templates", s.handleTemplates)
+	mux.HandleFunc("/v1/templates/drop", s.handleTemplateDrop)
+	mux.HandleFunc("/v1/templates/report", s.handleTemplateReport)
+	mux.HandleFunc("/v1/templates/reports", s.handleTemplateReports)
+	mux.HandleFunc("/v1/templates/ignore", s.handleTemplateIgnore)
+	mux.HandleFunc("/v1/templates/remove", s.handleTemplateRemove)
+	mux.HandleFunc("/v1/template/preview", s.handleTemplatePreview)
 	mux.HandleFunc("/v1/template", s.handleTemplateGet)
 
 	ln, err := listenAddr(cfg.Listen)
@@ -3300,6 +3480,8 @@ func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, 
 	}
 	log.Printf("[config] word filter %s", words)
 	log.Printf("[config] private ranges %s", private)
+	clientPorts, _ := protocol.ParsePortRanges(cfg.ClientPorts)
+	log.Printf("[config] client ports %s", protocol.FormatPortRanges(clientPorts))
 	log.Printf("[config] file indexes %s, %d per community", indexes, maxClients)
 	log.Printf("[config] server index expiry %d hours", cfg.IndexTTLHours)
 	log.Printf("[config] local blocklist %s", block)

@@ -12,12 +12,12 @@ Bienvenue dans f2f. Ce nom signifie friend to friend (d’ami à ami). C’est u
 ## Premiers pas
 
 1. Ouvre l’URL affichée dans les logs ou enregistrée dans `f2f-ui.url` (dans le dossier de configuration). Elle contient un jeton d’accès : ne la partage pas.
-2. N’utilise pas le port P2P pour ouvrir l’interface. Il est distinct du port web et apparaît séparément dans les logs.
-3. L’interface contient les onglets **Mur**, **Chat privé**, **Chat room**, **Transferts**, **Paramètres** et **Documentation**. Choisis ta langue dans **Paramètres**.
+2. N’utilise pas le port P2P pour ouvrir l’interface. Il est distinct du port web et apparaît séparément dans les logs. Si l’administrateur a fixé des plages de ports, le client écoute dans ces plages. Un port déjà enregistré est conservé tant qu’il y appartient.
+3. L’interface contient les onglets **Mur**, **Chat privé**, **Chat room**, **Transferts**, **Paramètres** et **Documentation**. Choisis ta langue dans **Paramètres**. Le signe f2f reste à côté du titre avec **Light**, **Dark** et chaque thème envoyé.
 
 Le bandeau indique si le serveur répond. Sans serveur, la découverte des membres, la création de communautés et les publications sur le mur sont indisponibles. Si l’administrateur a configuré des conditions d’utilisation, le client demande de les accepter à la première ouverture, puis après chaque changement du texte.
 
-Sous Windows et macOS, `-daemon` ajoute **Open UI** au menu de l’icône de notification. Sous Linux et FreeBSD, l’URL des logs ou le fichier `f2f-ui.url` permet de rouvrir l’interface.
+Sous Windows et macOS, `-daemon` place le signe `docs/f2f_alt.png` dans la zone de notification et ajoute **Open UI** à son menu. Sous Linux et FreeBSD, l’URL des logs ou le fichier `f2f-ui.url` permet de rouvrir l’interface.
 
 L’onglet **Documentation** affiche les guides du projet. Il utilise les fichiers Markdown présents à côté du client ou, à défaut, la copie compilée dans le programme.
 
@@ -73,16 +73,29 @@ Envoie-le uniquement à des personnes de confiance.
 - Défaut : **français** (fr_FR)
 - Changement dans la section **Langue** de l’interface (Français / English). Le menu applique le choix tout de suite et recharge la page.
 
-### Templates (expérimental)
+### Templates
 
-Fonctionnalité **expérimentale** et optionnelle.
+Fonctionnalité optionnelle. **Light** et **Dark** restent disponibles sans envoyer d’archive.
 - Section **Apparence**, distincte de la langue
-- Liste déroulante remplie en interrogeant le serveur. **light** est l’apparence d’origine. **dark** est un thème sombre fourni pour l’essayer. Les archives envoyées s’ajoutent à cette liste. Le menu applique le choix tout de suite et recharge la page.
-- À côté : formulaire d’**upload d’archive** (`.zip` contenant `index.html` et/ou `style.css`, et éventuellement des images PNG, JPEG ou GIF citées dans le CSS par `url(fichier.png)`)
+- Liste déroulante remplie en interrogeant le serveur. **Light** est l’apparence d’origine. **Dark** est un thème sombre fourni pour l’essayer. Les archives envoyées s’ajoutent à cette liste, sous un nom capitalisé. Un même nom n’apparaît qu’une fois : la copie la plus récente. Le menu applique le choix tout de suite et recharge la page.
+- Le client conserve une copie des thèmes déjà récupérés ou envoyés. Choisir un de ces thèmes applique cette copie, sans la retélécharger. Si le serveur ne répond pas, ces thèmes restent dans la liste et peuvent encore être choisis. Un thème jamais récupéré n’y figure pas.
+- Le serveur annonce la révision des thèmes au démarrage du client, puis lorsqu’un thème est ajouté, modifié ou retiré. Le client compare alors les versions. Tant que cette révision ne change pas, il ne relit pas la liste des thèmes. Si le thème actif a changé, il récupère la feuille de style et recharge la page. Un thème retiré du serveur ramène l’apparence d’origine.
+- À côté de la liste, **Historique** apparaît pour un thème envoyé. Au survol, les 25 derniers envois : identifiant, date, puis `add` (premier enregistrement de cet identifiant) ou `update` (nouvel envoi du même identifiant).
+- **Signaler**, à côté de cette liste, concerne un thème envoyé. **Light** et **Dark** n’ont pas ce bouton. Le signalement est enregistré sur le serveur. Il ne supprime pas le thème.
+- **Supprimer** apparaît au modérateur, et seulement quand ce thème a déjà été signalé. La demande retire le thème pour tout le monde.
+
+Les signalements de thèmes sont aussi dans **Signalements**, sous **Thèmes** :
+
+- La ligne nomme le thème, l’utilisateur qui l’a envoyé, puis la personne qui l’a signalé.
+- **Ignorer** laisse le thème et efface ses signalements.
+- **Censurer** fait le même retrait que **Supprimer**.
+- Le détail est dans le [Guide du modérateur](MODERATOR-GUIDE.md).
+
+- À côté : formulaire d’**upload d’archive** (`.zip` contenant `index.html` et/ou `style.css`, et éventuellement des images PNG, JPEG ou GIF citées dans le CSS par `url(fichier.png)`). L’archive fait au plus 1024 Ko et huit fichiers. Après un envoi accepté, le nom et le fichier sont effacés.
 - Après le rechargement, le CSS du template est injecté dans l’interface. L’envoi d’une archive garde son bouton.
-- Les templates sont **globaux** sur le serveur (non liés à une communauté)
-- Le serveur vérifie strictement le contenu
-- Voir `TEMPLATE-GUIDE.md`
+- Les templates sont **globaux** sur le serveur (non liés à une communauté).
+- Le serveur vérifie strictement le contenu.
+- Voir `TEMPLATE-GUIDE.md`.
 
 ## Partager des fichiers
 
@@ -160,7 +173,25 @@ Le mur est chiffré sur le serveur et conservé localement dans `walls/`. Chaque
 
 Le client affiche les cinq publications les plus récentes, de la plus récente à la plus ancienne. **Charger les messages plus anciens** ajoute cinq publications à la suite. Une pastille indique l’état de synchronisation avec le serveur : à jour, en cours, en échec ou pas encore vérifié.
 
-**Signaler** apparaît sur les publications des autres membres. **Supprimer** est disponible à l’auteur et au modérateur. Si le formulaire de publication est absent, le modérateur seul peut publier ; les autres membres peuvent toujours réagir.
+#### Signaler une publication
+
+- **Signaler** apparaît sur les publications des autres membres.
+- **Supprimer** est disponible à l’auteur et au modérateur.
+- Si le formulaire de publication est absent, le modérateur seul peut publier. Les autres membres peuvent toujours réagir.
+
+Le modérateur a aussi **Signalements**, à gauche de **Conditions**. Ce bouton reste dans le groupe des boutons de l’utilisateur. Les boutons d’administration du serveur forment l’autre groupe, à gauche. **Conditions** reste le plus à droite.
+
+Dans **Signalements** :
+
+- La croix en haut ferme la fenêtre. La liste défile en dessous.
+- Le mur et les thèmes sont séparés.
+- Une ligne repliée nomme la publication et son auteur, ou le thème et l’utilisateur qui l’a envoyé, puis la personne qui l’a signalée et la date.
+- L’ouvrir montre cette personne, puis le message, ou le nom du thème avec l’aperçu préparé par le serveur.
+- Les huit plus récents de chaque catégorie sont affichés. Un bouton révèle les plus anciens, huit par huit.
+- **Ignorer** retire le signalement et laisse le message. Un nouveau signalement réaffiche une publication ignorée.
+- **Censurer** retire le message pour tout le monde, après confirmation.
+
+Le détail est dans le [Guide du modérateur](MODERATOR-GUIDE.md).
 
 Quand le badge **LLM** est vert, une publication est évaluée selon la règle de la communauté. **Avertir** publie avec un avis ; **Censurer** refuse le message ; **Bannir** refuse le message et retire à son auteur le droit de publier sur le mur jusqu’à ce que le modérateur le rétablisse. Le membre reste dans la communauté ; `/ban` est une exclusion distincte. Si la vérification échoue, la publication n’est pas envoyée. Voir le [Guide du modérateur](MODERATOR-GUIDE.md).
 

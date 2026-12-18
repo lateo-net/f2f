@@ -8,7 +8,9 @@ import (
 )
 
 // MaxTemplateSize is the stored HTML plus CSS, after pictures are inlined.
-const MaxTemplateSize = 700 * 1024
+// Base64 expands a full-size picture by about a third, so the stored sheet
+// is twice the unpacked archive.
+const MaxTemplateSize = 2048 * 1024
 
 var (
 	forbiddenTags = regexp.MustCompile(`(?i)<\s*/?\s*(script|iframe|object|embed|form|meta|link|base|svg|math|video|audio|source|frame|frameset|applet)\b`)
@@ -47,13 +49,14 @@ func Sanitize(htmlContent, cssContent string) (string, string, error) {
 		return "", "", err
 	}
 
-	// Basic whitelist: only allow a small set of tags
+	// fieldset only groups markup. form stays forbidden, so a template cannot submit.
 	allowed := map[string]bool{
 		"div": true, "span": true, "p": true, "h1": true, "h2": true, "h3": true,
 		"ul": true, "ol": true, "li": true, "a": true, "button": true,
 		"input": true, "label": true, "section": true, "header": true,
 		"footer": true, "nav": true, "br": true, "hr": true, "strong": true,
 		"em": true, "small": true, "code": true, "pre": true,
+		"kbd": true, "samp": true, "fieldset": true,
 		"img": true,
 	}
 	// crude tag scan

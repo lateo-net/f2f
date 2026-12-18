@@ -1,0 +1,73 @@
+/* Local upload sample. Original night photograph. The built-in dark theme is unchanged. */
+:root { color-scheme: dark; --bot-switch-active: #8ef6ff; }
+body {
+  background-color: #120e0c;
+  background-image: linear-gradient(180deg, rgba(12, 8, 6, .2), rgba(18, 14, 12, .66)), url(horizon.jpg);
+  background-repeat: no-repeat;
+  background-position: center center;
+  background-size: cover;
+  background-attachment: fixed;
+  color: #f4ead8;
+}
+h1, h2, h3, label, strong { color: #f4ead8; }
+.topbar { border-bottom: 2px solid #d4652f; padding-bottom: .45rem; }
+.topbar h1 { color: #e6c36a; letter-spacing: .22em; text-transform: uppercase; }
+.help, .meta, .person small, .post .who time, .msg .who time { color: #cbbba6; }
+.msg .who, .post .who { background: #241c16; color: #f4ead8; border-color: #5c4636; }
+a, .rich a, #notice, .browser li button { color: #8ef6ff; }
+.banner.ok { background: #1a2a1c; border-color: #3e6b45; color: #f4ead8; }
+.banner.bad { background: #3a1c18; border-color: #8d3d32; color: #f4ead8; }
+.banner.wait { background: #3a2a14; border-color: #8a6a32; color: #f4ead8; }
+#ctx-bar { background: #1c1814; color: #f4ead8; border-color: #3a322c; }
+button.info { background: #2a221c; color: #f4ead8; border-color: #6a5648; }
+nav.tabs button { background: #2a221c; color: #f4ead8; border-color: #3a322c; }
+nav.tabs button[aria-selected="true"] { background: #8ef6ff; color: #102022; border-color: #8ef6ff; }
+section.card, .dropdown, .chat, .thread, .composer, .preview { background: #1c1814; color: #f4ead8; border-color: #3a322c; }
+.people, .browser, .preview { background: #16120f; }
+input, select, textarea, .fake-field { background: #120e0c; color: #f4ead8; border: 1px solid #3a322c; }
+.fake-field { color: #a89886; }
+button.primary, form button, .browser button { background: #8d3d18; color: #f4ead8; border-color: #d4652f; }
+button.ghost, a.ghost, button.pick, .person { background: #2a221c; color: #f4ead8; border-color: #5c4636; }
+.reacts button { color: #f4ead8; background: #2a221c; border-color: #5c4636; }
+.reacts button.mine { color: #f4ead8; background: #1a3338; border-color: #8ef6ff; }
+.person.active { background: #1a3338; }
+.person.active button.pick { background: #1a3338; }
+.avatar { background: #2a2118; color: #8ef6ff; box-shadow: 0 0 0 2px #8ef6ff; }
+.bot-model-toggle { --switch-track: #5c4636; --switch-active: #8ef6ff; --switch-knob: #120e0c; }
+.bot-model-toggle:hover { background: rgba(142, 246, 255, .12); }
+.llm { color: #cbbba6; }
+.llm i { background: #6a5648; }
+.llm.on, .llm.on i { color: #8fbf8a; background: #8fbf8a; }
+.llm.on { background: transparent; }
+.bot-wait { color: #f4ead8; }
+.spin { border-color: #5c4636; border-top-color: #8ef6ff; }
+.wall-sync, .delivery-status { background: #6a5648; }
+.wall-sync.ok, .delivery-status.ok { background: #8fbf8a; }
+.wall-sync.wait, .delivery-status.wait { background: #e6c36a; }
+.wall-sync.off, .delivery-status.off { background: #e07a72; }
+#cmd-pop, #emoji-pop { background: #1c1814; color: #f4ead8; border-color: #5c4636; }
+#cmd-pop button.on { background: #1a3338; }
+#cmd-pop span { color: #cbbba6; }
+.terms-card { background: #1c1814; color: #f4ead8; }
+#terms-box, #reports-box { background: rgba(0, 0, 0, .62); }
+.bar { background: #3a322c; }
+.bar span { background: #d4652f; }
+.rich pre.code, .rich code, .msg-img, pre, code { background: #120e0c; color: #f4ead8; }
+code, kbd, samp, pre { font-family: ui-monospace, SFMono-Regular, monospace; }
+kbd, samp { background: #2a221c; border: 1px solid #5c4636; border-radius: 4px; padding: 0 .35rem; }
+kbd { color: #e6c36a; }
+samp { color: #8ef6ff; }
+fieldset { border: 1px solid #5c4636; border-radius: 8px; background: #1c1814; color: #f4ead8; }
+.tok-k { color: #8ef6ff; }
+.tok-s { color: #8fbf8a; }
+.tok-n { color: #e6c36a; }
+.tok-c { color: #a89886; }
+.tok-t { color: #e07a72; }
+.rich blockquote { border-color: #6a5648; color: #e4d3bf; }
+.rich th, .rich td { border-color: #5c4636; color: #f4ead8; }
+.rich th { background: #120e0c; }
+.rich hr, .doc hr { border-top-color: #5c4636; }
+.spoiler { background: #0c0a08; }
+.spoiler.open { background: #2a221c; color: #f4ead8; }
+fieldset.soon { border-style: dashed; border-color: #6a5648; opacity: .85; }
+::selection { background: #1a4c52; color: #f4ead8; }

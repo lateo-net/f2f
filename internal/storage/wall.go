@@ -81,12 +81,14 @@ func (s *Store) ListWallBannedPosters(cid string) ([]string, error) {
 
 // WallRecord is one opaque wall entry. Body is ciphertext. Kind is clear
 // so the server can tell a message from a reaction without reading the text.
+// At is the unix time the server stored the row. It is not inside the ciphertext.
 type WallRecord struct {
 	Hash   string
 	PeerID string
 	Prev   string
 	Kind   string
 	Body   []byte
+	At     int64
 }
 
 // AppendWallRecord adds one record when prev is the current tip.
@@ -172,12 +174,13 @@ func (s *Store) HideWallRecord(cid, hash string) error {
 // ListWallRecords returns the visible records in chain order, plus the tip.
 // The tip is the last row even when that row is hidden, so the next append
 // still links. A missing community is an empty list and an empty tip.
+// At is the row's created_at. A missing time stays zero.
 func (s *Store) ListWallRecords(cid string) (tip string, recs []WallRecord, err error) {
 	tip, err = s.WallTip(cid)
 	if err != nil {
 		return "", nil, err
 	}
-	rows, err := s.db.Query(`SELECT hash, peer_id, prev, kind, body FROM wall_records
+	rows, err := s.db.Query(`SELECT hash, peer_id, prev, kind, body, created_at FROM wall_records
 		WHERE community_id = ? AND hidden = 0 ORDER BY seq ASC`, cid)
 	if err != nil {
 		return "", nil, err
@@ -185,8 +188,12 @@ func (s *Store) ListWallRecords(cid string) (tip string, recs []WallRecord, err 
 	defer rows.Close()
 	for rows.Next() {
 		var rec WallRecord
-		if err := rows.Scan(&rec.Hash, &rec.PeerID, &rec.Prev, &rec.Kind, &rec.Body); err != nil {
+		var at sql.NullInt64
+		if err := rows.Scan(&rec.Hash, &rec.PeerID, &rec.Prev, &rec.Kind, &rec.Body, &at); err != nil {
 			return "", nil, err
+		}
+		if at.Valid {
+			rec.At = at.Int64
 		}
 		recs = append(recs, rec)
 	}

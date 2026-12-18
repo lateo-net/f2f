@@ -230,7 +230,7 @@ func TestManualTitlesAndLinks(t *testing.T) {
 	if strings.Contains(admin, "data-doc") {
 		t.Fatalf("path outside the repo was linked: %s", admin)
 	}
-	if stripProjectName("Guide d’élaboration d’un template f2f (expérimental)") != "Guide d’élaboration d’un template (expérimental)" {
+	if stripProjectName("Guide d’élaboration d’un template f2f") != "Guide d’élaboration d’un template" {
 		t.Fatal("project name was not removed from the template guide title")
 	}
 }

@@ -1,0 +1,79 @@
+package protocol
+
+import "testing"
+
+// TestParsePortRangesMergesAndSkips checks inclusive bounds, a single port,
+// overlaps, the entry cap, and values the administrator cannot use.
+func TestParsePortRangesMergesAndSkips(t *testing.T) {
+	got, skipped := ParsePortRanges([]string{"40010-40020", "40000-40010", "42000", "0", "9-3", "70000", "abc"})
+	if FormatPortRanges(got) != "40000-40020, 42000" {
+		t.Fatalf("merged %s", FormatPortRanges(got))
+	}
+	if len(skipped) != 4 {
+		t.Fatalf("skipped %v", skipped)
+	}
+	if !got.Contains(40000) || !got.Contains(42000) || got.Contains(40021) {
+		t.Fatal("membership")
+	}
+	if !got.EndpointAllowed("127.0.0.1:40005") || !got.EndpointAllowed("[::1]:42000") {
+		t.Fatal("allowed endpoint")
+	}
+	if got.EndpointAllowed("127.0.0.1:9") || got.EndpointAllowed("not-a-host-port") {
+		t.Fatal("refused endpoint")
+	}
+	var many []string
+	for i := 0; i < MaxPortRanges+2; i++ {
+		many = append(many, "1000")
+	}
+	_, skipped = ParsePortRanges(many)
+	if len(skipped) != 2 {
+		t.Fatalf("cap skipped %d", len(skipped))
+	}
+}
+
+// TestEmptyPortRangesAllowAnyEndpoint keeps the historical presence check:
+// without a configured range, the server does not inspect the endpoint.
+func TestEmptyPortRangesAllowAnyEndpoint(t *testing.T) {
+	var rs PortRanges
+	if !rs.EndpointAllowed("127.0.0.1:1") || !rs.EndpointAllowed("whatever") {
+		t.Fatal("unrestricted")
+	}
+	if FormatPortRanges(rs) != "any" {
+		t.Fatal(FormatPortRanges(rs))
+	}
+}
+
+// TestBindOrderPrefersTheSavedPort checks that a port already inside the
+// union is tried first, and that every candidate stays inside the union.
+func TestBindOrderPrefersTheSavedPort(t *testing.T) {
+	rs, _ := ParsePortRanges([]string{"41000-41004"})
+	order := rs.BindOrder(41002)
+	if len(order) != 5 || order[0] != 41002 {
+		t.Fatalf("order %v", order)
+	}
+	seen := map[int]bool{}
+	for _, p := range order {
+		if !rs.Contains(p) || seen[p] {
+			t.Fatalf("bad candidate %d in %v", p, order)
+		}
+		seen[p] = true
+	}
+	wide, _ := ParsePortRanges([]string{"10000-20000"})
+	sample := wide.BindOrder(15000)
+	if len(sample) == 0 || sample[0] != 15000 || len(sample) > bindSampleLimit+1 {
+		t.Fatalf("sample %v", sample)
+	}
+	for _, p := range sample {
+		if !wide.Contains(p) {
+			t.Fatalf("sample port %d", p)
+		}
+	}
+}
+
+// TestRangesFromPairsDropsBadInfo checks the public JSON form.
+func TestRangesFromPairsDropsBadInfo(t *testing.T) {
+	got := RangesFromPairs([][]int{{40000, 40002}, {1}, {9, 3}, {40002, 40004}})
+	if FormatPortRanges(got) != "40000-40004" {
+		t.Fatalf("pairs %s", FormatPortRanges(got))
+	}
+}

@@ -2,6 +2,8 @@
 
 [Français](README-FR.md)
 
+![f2f](docs/f2f_alt.png)
+
 Secure, lightweight, multi-community friend-to-friend (f2f) application.
 
 Born from nostalgia and inspired by [WASTE](https://waste.sourceforge.net/), but with:
@@ -12,7 +14,7 @@ Born from nostalgia and inspired by [WASTE](https://waste.sourceforge.net/), but
 - Private chat, group chat, wall, and file sharing
 - Strict isolation between communities
 - IP blocklist and administrator-configured IPv4/IPv6 CIDR whitelist
-- Ollama assistant and UI templates (**experimental**)
+- Ollama assistant (**experimental**) and UI templates
 
 ## Quick start
 
@@ -34,7 +36,7 @@ The **distributed backup** feature is **experimental**: it can declare offers an
 
 **Git update** is **experimental**. The button stays disabled. A checkbox, off by default, can only compare the declared repository with the local copy.
 
-The **Ollama** integration (bot) and the **UI template system** are also **experimental** and entirely optional.
+The **Ollama** integration (bot) is **experimental** and optional. UI templates are optional.
 
 Before real production use:
 

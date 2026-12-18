@@ -35,6 +35,7 @@ Légende :
 - [x] Migration de la base SQLite
 - [x] En complément de la logique de blocklist, ajouter une logique de whitelist IP configurable côté serveur
 - [x] Bot Ollama — assistance standard et experte, disponibilité du modèle vérifiée, délais bornés et reprise après indisponibilité.
+- [x] Templates UI globaux — sanitization, validation ZIP, CSS appliqué. Optionnel.
 
 ### Client
 - [x] Daemon + tray + UI localhost:1337 (token)
@@ -62,6 +63,8 @@ Légende :
 - [x] Pseudonyme
 - [x] Lectures du serveur réservées au modérateur : `/info part`, `/info mem`, `/info gpu`, `/info load`, `/info temp`, `/info llm`
 - [x] Bot/LLM : modèle expert facultatif défini par l’admin, sélectionnable dans le chat du bot
+- [x] Templates : balises `fieldset`, `kbd`, `samp` (`code` et `pre` l'étaient déjà)
+- [x] Sélection + upload de templates (CSS appliqué)
 
 ### Commun
 - [x] Protocole Ed25519 + AES-GCM
@@ -79,13 +82,10 @@ Légende :
 - [ ] Brancher l’analyse périodique des anomalies sur le modèle décisionnel ; elle n’est pas encore implémentée.
 - [ ] Envisager l'utilisation d'un modèle décisionnel Ollama optionnel, dédié à la modération (ex : `d1:3b` / System One) : intégration, évaluation et calibrage avant activation. Le champ `ollama_decision_model` est réservé dans la configuration et visible par `/info llm`.
 - [ ] Envisager l'utilisation d'un modèle type Guard/Guardian dédié à la modération (ex : `granite3-guardian:2b`) : intégration, évaluation et calibrage avant activation. On pourrait ajouter un champ `ollama_guard_model` pour cette configuration.
-- [~] Templates UI globaux (**expérimental**) — sanitization, validation ZIP, CSS appliqué. Optionnel.
 - [~] Durcissements du mur : quotas mémoire hors recherche — plafonds généreux sur présence, signal, relais et mur ; le mur est une chaîne d’ajouts (48 Mio / 4 096 enregistrements) et non plus un blob remplaçable ; la file partagée de signalisation et relais garde jusqu’à 32 messages
 
 ## À faire — Client
 
-- [ ] Templates : autoriser d'autres tags (ex: fieldset)
-- [~] Sélection + upload de templates (CSS appliqué) — **expérimental**
 - [ ] Support IPv6 complet dans les connexions P2P (actuellement blocklist seulement)
 - [?] Packaging (deb, Homebrew, Windows installer, pkg FreeBSD)
 

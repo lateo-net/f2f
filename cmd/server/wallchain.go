@@ -15,7 +15,7 @@ import (
 // wallKinds are the only append kinds. drop is a separate signed action.
 func wallKindOK(kind string) bool {
 	switch kind {
-	case "msg", "react", "report", "delete":
+	case "msg", "react", "report", "delete", "ignore":
 		return true
 	default:
 		return false
@@ -67,15 +67,20 @@ func (s *Server) handleWall(w http.ResponseWriter, r *http.Request) {
 	if recs == nil {
 		recs = []storage.WallRecord{}
 	}
-	out := make([]map[string]string, 0, len(recs))
+	out := make([]map[string]any, 0, len(recs))
 	for _, rec := range recs {
-		out = append(out, map[string]string{
+		// at is the server receipt time. The ciphertext is not opened to find it.
+		row := map[string]any{
 			"hash":    rec.Hash,
 			"peer_id": rec.PeerID,
 			"prev":    rec.Prev,
 			"kind":    rec.Kind,
 			"body":    base64.StdEncoding.EncodeToString(rec.Body),
-		})
+		}
+		if rec.At > 0 {
+			row["at"] = rec.At
+		}
+		out = append(out, row)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
@@ -263,6 +268,12 @@ func (s *Server) postWallRecord(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// An ignore dismisses reports. Only the community creator may append one,
+	// so a member cannot grow the chain with records honest clients would skip.
+	if req.Kind == "ignore" && !s.isCreator(req.CommunityID, req.PeerID) {
+		http.Error(w, "not moderator", http.StatusForbidden)
+		return
+	}
 	hash, tip, state, err := s.store.AppendWallRecord(req.CommunityID, req.PeerID, req.Prev, req.Kind, raw, maxWallCount, maxWallChain)
 	if err != nil {
 		log.Printf("wall append %s: %v", shortID(req.CommunityID), err)
@@ -285,8 +296,9 @@ func (s *Server) postWallRecord(w http.ResponseWriter, r *http.Request) {
 }
 
 // wallMsgBlocked is true when this community reserved messages for the moderator.
-// Reactions, reports, and deletions stay allowed: the server cannot see which
-// message they point at, and the honest client checks that.
+// Reactions, reports, deletions, and ignores stay allowed for a locked wall:
+// the server cannot see which message they point at. An ignore is still
+// refused unless the signer is the moderator.
 func (s *Server) wallMsgBlocked(cid, peerID string) bool {
 	if s.store == nil {
 		return false

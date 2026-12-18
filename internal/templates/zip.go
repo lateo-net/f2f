@@ -10,9 +10,16 @@ import (
 )
 
 const (
-	MaxZipSize      = 200 * 1024 // 200 KiB compressed
-	MaxUncompressed = 500 * 1024 // 500 KiB uncompressed total
-	MaxFiles        = 10
+	// MaxZipSize is the largest archive file accepted.
+	// A JPEG does not shrink in the zip, so this matches the unpacked budget.
+	MaxZipSize = 1024 * 1024
+	// MaxUncompressed is the total unpacked size of every file in the archive.
+	// A zip that expands past it is refused, which stops a small archive from
+	// becoming a large theme.
+	MaxUncompressed = 1024 * 1024
+	// MaxFiles is how many entries one archive may contain.
+	// Eight covers the page, the stylesheet, the manifest, and five pictures.
+	MaxFiles = 8
 )
 
 // ExtractTemplate validates a zip and extracts index.html, style.css, and

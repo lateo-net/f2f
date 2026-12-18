@@ -69,6 +69,63 @@ func (c *Client) syncWallRev(cid, secret, rev string) {
 	}
 }
 
+// noteThemeRev compares the announced theme revision with the last one read.
+// The first announcement, and a later change, make the client read the
+// versions and update the active theme when that theme moved. An empty
+// revision is an older server, and nothing is polled for this.
+// A read already running is left to finish. The latest announcement is kept
+// and applied when that read ends, so a heartbeat does not start another read.
+func (c *Client) noteThemeRev(rev string) {
+	rev = strings.TrimSpace(rev)
+	if rev == "" || len(rev) > 64 {
+		return
+	}
+	c.mu.Lock()
+	c.themeRevWanted = rev
+	same := c.sawThemeRev && c.themeRev == rev
+	busy := c.themeRevBusy
+	if same || busy {
+		c.mu.Unlock()
+		return
+	}
+	first := !c.themeRevLogged
+	c.themeRevLogged = true
+	c.themeRevBusy = true
+	c.mu.Unlock()
+	if first {
+		log.Printf("template revision %s", rev)
+	}
+	go c.applyThemeRev()
+}
+
+// applyThemeRev reads the theme versions after the server announced a change.
+// The revision is remembered only when that read succeeds, so a failed read
+// is tried again on the next announcement. A newer announcement that arrived
+// during the read is compared before this pass ends.
+func (c *Client) applyThemeRev() {
+	for {
+		c.mu.Lock()
+		rev := c.themeRevWanted
+		c.mu.Unlock()
+		if !c.refreshActiveTemplate() {
+			c.mu.Lock()
+			c.themeRevBusy = false
+			c.mu.Unlock()
+			return
+		}
+		c.mu.Lock()
+		if c.themeRevWanted != rev {
+			c.mu.Unlock()
+			continue
+		}
+		c.themeRev = rev
+		c.sawThemeRev = true
+		c.themeRevBusy = false
+		c.mu.Unlock()
+		return
+	}
+}
+
 // noteSignal remembers whether this community has a signal waiting.
 // A rising flag starts one read. Further presence ticks do not stack reads.
 func (c *Client) noteSignal(comm CommunityConfig, reply client.PresenceReply) {

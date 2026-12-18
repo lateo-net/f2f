@@ -54,3 +54,41 @@ func TestBackupRequestPathIsNotARestorableInput(t *testing.T) {
 		t.Fatalf("backup path example missing: %s", form)
 	}
 }
+
+// TestTabsSitCloseToThePanel checks the tab row does not keep a tall gap,
+// that a hidden notice between the tabs and the panel takes no space, and
+// that the banner has a close button on the right.
+func TestTabsSitCloseToThePanel(t *testing.T) {
+	if !strings.Contains(homePage, `nav.tabs { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .35rem; }`) {
+		t.Fatal("tab row should sit close to the panel")
+	}
+	if strings.Contains(homePage, `#notice { min-height: 1.2rem`) {
+		t.Fatal("an empty notice should not reserve a line")
+	}
+	if !strings.Contains(homePage, `id="notice" hidden`) {
+		t.Fatal("empty notice should collapse")
+	}
+	if !strings.Contains(homePage, `background: #fff7ed;`) || !strings.Contains(homePage, `color: #7c2d12 !important;`) {
+		t.Fatal("a warning notice should be a readable banner")
+	}
+	if !strings.Contains(homePage, `function notice(text, kind)`) || !strings.Contains(homePage, `kind === 'warn' ? 'alert' : 'status'`) {
+		t.Fatal("notice should mark a warning as an alert")
+	}
+	if !strings.Contains(homePage, `id="notice-close"`) || !strings.Contains(homePage, `data-tip-key="notice_close"`) {
+		t.Fatal("the notice banner should have a close button")
+	}
+	if !strings.Contains(homePage, `el.hidden = true`) || !strings.Contains(homePage, `addEventListener('click', closeNotice)`) {
+		t.Fatal("the close button should hide the notice banner")
+	}
+	if !strings.Contains(homePage, `var noticeHold = 5000;`) || !strings.Contains(homePage, `if (kind === 'ok') noticeTimer = setTimeout(closeNotice, noticeHold);`) {
+		t.Fatal("a confirmation should hide itself after a few seconds")
+	}
+	if !strings.Contains(homePage, `clearTimeout(noticeTimer)`) {
+		t.Fatal("a new notice should cancel the confirmation timer")
+	}
+	nav := strings.Index(homePage, `<nav class="tabs"`)
+	panel := strings.Index(homePage, `id="panel-settings"`)
+	if nav < 0 || panel < nav || !strings.Contains(homePage[nav:panel], `id="notice"`) || !strings.Contains(homePage[nav:panel], `id="notice-close"`) {
+		t.Fatal("notice should stay between the tabs and the first panel")
+	}
+}

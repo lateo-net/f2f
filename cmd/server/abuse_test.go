@@ -567,6 +567,7 @@ func TestStartupConfigIsLogged(t *testing.T) {
 		"[config] community creation allowed",
 		"[config] reported-wall review off",
 		"[config] private ranges allowed",
+		"[config] client ports any",
 		"[config] file indexes in memory, up to half the available RAM, 32 per community",
 		"[config] local blocklist none",
 		"[config] extra blocklists 1",

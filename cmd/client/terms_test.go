@@ -45,7 +45,7 @@ func TestTermsButtonSitsOnTheTitleLine(t *testing.T) {
 		t.Fatal("title row should precede the status row")
 	}
 	head := homePage[start:row]
-	if !strings.Contains(head, `<h1>f2f</h1>`) || !strings.Contains(head, `id="terms-open"`) {
+	if !strings.Contains(head, `class="brand"`) || !strings.Contains(head, `>f2f</h1>`) || !strings.Contains(head, `id="terms-open"`) {
 		t.Fatalf("title row: %s", head)
 	}
 	if strings.Contains(homePage[row:row+800], `id="terms-open"`) {
@@ -53,6 +53,92 @@ func TestTermsButtonSitsOnTheTitleLine(t *testing.T) {
 	}
 	if !strings.Contains(homePage, `id="terms-box"`) || !strings.Contains(homePage, `id="terms-accept"`) || !strings.Contains(homePage, "function paintTerms()") {
 		t.Fatal("terms dialog missing")
+	}
+}
+
+// TestReportsButtonSitsBesideTerms checks the moderator control is on the
+// title row, in the user group to the left of Conditions, and that a
+// member does not see it. Conditions stays the rightmost user button.
+// The admin group is the other group and stays empty of these buttons.
+func TestReportsButtonSitsBesideTerms(t *testing.T) {
+	start := strings.Index(homePage, `<div class="topbar">`)
+	row := strings.Index(homePage, `<div class="status-row">`)
+	if start < 0 || row < start {
+		t.Fatal("title row should precede the status row")
+	}
+	head := homePage[start:row]
+	adminAt := strings.Index(head, `class="topbar-admin"`)
+	userAt := strings.Index(head, `class="topbar-user"`)
+	termsAt := strings.Index(head, `id="terms-open"`)
+	reportsAt := strings.Index(head, `id="reports-open"`)
+	if adminAt < 0 || userAt < adminAt || reportsAt < userAt || termsAt < reportsAt {
+		t.Fatalf("reports belong left of Conditions, in the user group: %s", head)
+	}
+	if strings.Contains(head[adminAt:userAt], `id="reports-open"`) || strings.Contains(head[adminAt:userAt], `id="terms-open"`) {
+		t.Fatal("user buttons belong in the user group")
+	}
+	if !strings.Contains(head, `id="reports-open" hidden`) {
+		t.Fatal("reports button should start hidden")
+	}
+	if !strings.Contains(homePage, `id="reports-box"`) || !strings.Contains(homePage, "function paintReports()") {
+		t.Fatal("reports dialog missing")
+	}
+	closeAt := strings.Index(homePage, `id="reports-close"`)
+	listAt := strings.Index(homePage, `id="reports-list"`)
+	if closeAt < 0 || listAt < closeAt || !strings.Contains(homePage, `class="ghost dialog-x"`) || !strings.Contains(homePage, `data-tip-key="reports_close"`) {
+		t.Fatal("the close cross belongs in the header, above the report list")
+	}
+	if !strings.Contains(homePage, "state.moderator") || !strings.Contains(homePage, "open.hidden = !mod") {
+		t.Fatal("reports button should stay hidden unless this peer is the moderator")
+	}
+	for _, needle := range []string{
+		`data-report="ignore"`,
+		`data-report="censor"`,
+		`/wall-ignore`,
+		`/template-ignore`,
+		`T.report_censor_confirm`,
+		`function reportCard`,
+		`avatarMarkup(peer)`,
+		`authorName(peer, stored)`,
+		`renderWallBody(String(r.text))`,
+		`T.reports_wall`,
+		`T.reports_themes`,
+		`'reports_line_post'`,
+		`'reports_line_skin'`,
+		`'reports_line_post_unknown'`,
+		`'reports_line_skin_unknown'`,
+		`function posterChip`,
+		`function skinPreview`,
+		`aspect-ratio`,
+		`safePreviewImage`,
+		`{author}`,
+		`{uploader}`,
+		`reports_uploader_unknown`,
+		`function themeUploader`,
+		`reportsPageSize = 8`,
+		`<details`,
+		`data-reports-more`,
+		`topbar-admin:not(:has(button:not([hidden])))`,
+	} {
+		if !strings.Contains(homePage, needle) {
+			t.Fatalf("missing %s", needle)
+		}
+	}
+}
+
+// TestTemplatePreviewRefusesABuiltin checks that light has no preview and
+// that an uploaded id answers with an empty swatch when the server has no copy.
+func TestTemplatePreviewRefusesABuiltin(t *testing.T) {
+	c := &Client{}
+	rec := httptest.NewRecorder()
+	c.handleTemplatePreview(rec, httptest.NewRequest(http.MethodGet, "/template-preview?id=light", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("light: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	c.handleTemplatePreview(rec, httptest.NewRequest(http.MethodGet, "/template-preview?id=abcd1234abcd1234", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"image"`) {
+		t.Fatalf("preview: %d %s", rec.Code, rec.Body.String())
 	}
 }
 
