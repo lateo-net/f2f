@@ -43,7 +43,7 @@ Before real production use:
 - Use strong secrets (24+ characters)
 - Set `allow_private` according to the environment (LAN/air-gap vs Internet)
 - Put a reverse proxy (Nginx/Caddy) with TLS in front
-- Watch logs and `/v1/metrics`
+- Watch logs and `/v1/metrics` (local connection)
 
 ## Documentation
 

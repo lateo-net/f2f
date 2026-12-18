@@ -238,11 +238,8 @@ func (c *Client) handleWallReact(w http.ResponseWriter, r *http.Request) {
 	}
 	c.mu.RLock()
 	cid := ""
-	for _, comm := range c.config.Communities {
-		if comm.Name == req.Community || comm.ID == req.Community {
-			cid = comm.ID
-			break
-		}
+	if comm, ok := c.communityByIDOrName(req.Community); ok {
+		cid = comm.ID
 	}
 	c.mu.RUnlock()
 	if cid == "" {

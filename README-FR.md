@@ -43,7 +43,7 @@ Avant un usage en production réelle :
 - Vérifier les secrets (24+ caractères)
 - Configurer `allow_private` selon l’environnement (LAN/air-gap vs Internet)
 - Mettre un reverse proxy (Nginx/Caddy) avec TLS
-- Surveiller les logs et `/v1/metrics`
+- Surveiller les logs et `/v1/metrics` (connexion locale)
 
 ## Documentation
 

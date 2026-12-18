@@ -78,7 +78,8 @@ func filterNote(lang string) string {
 	return strings.TrimSpace(i18n.T(lang, "filter_note"))
 }
 
-// fileOffer reports the exact line sendPrivateFile writes: FILEOFFER, a name, a size.
+// fileOffer reports a private file offer: FILEOFFER, a name, a size.
+// Incoming offers are still recognized so an old line is not treated as chat.
 func fileOffer(text string) bool {
 	rest, ok := strings.CutPrefix(text, "FILEOFFER ")
 	if !ok {

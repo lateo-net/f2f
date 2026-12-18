@@ -27,7 +27,6 @@ func wallChainFixture(t *testing.T) (*Server, string) {
 		store:       st,
 		communities: map[string]*Community{},
 		lockouts:    map[string]*lockout{},
-		peerScore:   map[string]int{},
 	}
 	return s, "abcdef0123456789abcdef0123456789"
 }

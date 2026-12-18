@@ -2,10 +2,9 @@ package main
 
 import (
 	"crypto/ed25519"
-	"crypto/sha256"
-	"encoding/hex"
 	"net/http"
 
+	"f2f/internal/protocol"
 	"golang.org/x/time/rate"
 )
 
@@ -66,11 +65,7 @@ func (s *Server) admit(w http.ResponseWriter, c *Community, peerID string) bool 
 // samePeer reports that peerID is the SHA-256 of the signing public key.
 // Verify alone accepts any id the key signs over, so a caller could name someone else.
 func samePeer(pub ed25519.PublicKey, peerID string) bool {
-	if len(pub) != ed25519.PublicKeySize || peerID == "" {
-		return false
-	}
-	sum := sha256.Sum256(pub)
-	return hex.EncodeToString(sum[:]) == peerID
+	return protocol.PeerMatchesKey(pub, peerID)
 }
 
 // rejectSig answers 401. A short community id skips the lockout counter:

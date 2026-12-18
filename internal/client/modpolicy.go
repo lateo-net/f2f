@@ -24,7 +24,7 @@ type CommunityPolicy struct {
 // policyPayload is the signed bytes for a level and a prompt.
 // It matches the server: the level, a newline, then the prompt.
 func policyPayload(level, prompt string) string {
-	return level + "\n" + prompt
+	return protocol.ModSignPayload(level, prompt)
 }
 
 // SetCommunityMod stores the moderator's text policy.

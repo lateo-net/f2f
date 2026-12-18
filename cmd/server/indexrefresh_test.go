@@ -166,8 +166,9 @@ func TestPresenceUsesTheDiskReceipt(t *testing.T) {
 	if rec := postPresence(s, cid, id, "", true); rec.Header().Get(protocol.IndexRefreshHeader) != "" {
 		t.Fatal("missing disk index asked immediately")
 	}
-	if err := s.store.SaveFileIndex(cid, id.ID, []byte{9}); err != nil {
-		t.Fatal(err)
+	ok, err := s.store.PutFileIndex(cid, id.ID, []byte{9}, 8)
+	if err != nil || !ok {
+		t.Fatalf("put index ok %v err %v", ok, err)
 	}
 	s.mu.Lock()
 	s.indexAsk[cid+"|"+id.ID] = indexAsk{next: 1}

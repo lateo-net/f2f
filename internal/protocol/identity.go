@@ -30,6 +30,49 @@ type PeerIdentity struct {
 	ID         string // hex(sha256(public))
 }
 
+// ValidPeerID accepts a hex peer id between 8 and 128 characters.
+func ValidPeerID(id string) bool {
+	if len(id) < 8 || len(id) > 128 {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'f', r >= 'A' && r <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// PeerMatchesKey reports that peerID is the hex SHA-256 of the signing public key.
+// A signature alone accepts any id the key signs over, so a caller could name someone else.
+func PeerMatchesKey(pub ed25519.PublicKey, peerID string) bool {
+	if len(pub) != ed25519.PublicKeySize || peerID == "" {
+		return false
+	}
+	sum := sha256.Sum256(pub)
+	return hex.EncodeToString(sum[:]) == peerID
+}
+
+// IdentityFromPrivate rebuilds a peer identity from a stored Ed25519 private key.
+func IdentityFromPrivate(raw []byte) (*PeerIdentity, error) {
+	if len(raw) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("longueur %d", len(raw))
+	}
+	priv := ed25519.PrivateKey(append([]byte(nil), raw...))
+	pub, ok := priv.Public().(ed25519.PublicKey)
+	if !ok || len(pub) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("clé privée illisible")
+	}
+	sum := sha256.Sum256(pub)
+	return &PeerIdentity{
+		PublicKey:  pub,
+		PrivateKey: priv,
+		ID:         hex.EncodeToString(sum[:]),
+	}, nil
+}
+
 // NewPeerIdentity generates a new Ed25519 key pair and peer ID.
 func NewPeerIdentity() (*PeerIdentity, error) {
 	pub, priv, err := ed25519.GenerateKey(nil)

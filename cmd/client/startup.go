@@ -1,0 +1,237 @@
+package main
+
+import (
+	"flag"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"runtime"
+	"time"
+
+	"f2f/internal/files"
+	"f2f/internal/protocol"
+	"f2f/internal/session"
+)
+
+// NewClient creates a client with a fresh identity and default config.
+func NewClient() (*Client, error) {
+	id, err := protocol.NewPeerIdentity()
+	if err != nil {
+		return nil, err
+	}
+	return &Client{
+		identity: id,
+		config: Config{
+			ServerURL:   "http://localhost:8080",
+			Communities: []CommunityConfig{},
+			SharedDirs:  []SharedDir{},
+			DownloadDir: defaultDownloadDir(),
+			ListenAddr:  "0.0.0.0:0",
+			RecentPeers: make(map[string]string),
+			MaxFileSize: 50 * 1024 * 1024,
+			Language:    "fr_FR",
+			GitRemote:   defaultGitRemote,
+		},
+		peers:          make(map[string][]PeerView),
+		conns:          make(map[string]*session.SecureConn),
+		dialing:        make(map[string]bool),
+		relayMode:      make(map[string]bool),
+		muted:          make(map[string]bool),
+		chat:           make(map[string][]ChatMsg),
+		wall:           make(map[string][]ChatMsg),
+		fileIdx:        make(map[string]files.FileMeta),
+		trigramIdx:     make(map[string][]string),
+		downloads:      make(map[string]*Download),
+		uploads:        make(map[string]*Download),
+		searchResults:  make(map[string][]SearchHit),
+		searchSeen:     make(map[string]time.Time),
+		wallLoading:    make(map[string]bool),
+		wallSum:        make(map[string][32]byte),
+		creatorOf:      make(map[string]bool),
+		filterWords:    true,
+		peerScores:     make(map[string]int64),
+		gitAutoWake:    make(chan struct{}, 1),
+		pm:             make(map[string][]ChatMsg),
+		seenDeliveries: make(map[string]time.Time),
+	}, nil
+}
+
+// localUIAddr is the loopback address of the web interface.
+const localUIAddr = "127.0.0.1:1337"
+
+// launchBrowser starts the system opener. Tests replace it so they do not
+// start a real browser.
+var launchBrowser = openBrowser
+
+// uiURL is the address of the local web interface.
+// The access token is included when one has been stored.
+func (c *Client) uiURL() string {
+	c.mu.RLock()
+	token := c.config.UIToken
+	c.mu.RUnlock()
+	if token == "" {
+		return "http://" + localUIAddr + "/"
+	}
+	return "http://" + localUIAddr + "/?token=" + token
+}
+
+// openLocalUI opens the local web interface from the Windows or macOS tray menu.
+// The log line names the action and omits the access token.
+func (c *Client) openLocalUI() {
+	log.Println("open UI")
+	launchBrowser(c.uiURL())
+}
+
+// openBrowser asks the operating system to open url in the default browser.
+// A missing opener is ignored: the address stays in the log and in f2f-ui.url.
+func openBrowser(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "linux", "freebsd":
+		cmd = exec.Command("xdg-open", url)
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	default:
+		return
+	}
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	_ = cmd.Start() // best effort
+}
+
+// main starts the local client, its peer listener, and the web interface.
+func main() {
+	daemon := flag.Bool("daemon", false, "run in background with tray icon")
+	flag.Parse()
+
+	c, err := NewClient()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	if err := c.loadConfig(); err != nil && !os.IsNotExist(err) {
+		log.Printf("load config: %v", err)
+	}
+	c.loadProfiles()
+	if err := c.loadChatOutbox(); err != nil {
+		log.Printf("load pending chat messages: %v", err)
+	}
+	c.ensureDownloadDir()
+
+	args := flag.Args()
+	if len(args) >= 2 {
+		c.addCommunity(args[0], args[1])
+		log.Printf("joined community %s", args[0])
+	}
+
+	c.fetchClientPorts()
+	if err := c.startListener(); err != nil {
+		log.Fatal(err)
+	}
+	c.logStartupConfig()
+	log.Printf("listener OK, starting UI...")
+
+	// UI first — never block on indexing or server contact before the user can see the URL
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", c.handleUI)
+	mux.HandleFunc("/chat", c.handleUI)
+	mux.HandleFunc("/wall", c.handleUI)
+	mux.HandleFunc("/wall-delete", c.handleUI)
+	mux.HandleFunc("/wall-ignore", c.handleUI)
+	mux.HandleFunc("/wall-react", c.handleUI)
+	mux.HandleFunc("/wall-report", c.handleUI)
+	mux.HandleFunc("/send", c.handleUI)
+	mux.HandleFunc("/manual", c.handleUI)
+	mux.HandleFunc("/search", c.handleUI)
+	mux.HandleFunc("/search-results", c.handleUI)
+	mux.HandleFunc("/downloads", c.handleUI)
+	mux.HandleFunc("/download", c.handleUI)
+	mux.HandleFunc("/download-control", c.handleUI)
+	mux.HandleFunc("/open-location", c.handleUI)
+	mux.HandleFunc("/add-community", c.handleUI)
+	mux.HandleFunc("/add-dir", c.handleUI)
+	mux.HandleFunc("/download-dir", c.handleUI)
+	mux.HandleFunc("/connect", c.handleUI)
+	mux.HandleFunc("/invite-file", c.handleUI)
+	mux.HandleFunc("/import-invite", c.handleUI)
+	mux.HandleFunc("/mute", c.handleUI)
+	mux.HandleFunc("/settings", c.handleUI)
+	mux.HandleFunc("/nickname", c.handleUI)
+	mux.HandleFunc("/index-pause", c.handleUI)
+	mux.HandleFunc("/set-server", c.handleUI)
+	mux.HandleFunc("/set-language", c.handleUI)
+	mux.HandleFunc("/upload-template", c.handleUI)
+	mux.HandleFunc("/set-template", c.handleUI)
+	mux.HandleFunc("/templates", c.handleUI)
+	mux.HandleFunc("/template-preview", c.handleUI)
+	mux.HandleFunc("/template-ignore", c.handleUI)
+	mux.HandleFunc("/git-update", c.handleUI)
+	mux.HandleFunc("/git-auto", c.handleUI)
+	mux.HandleFunc("/backup-offer", c.handleUI)
+	mux.HandleFunc("/backup-request", c.handleUI)
+	mux.HandleFunc("/server-info", c.handleUI)
+	mux.HandleFunc("/avatar", c.handleUI)
+	mux.HandleFunc("/prepare-image", c.handleUI)
+	mux.HandleFunc("/wall-older", c.handleUI)
+	mux.HandleFunc("/bot", c.handleUI)
+	mux.HandleFunc("/mod", c.handleUI)
+	mux.HandleFunc("/leave", c.handleUI)
+	mux.HandleFunc("/hook", c.handleUI)
+	mux.HandleFunc("/mod-policy", c.handleUI)
+	mux.HandleFunc("/wall-post", c.handleUI)
+	mux.HandleFunc("/word-filter", c.handleUI)
+	mux.HandleFunc("/terms-accept", c.handleUI)
+	mux.HandleFunc("/transfer", c.handleUI)
+
+	c.ensureUIToken()
+	uiURL := c.uiURL()
+
+	// Write next to the binary so it's easy to find
+	urlPath := statePath("f2f-ui.url")
+	if err := os.WriteFile(urlPath, []byte(uiURL+"\n"), 0600); err != nil {
+		log.Printf("warning: cannot write %s: %v", urlPath, err)
+	} else {
+		log.Printf("URL écrite dans %s", urlPath)
+	}
+
+	log.Printf("========================================")
+	log.Printf("UI web : %s", uiURL)
+	log.Printf("========================================")
+	log.Printf("peer_id=%s", c.identity.ID)
+
+	uiLn, err := net.Listen("tcp", localUIAddr)
+	if err != nil {
+		log.Fatalf("cannot bind UI on %s: %v (port déjà utilisé ?)", localUIAddr, err)
+	}
+	// Local walls must be in memory before the first sync, otherwise an empty
+	// server answer is all the interface has.
+	c.loadWalls()
+
+	go http.Serve(uiLn, mux)
+
+	if len(c.config.Communities) == 0 {
+		openBrowser(uiURL)
+	}
+
+	// Background work after UI is up
+	go c.gitAutoLoop()
+	go c.heartbeatLoop()
+	go c.signalLoop()
+	go c.peerEventLoop()
+	go c.watchSharedDirs()
+	if c.loadIndex() {
+		go c.pushIndexesAtStart()
+	} else if !c.indexPaused.Load() {
+		go c.reindex()
+	}
+
+	if *daemon {
+		runTray(c)
+	} else {
+		select {}
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"f2f/internal/client"
 	"f2f/internal/index"
 	"f2f/internal/protocol"
 )
@@ -207,10 +208,10 @@ func (c *Client) sendWallJob(server, cid, secret, prev string, job wallJob) (act
 		body["prev"] = prev
 		body["body"] = b64
 	}
-	ts := time.Now().Unix()
-	sig := c.identity.Sign(cid, c.identity.ID, ts, payload)
-	body["timestamp"] = ts
-	body["signature"] = base64.StdEncoding.EncodeToString(sig)
+	st := client.SignStamp(cid, string(payload), c.identity)
+	body["timestamp"] = st.Timestamp
+	body["signature"] = st.Signature
+	body["public_key"] = st.PublicKey
 	jb, err := json.Marshal(body)
 	if err != nil {
 		return "drop", "", ""

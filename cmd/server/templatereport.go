@@ -13,7 +13,6 @@ import (
 	"f2f/internal/protocol"
 	"f2f/internal/storage"
 	"f2f/internal/templates"
-
 	"golang.org/x/time/rate"
 )
 
@@ -104,8 +103,8 @@ func (s *Server) signedTemplateUploader(w http.ResponseWriter, r *http.Request, 
 	pubBytes, err := base64.StdEncoding.DecodeString(publicKey)
 	pub := ed25519.PublicKey(pubBytes)
 	sig, sigErr := base64.StdEncoding.DecodeString(signature)
-	if err != nil || sigErr != nil || !validPeerID(peerID) || !samePeer(pub, peerID) ||
-		!protocol.Verify(pub, protocol.TemplateScope, peerID, ts, []byte(protocol.TemplateUploadPayload(id)), sig) {
+	if err != nil || sigErr != nil || !validPeerID(peerID) ||
+		!signedPeer(pub, protocol.TemplateScope, peerID, ts, []byte(protocol.TemplateUploadPayload(id)), sig) {
 		s.rejectSig(w, r, protocol.TemplateScope)
 		return "", false
 	}

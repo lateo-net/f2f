@@ -8,10 +8,11 @@ import (
 	"unicode/utf8"
 
 	"f2f/internal/client"
+	"f2f/internal/protocol"
 )
 
 // maxLocalModPromptRunes matches the server cap on a community text rule.
-const maxLocalModPromptRunes = 2048
+const maxLocalModPromptRunes = protocol.MaxModPromptRunes
 
 // communityPolicy is the last text rule read for one moderated community.
 type communityPolicy struct {
@@ -90,12 +91,7 @@ func (c *Client) handleModPolicy(w http.ResponseWriter, r *http.Request) {
 
 // validLocalModLevel mirrors the server allowlist.
 func validLocalModLevel(level string) bool {
-	switch level {
-	case "off", "warn", "censor", "ban":
-		return true
-	default:
-		return false
-	}
+	return protocol.ValidModLevel(level)
 }
 
 // modPolicyState is the text rule shown for communities this peer moderates.

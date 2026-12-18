@@ -16,6 +16,10 @@ var httpClient = &http.Client{
 	},
 }
 
+// peerEventClient waits for the server's 20-second peer-event poll.
+// The shared 10-second client would cut that wait short.
+var peerEventClient = &http.Client{Timeout: 30 * time.Second}
+
 // DoWithRetry performs an HTTP request with simple exponential backoff.
 // maxAttempts includes the first try.
 func DoWithRetry(req *http.Request, maxAttempts int) (*http.Response, error) {

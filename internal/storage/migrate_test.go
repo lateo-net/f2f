@@ -57,7 +57,9 @@ func TestWallSurvivesReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	blob := []byte("encrypted-wall")
-	if err := s.SaveWall("cid", blob); err != nil {
+	// SaveWall is gone; the legacy blob is still read by LoadWall, so the
+	// test writes the row the same way an older server left it.
+	if _, err := s.db.Exec(`INSERT INTO walls (community_id, blob, updated_at) VALUES (?, ?, strftime('%s','now'))`, "cid", blob); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -136,6 +138,34 @@ func TestHookQueueKeepsNewest(t *testing.T) {
 	left, err := s.TakeHooks("cid", 5)
 	if err != nil || len(left) != 0 {
 		t.Fatalf("notices after clear: %v err %v", left, err)
+	}
+}
+
+// TestMigration11RetriesWhenUploaderExists checks that a database whose
+// templates.uploader column is already present can finish migration 11 again.
+func TestMigration11RetriesWhenUploaderExists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f2f.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	has, err := s.tableHasColumn("templates", "uploader")
+	if err != nil || !has {
+		t.Fatalf("uploader column missing: %v %v", has, err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM schema_migrations WHERE version = 11`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	v, err := again.schemaVersion()
+	if err != nil || v != schemaVersion {
+		t.Fatalf("version %d err %v", v, err)
 	}
 }
 

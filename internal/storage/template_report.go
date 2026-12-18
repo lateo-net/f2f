@@ -73,13 +73,6 @@ func (s *Store) PeerIsCreator(peerID string) (bool, error) {
 	return n > 0, err
 }
 
-// TemplateHasReport reports whether at least one member reported this theme.
-func (s *Store) TemplateHasReport(id string) (bool, error) {
-	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM template_reports WHERE template_id = ?`, id).Scan(&n)
-	return n > 0, err
-}
-
 // ListReportedTemplateIDs returns themes that have at least one report.
 // light and dark are never included. The list is capped so a flood stays small.
 func (s *Store) ListReportedTemplateIDs() ([]string, error) {

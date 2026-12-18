@@ -84,7 +84,8 @@ La configuration est relue au démarrage. Après une modification, redémarre le
 | `OLLAMA_EXPERT_MODEL` | Modèle expert optionnel, proposé aux membres dans le chat privé du bot |
 
 Les métriques sont historisées dans un fichier séparé (`*.metrics`).  
-Les échantillons de plus de **30 jours** sont purgés automatiquement (toutes les 6 h).
+Les échantillons de plus de **30 jours** sont purgés automatiquement (toutes les 6 h).  
+`GET /v1/metrics` et `GET /v1/alert` ne répondent qu’à une connexion locale (boucle locale, ou le proxy local).
 
 ### Persistance des index chiffrés
 
@@ -283,7 +284,7 @@ Si le créateur d’une communauté définit son propre niveau / prompt, **le pl
 - Fichier local (format PeerGuardian ou texte)
 - Listes distantes optionnelles
 - `auto_bluetack_level1` : **désactivé par défaut** (compatible air-gap)
-- Mise à jour manuelle : `POST /v1/blocklist/update`
+- Mise à jour manuelle : `POST /v1/blocklist/update` recharge les listes configurées. La route n’accepte qu’une connexion locale.
 
 La whitelist CIDR décrite dans [Whitelist d’adresses IP](#whitelist-dadresses-ip) fonctionne en complément : elle limite les adresses sources autorisées avant l’application de la blocklist.
 

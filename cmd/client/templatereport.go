@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log"
@@ -12,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"f2f/internal/client"
 	"f2f/internal/protocol"
 	"f2f/internal/templates"
 )
@@ -79,27 +79,13 @@ func clipTemplateUploader(s string) string {
 
 // templateUploaderID reports whether s is a hex peer id.
 func templateUploaderID(id string) bool {
-	if len(id) < 8 || len(id) > 128 {
-		return false
-	}
-	for _, r := range id {
-		switch {
-		case r >= '0' && r <= '9', r >= 'a' && r <= 'f', r >= 'A' && r <= 'F':
-		default:
-			return false
-		}
-	}
-	return true
+	return protocol.ValidPeerID(id)
 }
 
 // signTemplate signs one global theme payload with this client's identity.
 func (c *Client) signTemplate(payload string) (peer, pub, sig string, ts int64) {
-	ts = time.Now().Unix()
-	raw := c.identity.Sign(protocol.TemplateScope, c.identity.ID, ts, []byte(payload))
-	return c.identity.ID,
-		base64.StdEncoding.EncodeToString(c.identity.PublicKey),
-		base64.StdEncoding.EncodeToString(raw),
-		ts
+	st := client.SignStamp(protocol.TemplateScope, payload, c.identity)
+	return c.identity.ID, st.PublicKey, st.Signature, st.Timestamp
 }
 
 // postTemplateAction sends one signed theme request and returns the status and body.

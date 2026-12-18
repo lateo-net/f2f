@@ -51,10 +51,9 @@ func TestModerateTextRequiresASignature(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
 	s := &Server{
-		store:     st,
-		modLevel:  "censor",
-		lockouts:  map[string]*lockout{},
-		peerScore: map[string]int{},
+		store:    st,
+		modLevel: "censor",
+		lockouts: map[string]*lockout{},
 	}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/tags" {
@@ -121,10 +120,9 @@ func TestModerateTextRateLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Server{
-		store:     st,
-		modLevel:  "off",
-		lockouts:  map[string]*lockout{},
-		peerScore: map[string]int{},
+		store:    st,
+		modLevel: "off",
+		lockouts: map[string]*lockout{},
 	}
 	const cid = "abcdef0123456789abcdef0123456789"
 	for i := 0; i < 4; i++ {

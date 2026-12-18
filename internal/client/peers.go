@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"f2f/internal/protocol"
 )
@@ -47,11 +46,9 @@ type PeerEventPage struct {
 // hc should allow at least 30 seconds; the server answers after 20 seconds when nothing changed.
 func WaitPeerEvents(serverURL, communityID string, since int64, id *protocol.PeerIdentity, hc *http.Client) (PeerEventPage, error) {
 	if hc == nil {
-		hc = http.DefaultClient
+		hc = peerEventClient
 	}
-	ts := time.Now().Unix()
-	pubB64 := base64.StdEncoding.EncodeToString(id.PublicKey)
-	sig := id.Sign(communityID, id.ID, ts, []byte("events"))
+	st := SignStamp(communityID, "events", id)
 	u, err := url.Parse(serverURL + "/v1/peer-events")
 	if err != nil {
 		return PeerEventPage{}, err
@@ -59,9 +56,9 @@ func WaitPeerEvents(serverURL, communityID string, since int64, id *protocol.Pee
 	q := u.Query()
 	q.Set("community_id", communityID)
 	q.Set("peer_id", id.ID)
-	q.Set("timestamp", fmt.Sprintf("%d", ts))
-	q.Set("signature", base64.StdEncoding.EncodeToString(sig))
-	q.Set("public_key", pubB64)
+	q.Set("timestamp", fmt.Sprintf("%d", st.Timestamp))
+	q.Set("signature", st.Signature)
+	q.Set("public_key", st.PublicKey)
 	q.Set("since", fmt.Sprintf("%d", since))
 	u.RawQuery = q.Encode()
 	resp, err := hc.Get(u.String())
@@ -82,9 +79,7 @@ func WaitPeerEvents(serverURL, communityID string, since int64, id *protocol.Pee
 
 // FetchPeers returns the list of other peers in the community.
 func FetchPeers(serverURL, communityID string, id *protocol.PeerIdentity) ([]PeerInfo, error) {
-	ts := time.Now().Unix()
-	pubB64 := base64.StdEncoding.EncodeToString(id.PublicKey)
-	sig := id.Sign(communityID, id.ID, ts, []byte("list"))
+	st := SignStamp(communityID, "list", id)
 
 	u, err := url.Parse(serverURL + "/v1/peers")
 	if err != nil {
@@ -93,12 +88,12 @@ func FetchPeers(serverURL, communityID string, id *protocol.PeerIdentity) ([]Pee
 	q := u.Query()
 	q.Set("community_id", communityID)
 	q.Set("peer_id", id.ID)
-	q.Set("timestamp", fmt.Sprintf("%d", ts))
-	q.Set("signature", base64.StdEncoding.EncodeToString(sig))
-	q.Set("public_key", pubB64)
+	q.Set("timestamp", fmt.Sprintf("%d", st.Timestamp))
+	q.Set("signature", st.Signature)
+	q.Set("public_key", st.PublicKey)
 	u.RawQuery = q.Encode()
 
-	resp, err := http.Get(u.String())
+	resp, err := GetURL(u.String())
 	if err != nil {
 		return nil, err
 	}

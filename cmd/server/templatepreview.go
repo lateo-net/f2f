@@ -9,7 +9,6 @@ import (
 
 	"f2f/internal/storage"
 	"f2f/internal/templates"
-
 	"golang.org/x/time/rate"
 )
 

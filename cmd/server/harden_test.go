@@ -1,0 +1,199 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"f2f/internal/protocol"
+	"f2f/internal/storage"
+)
+
+// TestAuthLockoutUsesClientIPAndIPv6 checks that the lockout key is the same
+// address failAuth records, including a forwarded visitor and a full IPv6 peer.
+func TestAuthLockoutUsesClientIPAndIPv6(t *testing.T) {
+	s := &Server{lockouts: map[string]*lockout{}}
+	cid := "abcdef0123456789"
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/peers", nil)
+	req.RemoteAddr = "[2001:db8::1]:4242"
+	if got := clientIP(req); got != "2001:db8::1" {
+		t.Fatalf("ipv6 peer %q", got)
+	}
+
+	fwd := httptest.NewRequest(http.MethodGet, "/v1/peers", nil)
+	fwd.RemoteAddr = "127.0.0.1:9"
+	fwd = fwd.WithContext(context.WithValue(fwd.Context(), clientIPContextKey{}, "8.8.8.8"))
+	s.recordFailure("8.8.8.8", cid)
+	s.lockouts["8.8.8.8|"+cid].until = time.Now().Add(time.Minute)
+	rec := httptest.NewRecorder()
+	if s.checkAuthAllowed(rec, fwd, cid) {
+		t.Fatal("forwarded visitor was not locked out")
+	}
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("lockout status %d", rec.Code)
+	}
+
+	other := httptest.NewRequest(http.MethodGet, "/v1/peers", nil)
+	other.RemoteAddr = "127.0.0.1:9"
+	rec = httptest.NewRecorder()
+	if !s.checkAuthAllowed(rec, other, cid) {
+		t.Fatal("loopback inherited the forwarded lockout")
+	}
+}
+
+// TestPeersRejectAMismatchedPeerID checks that a valid signature cannot name another peer.
+func TestPeersRejectAMismatchedPeerID(t *testing.T) {
+	s, cid := wallChainFixture(t)
+	id, err := protocol.NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	announcePresence(t, s, cid, id)
+	other, err := protocol.NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := time.Now().Unix()
+	sig := id.Sign(cid, other.ID, ts, []byte("list"))
+	q := url.Values{}
+	q.Set("community_id", cid)
+	q.Set("peer_id", other.ID)
+	q.Set("timestamp", itoa64(ts))
+	q.Set("signature", base64.StdEncoding.EncodeToString(sig))
+	q.Set("public_key", base64.StdEncoding.EncodeToString(id.PublicKey))
+	u := "/v1/peers?" + q.Encode()
+	rec := httptest.NewRecorder()
+	s.handlePeers(rec, httptest.NewRequest(http.MethodGet, u, nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("mismatched peer: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestRoleRequiresAMatchingSignature checks that GET /v1/role is signed
+// and that the claimed peer id is the hash of the key.
+func TestRoleRequiresAMatchingSignature(t *testing.T) {
+	st, err := storage.Open(filepath.Join(t.TempDir(), "f2f.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	s := &Server{store: st, communities: map[string]*Community{}, lockouts: map[string]*lockout{}}
+	id, err := protocol.NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cid := "abcdef0123456789abcdef0123456789"
+	if err := st.SetCreator(cid, id.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	s.handleRole(rec, httptest.NewRequest(http.MethodGet, "/v1/role?community_id="+cid+"&peer_id="+id.ID, nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unsigned role: %d %s", rec.Code, rec.Body.String())
+	}
+
+	ts := time.Now().Unix()
+	sig := id.Sign(cid, id.ID, ts, []byte("role"))
+	q := url.Values{}
+	q.Set("community_id", cid)
+	q.Set("peer_id", id.ID)
+	q.Set("timestamp", itoa64(ts))
+	q.Set("signature", base64.StdEncoding.EncodeToString(sig))
+	q.Set("public_key", base64.StdEncoding.EncodeToString(id.PublicKey))
+	u := "/v1/role?" + q.Encode()
+	rec = httptest.NewRecorder()
+	s.handleRole(rec, httptest.NewRequest(http.MethodGet, u, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("signed role: %d %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Role string `json:"role"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Role != "creator" {
+		t.Fatalf("role %+v err %v", out, err)
+	}
+
+	other, err := protocol.NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig = id.Sign(cid, other.ID, ts, []byte("role"))
+	q = url.Values{}
+	q.Set("community_id", cid)
+	q.Set("peer_id", other.ID)
+	q.Set("timestamp", itoa64(ts))
+	q.Set("signature", base64.StdEncoding.EncodeToString(sig))
+	q.Set("public_key", base64.StdEncoding.EncodeToString(id.PublicKey))
+	u = "/v1/role?" + q.Encode()
+	rec = httptest.NewRecorder()
+	s.handleRole(rec, httptest.NewRequest(http.MethodGet, u, nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("mismatched role: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestWallGetDoesNotCreateACommunity checks that reading the wall of an
+// unknown community leaves the in-memory map empty.
+func TestWallGetDoesNotCreateACommunity(t *testing.T) {
+	s, cid := wallChainFixture(t)
+	rec := httptest.NewRecorder()
+	s.handleWall(rec, httptest.NewRequest(http.MethodGet, "/v1/wall?community_id="+cid, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get: %d %s", rec.Code, rec.Body.String())
+	}
+	if s.existingCommunity(cid) != nil {
+		t.Fatal("wall read created a community")
+	}
+}
+
+// TestAdminRoutesStayLocal checks that metrics, alerts, and a blocklist
+// reload refuse a remote TCP peer and answer a loopback peer.
+func TestAdminRoutesStayLocal(t *testing.T) {
+	s := &Server{communities: map[string]*Community{}}
+	remote := httptest.NewRequest(http.MethodGet, "/v1/metrics", nil)
+	remote.RemoteAddr = "8.8.8.8:9"
+	rec := httptest.NewRecorder()
+	s.handleMetrics(rec, remote)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("remote metrics: %d", rec.Code)
+	}
+
+	local := httptest.NewRequest(http.MethodGet, "/v1/metrics", nil)
+	local.RemoteAddr = "127.0.0.1:9"
+	rec = httptest.NewRecorder()
+	s.handleMetrics(rec, local)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("local metrics: %d %s", rec.Code, rec.Body.String())
+	}
+
+	alert := httptest.NewRequest(http.MethodGet, "/v1/alert", nil)
+	alert.RemoteAddr = "8.8.8.8:9"
+	rec = httptest.NewRecorder()
+	s.handleAlert(rec, alert)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("remote alert: %d", rec.Code)
+	}
+
+	upd := httptest.NewRequest(http.MethodPost, "/v1/blocklist/update", bytes.NewReader(nil))
+	upd.RemoteAddr = "127.0.0.1:9"
+	rec = httptest.NewRecorder()
+	s.handleBlocklistUpdate(rec, upd)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"reloaded"`)) {
+		t.Fatalf("reload: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// itoa64 formats a unix timestamp for a query string.
+func itoa64(n int64) string {
+	return strconv.FormatInt(n, 10)
+}

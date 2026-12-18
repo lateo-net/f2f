@@ -14,24 +14,19 @@ import (
 )
 
 const (
-	maxModPromptRunes = 2048
+	maxModPromptRunes = protocol.MaxModPromptRunes
 	maxModBody        = 16 * 1024
 )
 
 // modSignPayload binds the level and the prompt into the signed bytes.
 // The level is a single token, so a newline can separate it from a prompt that itself contains newlines.
 func modSignPayload(level, prompt string) string {
-	return level + "\n" + prompt
+	return protocol.ModSignPayload(level, prompt)
 }
 
 // validModLevel accepts the four text-policy levels the server already applies.
 func validModLevel(level string) bool {
-	switch level {
-	case "off", "warn", "censor", "ban":
-		return true
-	default:
-		return false
-	}
+	return protocol.ValidModLevel(level)
 }
 
 // readCommunityMod returns the community policy to its moderator.
@@ -132,7 +127,8 @@ func verifyModSignature(communityID, peerID, publicKey, signature string, ts int
 	if err != nil || sigErr != nil || len(pubBytes) != ed25519.PublicKeySize {
 		return false
 	}
-	return protocol.Verify(ed25519.PublicKey(pubBytes), communityID, peerID, ts, []byte(payload), sig)
+	pub := ed25519.PublicKey(pubBytes)
+	return signedPeer(pub, communityID, peerID, ts, []byte(payload), sig)
 }
 
 // denyMod records a bad signature when the community id is long enough to log.

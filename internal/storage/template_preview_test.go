@@ -37,10 +37,27 @@ func TestTemplatePreviewRoundTrip(t *testing.T) {
 	if err != nil || len(missing) != 0 {
 		t.Fatalf("still missing %+v err %v", missing, err)
 	}
+	if err := s.NoteTemplateReport(id, "abcdabcdabcdabcd", 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.NoteTemplateUpload("Gunnm", id, "add", 10); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.DeleteTemplate(id); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok, err := s.GetTemplatePreview(id); err != nil || ok {
 		t.Fatalf("preview left ok %v err %v", ok, err)
+	}
+	left, err := s.ListTemplateReports()
+	if err != nil || len(left) != 0 {
+		t.Fatalf("reports left %+v err %v", left, err)
+	}
+	hist, err := s.ListTemplateHistory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hist["Gunnm"]) != 0 {
+		t.Fatalf("history left %+v", hist["Gunnm"])
 	}
 }

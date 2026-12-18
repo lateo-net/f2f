@@ -65,7 +65,6 @@ func TestWordFilterOverride(t *testing.T) {
 		store:       st,
 		communities: map[string]*Community{},
 		lockouts:    map[string]*lockout{},
-		peerScore:   map[string]int{},
 		filterWords: true,
 	}
 	view := getWordFilter(t, s, cid, member)

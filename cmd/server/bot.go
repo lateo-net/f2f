@@ -1,0 +1,624 @@
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	guides "f2f"
+	"f2f/internal/bot"
+	"f2f/internal/i18n"
+	"f2f/internal/version"
+)
+
+// expertBotConcurrency is how many expert generations may run together.
+// A further request is refused here. Ollama queues the ones that were admitted.
+const expertBotConcurrency = 4
+
+// maxBotMessageRunes bounds one assistant request. The HTTP body cap is larger.
+const maxBotMessageRunes = 8192
+
+// handleBot answers one signed assistant request.
+func (s *Server) handleBot(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		CommunityID string `json:"community_id"`
+		PeerID      string `json:"peer_id"`
+		Message     string `json:"message"`
+		Language    string `json:"language,omitempty"` // unsigned; selects the /help text
+		Profile     string `json:"profile,omitempty"`  // default or the configured expert profile
+		Timestamp   int64  `json:"timestamp"`
+		Signature   string `json:"signature"`
+		PublicKey   string `json:"public_key"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	if utf8.RuneCountInString(req.Message) > maxBotMessageRunes {
+		http.Error(w, "message too long", http.StatusRequestEntityTooLarge)
+		return
+	}
+	pubBytes, err := base64.StdEncoding.DecodeString(req.PublicKey)
+	if err != nil {
+		http.Error(w, "bad public key", http.StatusBadRequest)
+		return
+	}
+	pub := ed25519.PublicKey(pubBytes)
+	sig, err := base64.StdEncoding.DecodeString(req.Signature)
+	if err != nil {
+		http.Error(w, "bad signature", http.StatusBadRequest)
+		return
+	}
+	if !s.checkAuthAllowed(w, r, req.CommunityID) {
+		return
+	}
+	if !signedPeer(pub, req.CommunityID, req.PeerID, req.Timestamp, []byte(req.Message), sig) {
+		s.rejectSig(w, r, req.CommunityID)
+		return
+	}
+	s.clearFailures(clientIP(r), req.CommunityID)
+	profile := req.Profile
+	if profile == "" {
+		profile = "default"
+	}
+	if profile != "default" && profile != "expert" {
+		http.Error(w, "unknown model profile", http.StatusBadRequest)
+		return
+	}
+	if botSlashCommand(req.Message) {
+		profile = "default"
+	}
+	if !s.admit(w, s.existingCommunity(req.CommunityID), req.PeerID) {
+		return
+	}
+	if profile == "expert" {
+		if s.ollamaExpert == nil || !s.ollamaExpert.Enabled() {
+			http.Error(w, "expert model is not configured", http.StatusForbidden)
+			return
+		}
+		if !s.allowNamed(&s.expertBotLimit, req.PeerID, 1.0/30.0, 1) {
+			http.Error(w, "expert model rate limit", http.StatusTooManyRequests)
+			return
+		}
+		select {
+		case s.expertBotSlots <- struct{}{}:
+			defer func() { <-s.expertBotSlots }()
+		default:
+			http.Error(w, "expert model busy", http.StatusTooManyRequests)
+			return
+		}
+	}
+	if profile == "default" && !botSlashCommand(req.Message) && s.ollama.Enabled() {
+		if !s.allowNamed(&s.botGenerationLimit, req.PeerID, 1.0/5.0, 1) {
+			http.Error(w, "bot rate limit; retry in a few seconds", http.StatusTooManyRequests)
+			return
+		}
+		s.mu.Lock()
+		if s.botSlots == nil {
+			s.botSlots = make(chan struct{}, 2)
+		}
+		slots := s.botSlots
+		s.mu.Unlock()
+		timer := time.NewTimer(30 * time.Second)
+		defer timer.Stop()
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		case <-timer.C:
+			http.Error(w, "bot busy; retry shortly", http.StatusTooManyRequests)
+			return
+		case <-r.Context().Done():
+			return
+		}
+	}
+	if strings.Contains(r.Header.Get("Accept"), "application/x-ndjson") && !botSlashCommand(req.Message) {
+		s.streamBotReply(w, r.Context(), req.CommunityID, req.PeerID, req.Message, botLanguage(req.Language), profile)
+		return
+	}
+	reply := s.handleBotMessageProfile(req.CommunityID, req.PeerID, req.Message, botLanguage(req.Language), profile)
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{
+		"reply": reply,
+		"bot":   "f2f-assistant",
+	})
+}
+
+// streamBotReply sends generated text fragments as newline-delimited JSON events.
+func (s *Server) streamBotReply(w http.ResponseWriter, ctx context.Context, cid, peerID, message, lang, profile string) {
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher, canFlush := w.(http.Flusher)
+	encoder := json.NewEncoder(w)
+	var emitted strings.Builder
+	writeChunk := func(chunk string) error {
+		if err := encoder.Encode(map[string]string{"chunk": chunk}); err != nil {
+			return err
+		}
+		emitted.WriteString(chunk)
+		if canFlush {
+			flusher.Flush()
+		}
+		return nil
+	}
+	reply, err := s.handleBotMessageProfileStream(ctx, cid, peerID, message, lang, profile, writeChunk)
+	if err != nil {
+		return
+	}
+	if !strings.HasPrefix(reply, emitted.String()) {
+		// A nonstreaming fallback is sent as one final text fragment.
+		if err := writeChunk(reply); err != nil {
+			return
+		}
+	} else if len(reply) > emitted.Len() {
+		if err := writeChunk(reply[emitted.Len():]); err != nil {
+			return
+		}
+	}
+	_ = encoder.Encode(map[string]bool{"done": true})
+	if canFlush {
+		flusher.Flush()
+	}
+}
+
+// botSlashCommand reports commands that never need an LLM model selection.
+func botSlashCommand(message string) bool {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	return lower == "/help" || lower == "help" || lower == "/peers" ||
+		lower == "/status" || lower == "/info" || strings.HasPrefix(lower, "/info ") ||
+		lower == "/claim" || strings.HasPrefix(lower, "/claim ") || lower == "/diag" || lower == "/clear"
+}
+
+// handleBotMessage answers a signed bot message.
+// lang selects the /help text (fr_FR or en_US). The other replies stay in French.
+func (s *Server) handleBotMessage(cid, peerID, msg, lang string) string {
+	return s.handleBotMessageProfile(cid, peerID, msg, lang, "default")
+}
+
+// handleBotMessageProfile answers with a server-selected model profile.
+func (s *Server) handleBotMessageProfile(cid, peerID, msg, lang, profile string) string {
+	reply, _ := s.handleBotMessageProfileStream(context.Background(), cid, peerID, msg, lang, profile, nil)
+	return reply
+}
+
+// handleBotMessageProfileStream generates a reply and emits model fragments when requested.
+func (s *Server) handleBotMessageProfileStream(ctx context.Context, cid, peerID, msg, lang, profile string, onChunk func(string) error) (string, error) {
+	msg = strings.TrimSpace(msg)
+	lower := strings.ToLower(msg)
+
+	// Slash commands (always available, no Ollama needed)
+	switch {
+	case lower == "/help" || lower == "help":
+		return i18n.T(lang, "bot_help"), nil
+	case lower == "/peers":
+		return s.botPeers(cid), nil
+	case lower == "/status":
+		return s.botStatus(cid, peerID), nil
+	case lower == "/info" || strings.HasPrefix(lower, "/info "):
+		return s.botInfo(cid, peerID, lower), nil
+	case lower == "/claim" || strings.HasPrefix(lower, "/claim "):
+		return s.botClaim(cid, peerID), nil
+	case lower == "/diag":
+		return s.botDiag(cid, peerID), nil
+	case lower == "/clear":
+		// Drops this peer's recent turns, which are the context the next prompt would send.
+		// The chat window itself stays on the client. Other peers are untouched.
+		s.forgetAssistantContext(peerID)
+		return "", nil
+	}
+
+	// Conversation memory. The copy is this call's context even if /clear lands later.
+	hist, epoch := s.rememberUserTurn(peerID, msg)
+
+	// Try Ollama if configured. A /clear during the call must not put these turns back.
+	if s.ollama.Enabled() {
+		var reply string
+		var err error
+		if onChunk == nil {
+			reply, err = s.callOllama(cid, peerID, msg, hist, profile)
+		} else {
+			reply, err = s.callOllamaStream(ctx, cid, peerID, msg, hist, profile, onChunk)
+		}
+		if err == nil {
+			s.keepBotReply(peerID, reply, epoch)
+			return reply, nil
+		}
+		if reply != "" && onChunk != nil {
+			suffix := "\n\n[La génération a été interrompue ; cette réponse est incomplète.]"
+			if emitErr := onChunk(suffix); emitErr != nil {
+				return "", emitErr
+			}
+			reply += suffix
+			s.keepBotReply(peerID, reply, epoch)
+			return reply, nil
+		}
+		if profile == "expert" {
+			return "Le modèle expert n'a pas répondu. Réessaie plus tard ou choisis le modèle standard.", nil
+		}
+	}
+
+	// Without a working Ollama call there is no free-form answer, only the commands above.
+	return "Je suis l'assistant f2f (mode basique, Ollama non disponible). Utilise /help pour les commandes.", nil
+}
+
+// forgetAssistantContext drops one peer's recent assistant turns.
+// That text is the context pasted into the next prompt when the model is connected.
+// The epoch moves forward so a reply already being generated cannot write the turns back.
+// The message is not logged. Other peers stay as they are.
+func (s *Server) forgetAssistantContext(peerID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.botMemory, peerID)
+	if s.botEpoch == nil {
+		s.botEpoch = map[string]uint64{}
+	}
+	s.botEpoch[peerID]++
+}
+
+// rememberUserTurn stores this peer's line and reports the context generation.
+// The history is a copy capped at ten lines, so a later /clear cannot change this call's prompt.
+func (s *Server) rememberUserTurn(peerID, msg string) (hist []string, epoch uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.botMemory == nil {
+		s.botMemory = map[string][]string{}
+	}
+	if s.botEpoch == nil {
+		s.botEpoch = map[string]uint64{}
+	}
+	epoch = s.botEpoch[peerID]
+	prev := s.botMemory[peerID]
+	hist = make([]string, len(prev), len(prev)+1)
+	copy(hist, prev)
+	hist = append(hist, "User: "+msg)
+	if len(hist) > 10 {
+		hist = hist[len(hist)-10:]
+	}
+	s.botMemory[peerID] = append([]string(nil), hist...)
+	return hist, epoch
+}
+
+// keepBotReply appends the model line only when /clear has not run since epoch.
+// A cleared context stays empty. The reply text is not logged.
+func (s *Server) keepBotReply(peerID, reply string, epoch uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.botEpoch[peerID] != epoch {
+		return false
+	}
+	if s.botMemory == nil {
+		s.botMemory = map[string][]string{}
+	}
+	s.botMemory[peerID] = append(s.botMemory[peerID], "Bot: "+reply)
+	return true
+}
+
+// botStatus groups server resources, creator-only RAM detail, Ollama, and service health.
+// Paths and raw errors stay out: they would map the machine.
+func (s *Server) botStatus(cid, peerID string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Serveur OK | %s\n", version.Current())
+	b.WriteString(s.botResourceUsage())
+	b.WriteByte('\n')
+	if s.isCreator(cid, peerID) {
+		b.WriteString(s.botIndexMemory())
+		b.WriteByte('\n')
+	}
+	b.WriteString(s.ollamaStatus())
+	b.WriteByte('\n')
+	b.WriteString(s.botServiceLine())
+	return b.String()
+}
+
+// capacityLevel is ok, warn, or crit for remaining RAM or disk space.
+// warn is under 20% free or under 2 GiB. crit is under 10% free or under 1 GiB.
+// Without a total, only the absolute floors apply.
+func capacityLevel(free, total int64) string {
+	if free < 0 {
+		return "ok"
+	}
+	if total > 0 {
+		pct := free * 100 / total
+		if pct < 10 || free < 1<<30 {
+			return "crit"
+		}
+		if pct < 20 || free < 2<<30 {
+			return "warn"
+		}
+		return "ok"
+	}
+	if free < 1<<30 {
+		return "crit"
+	}
+	if free < 2<<30 {
+		return "warn"
+	}
+	return "ok"
+}
+
+// loadLevel is ok, warn, or crit for a 1-minute load average.
+// warn starts at one point per core. crit starts at two.
+func loadLevel(load float64, cpus int) string {
+	if cpus < 1 || load < 0 {
+		return "ok"
+	}
+	per := load / float64(cpus)
+	if per >= 2 {
+		return "crit"
+	}
+	if per >= 1 {
+		return "warn"
+	}
+	return "ok"
+}
+
+// botServiceLine names failed services other than Ollama, which has its own status block.
+func (s *Server) botServiceLine() string {
+	var down []string
+	if s.store != nil && s.store.Ping() != nil {
+		down = append(down, "base de données")
+	}
+	s.mu.RLock()
+	fails := s.blockFails
+	s.mu.RUnlock()
+	if fails > 0 {
+		down = append(down, "listes de blocage")
+	}
+	if len(down) == 0 {
+		return "Services : aucun échec."
+	}
+	return "Services en échec : " + strings.Join(down, ", ") + "."
+}
+
+// botLanguage keeps a known UI locale. A missing, unknown, or oversized value
+// falls back to French inside i18n.T. The field is not part of the signature.
+func botLanguage(lang string) string {
+	lang = strings.TrimSpace(lang)
+	if len(lang) > 16 {
+		return ""
+	}
+	switch lang {
+	case "fr_FR", "en_US":
+		return lang
+	default:
+		return ""
+	}
+}
+
+// isCreator reports whether peerID created this community.
+// The SQLite row is the reference when the community is not in memory yet,
+// or when its creator has not been copied into the process.
+func (s *Server) isCreator(cid, peerID string) bool {
+	if peerID == "" || cid == "" {
+		return false
+	}
+	s.mu.RLock()
+	c, ok := s.communities[cid]
+	s.mu.RUnlock()
+	if ok {
+		c.mu.RLock()
+		creator := c.creator
+		c.mu.RUnlock()
+		if creator != "" {
+			return creator == peerID
+		}
+	}
+	if s.store == nil {
+		return false
+	}
+	stored, err := s.store.GetCreator(cid)
+	return err == nil && stored != "" && stored == peerID
+}
+
+// indexPersistHint tells the creator how the admin can move indexes out of RAM.
+const indexPersistHint = " L'administrateur peut activer les index permanents (persist_indexes: true) et redémarrer le serveur : ils restent sur disque et libèrent la mémoire vive."
+
+// formatRAM renders a byte count for a chat reply.
+func formatRAM(n int64) string {
+	if n < 0 {
+		n = 0
+	}
+	const (
+		ki = 1024
+		mi = 1024 * ki
+		gi = 1024 * mi
+	)
+	switch {
+	case n >= gi:
+		return fmt.Sprintf("%.1f Gio", float64(n)/float64(gi))
+	case n >= mi:
+		return fmt.Sprintf("%.1f Mio", float64(n)/float64(mi))
+	case n >= ki:
+		return fmt.Sprintf("%.1f Kio", float64(n)/float64(ki))
+	default:
+		return fmt.Sprintf("%d octets", n)
+	}
+}
+
+// botIndexMemory adds the moderator-only available RAM and the file-index footprint.
+// Near the index budget, and only while indexes are still kept in memory,
+// it adds the permanent-index reminder.
+func (s *Server) botIndexMemory() string {
+	level, pct, indexUsed, _ := s.indexUse()
+	total := readTotalRAM()
+	avail := readAvailableRAM()
+	var b strings.Builder
+	switch {
+	case total > 0 && avail >= 0 && total >= avail:
+		fmt.Fprintf(&b, "Mémoire vive disponible : %s", formatRAM(avail))
+	case avail >= 0:
+		fmt.Fprintf(&b, "Mémoire vive disponible : %s", formatRAM(avail))
+	default:
+		b.WriteString("Mémoire vive disponible : quantité inconnue.")
+	}
+	if indexUsed > 0 {
+		fmt.Fprintf(&b, "\nIndex de fichiers : %s en mémoire", formatRAM(indexUsed))
+		if total > avail {
+			machineUsed := total - avail
+			if machineUsed > 0 {
+				fmt.Fprintf(&b, " (%d %% de la mémoire utilisée)", int(indexUsed*100/machineUsed))
+			}
+		}
+		b.WriteString(".")
+		switch level {
+		case "full":
+			fmt.Fprintf(&b, " Limite atteinte (%d %%). Les nouveaux envois sont refusés.", pct)
+		case "high":
+			fmt.Fprintf(&b, " On s'approche de la limite (%d %%).", pct)
+		}
+		if !s.persistIndexes && (level == "high" || level == "full") {
+			b.WriteString(indexPersistHint)
+		}
+	} else if s.persistIndexes {
+		b.WriteString("\nIndex de fichiers : sur disque, pas en mémoire vive.")
+	} else {
+		b.WriteString("\nIndex de fichiers : aucun en mémoire vive.")
+	}
+	return b.String()
+}
+
+// botPeers lists who is online. Each line adds the version that peer announced.
+// An empty claim is shown as unknown. The text is not a proof of the binary.
+func (s *Server) botPeers(cid string) string {
+	s.mu.RLock()
+	c, ok := s.communities[cid]
+	s.mu.RUnlock()
+	if !ok {
+		return "Aucune communauté active ou aucun pair en ligne."
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if len(c.peers) == 0 {
+		return "Aucun pair en ligne pour le moment."
+	}
+	var b strings.Builder
+	b.WriteString("Pairs en ligne :\n")
+	for id, p := range c.peers {
+		ver := p.Version
+		if ver == "" {
+			ver = "unknown"
+		}
+		short := id
+		if len(short) > 8 {
+			short = short[:8]
+		}
+		if p.Name != "" {
+			fmt.Fprintf(&b, "- %s (%s) @ %s (vu il y a %ds) version %s\n", p.Name, short, p.Endpoint, time.Now().Unix()-p.LastSeen, ver)
+		} else {
+			fmt.Fprintf(&b, "- %s @ %s (vu il y a %ds) version %s\n", short, p.Endpoint, time.Now().Unix()-p.LastSeen, ver)
+		}
+	}
+	return b.String()
+}
+
+// botDiag describes this peer's presence and how fresh the other heartbeats are.
+// A heartbeat older than diagStaleSeconds is counted as late. The client adds
+// the measured server latency and the direct or relay links.
+func (s *Server) botDiag(cid, peerID string) string {
+	s.mu.RLock()
+	c, ok := s.communities[cid]
+	s.mu.RUnlock()
+	if !ok {
+		return "Diagnostic : ta communauté n'a pas encore de présence enregistrée. Vérifie le secret et que le serveur est joignable."
+	}
+	c.mu.RLock()
+	p, exists := c.peers[peerID]
+	now := time.Now().Unix()
+	fresh, late := 0, 0
+	for _, peer := range c.peers {
+		if peer.LastSeen <= 0 || now-peer.LastSeen > diagStaleSeconds {
+			late++
+			continue
+		}
+		fresh++
+	}
+	c.mu.RUnlock()
+	if !exists {
+		return "Diagnostic : tu n'apparais pas dans la liste des pairs. Le heartbeat fonctionne-t-il ? Vérifie l'URL du serveur et le secret de communauté."
+	}
+	age := now - p.LastSeen
+	if p.LastSeen <= 0 {
+		age = -1
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Diagnostic : tu es enregistré (%s).\n", p.Endpoint)
+	if age < 0 {
+		b.WriteString("Ton dernier signal : instant inconnu.\n")
+	} else {
+		fmt.Fprintf(&b, "Ton dernier signal : il y a %d s.\n", age)
+		if age > diagStaleSeconds {
+			b.WriteString("Ce signal est en retard par rapport au rythme habituel (environ 4 s).\n")
+		}
+	}
+	fmt.Fprintf(&b, "Présences : %d récente(s), %d en retard (plus de %d s).", fresh, late, diagStaleSeconds)
+	return b.String()
+}
+
+// diagStaleSeconds is how long a heartbeat may sit before /diag calls it late.
+// Clients refresh presence about every 4 seconds.
+const diagStaleSeconds int64 = 15
+
+// callOllama asks the configured model for one reply.
+func (s *Server) callOllama(cid, peerID, msg string, hist []string, profile string) (string, error) {
+	var history string
+	for _, h := range hist {
+		history += h + "\n"
+	}
+	short := cid
+	if len(cid) > 8 {
+		short = cid[:8]
+	}
+	// The sections are chosen here, next to the model call, and sent whole.
+	// A client cannot substitute another text. Only the member guides are
+	// eligible, plus the moderator guide when this peer moderates the community.
+	prompt := bot.BuildPrompt(short, history, msg, guides.Excerpt(msg, s.isCreator(cid, peerID)))
+	model := s.ollama
+	if profile == "expert" {
+		model = s.ollamaExpert
+	}
+	if model == nil || !model.Enabled() {
+		return "", fmt.Errorf("requested model profile is unavailable")
+	}
+	if profile == "expert" {
+		return model.GenerateLong(prompt)
+	}
+	return model.Generate(prompt)
+}
+
+// callOllamaStream sends a contextual prompt to the selected model and relays its fragments.
+func (s *Server) callOllamaStream(ctx context.Context, cid, peerID, msg string, hist []string, profile string, onChunk func(string) error) (string, error) {
+	var history strings.Builder
+	for _, line := range hist {
+		history.WriteString(line)
+		history.WriteByte('\n')
+	}
+	short := cid
+	if len(short) > 8 {
+		short = short[:8]
+	}
+	prompt := bot.BuildPrompt(short, history.String(), msg, guides.Excerpt(msg, s.isCreator(cid, peerID)))
+	model := s.ollama
+	if profile == "expert" {
+		model = s.ollamaExpert
+	}
+	if model == nil || !model.Enabled() {
+		return "", fmt.Errorf("requested model profile is unavailable")
+	}
+	if profile == "expert" {
+		return model.GenerateLongStreamContext(ctx, prompt, onChunk)
+	}
+	return model.GenerateStreamContext(ctx, prompt, onChunk)
+}

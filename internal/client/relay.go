@@ -1,12 +1,10 @@
 package client
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"time"
 
 	"f2f/internal/protocol"
 	"f2f/internal/session"
@@ -20,21 +18,19 @@ func RelayMessage(serverURL, communityID, secret, to, payload string, id *protoc
 		return err
 	}
 	payload = base64.StdEncoding.EncodeToString(ciphertext)
-	ts := time.Now().Unix()
-	pubB64 := base64.StdEncoding.EncodeToString(id.PublicKey)
-	sig := id.Sign(communityID, id.ID, ts, []byte(payload))
+	st := SignStamp(communityID, payload, id)
 
 	body := map[string]any{
 		"community_id": communityID,
 		"from":         id.ID,
 		"to":           to,
 		"payload":      payload,
-		"timestamp":    ts,
-		"signature":    base64.StdEncoding.EncodeToString(sig),
-		"public_key":   pubB64,
+		"timestamp":    st.Timestamp,
+		"signature":    st.Signature,
+		"public_key":   st.PublicKey,
 	}
 	b, _ := json.Marshal(body)
-	resp, err := http.Post(serverURL+"/v1/relay", "application/json", bytes.NewReader(b))
+	resp, err := PostJSON(serverURL+"/v1/relay", b)
 	if err != nil {
 		return err
 	}

@@ -1,0 +1,170 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
+	"strings"
+
+	"f2f/internal/bot"
+	"f2f/internal/protocol"
+)
+
+type Config struct {
+	Listen              string   `json:"listen"`
+	DB                  string   `json:"db"`
+	OllamaURL           string   `json:"ollama_url"`
+	OllamaModel         string   `json:"ollama_model"`
+	OllamaExpertModel   string   `json:"ollama_expert_model,omitempty"`
+	OllamaDecisionModel string   `json:"ollama_decision_model,omitempty"`
+	ModLevel            string   `json:"mod_level"`
+	ModPrompt           string   `json:"mod_prompt"`
+	IndexTTLHours       int      `json:"index_ttl_hours"`
+	MaxClients          int      `json:"max_clients"` // clients, and therefore indexes, allowed in one community
+	AllowCreate         bool     `json:"allow_create"`
+	ReviewReported      bool     `json:"review_reported"`
+	FilterWords         bool     `json:"filter_words"` // chat word lists; preset true, so only an explicit false turns them off
+	AllowPrivate        bool     `json:"allow_private"`
+	PersistIndexes      bool     `json:"persist_indexes"` // default false (in-memory preferred)
+	Blocklist           string   `json:"blocklist"`
+	Blocklists          []string `json:"blocklists"`
+	IPWhitelist         []string `json:"ip_whitelist,omitempty"`
+	AutoBluetackL1      bool     `json:"auto_bluetack_level1"`
+	Terms               string   `json:"terms"` // public terms; omitted uses defaultTerms, empty disables them
+	ProxyToken          string   `json:"proxy_token,omitempty"`
+	ClientPorts         []string `json:"client_ports,omitempty"` // peer ports clients may use; empty means any
+}
+
+// loadConfig reads the server JSON, or returns the defaults when the path is empty.
+func loadConfig(path string) Config {
+	cfg := Config{
+		Listen:         ":8080",
+		DB:             "f2f.db",
+		OllamaModel:    "ministral-3:3b",
+		IndexTTLHours:  defaultIndexTTLHours,
+		MaxClients:     defaultMaxClients,
+		ModPrompt:      "Refuse only explicit sex, violence, threats, and hate. Everything else is allowed, including announcements and jokes.",
+		AutoBluetackL1: false, // off by default (air-gap friendly)
+		Terms:          defaultTerms,
+		FilterWords:    true, // omitted key stays on; "filter_words": false is the off switch
+	}
+	if path == "" {
+		return cfg
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		log.Printf("config %s: %v (using defaults)", path, err)
+		return cfg
+	}
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		log.Printf("config parse: %v (using defaults)", err)
+		return cfg
+	}
+	expandConfigPaths(&cfg)
+	log.Printf("loaded config from %s", path)
+	return cfg
+}
+
+// configBanner is the rule that opens and closes the startup configuration block.
+// The two lines have the same width so the block stays visible among the other logs.
+const configBanner = "================ configuration ================"
+
+// logStartupConfig prints the settings that change how this process behaves,
+// between two rules so the block is not mixed with the other startup lines.
+// The Ollama endpoint, including whether it answers, is part of that block.
+// The moderation prompt and the terms text are left out. Each extra blocklist URL is already logged when it loads.
+// termsTooLong is true when the configured text exceeded the cap and was dropped.
+// It returns true when the configured model is ready.
+func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, termsTooLong bool) bool {
+	if mod == "" {
+		mod = "off"
+	}
+	create := "disabled"
+	if cfg.AllowCreate {
+		create = "allowed"
+	}
+	review := "off"
+	if cfg.ReviewReported {
+		review = "on"
+	}
+	private := "blocked"
+	if cfg.AllowPrivate {
+		private = "allowed"
+	}
+	indexes := "in memory, up to half the available RAM"
+	if cfg.PersistIndexes {
+		indexes = "on disk"
+	}
+	block := strings.TrimSpace(cfg.Blocklist)
+	if block == "" {
+		block = "none"
+	}
+	level1 := "off"
+	if cfg.AutoBluetackL1 {
+		level1 = "on"
+	}
+	// off evaluates nothing. Any other level asks Ollama when an endpoint is
+	// configured, and otherwise matches a short keyword list.
+	moderation := "text moderation " + mod
+	if mod != "off" {
+		via := "keywords"
+		if c != nil && c.Enabled() {
+			via = "ollama"
+		}
+		moderation += " via " + via
+	}
+	log.Println(configBanner)
+	log.Printf("[config] listen %s", cfg.Listen)
+	forwarded := "off"
+	if strings.TrimSpace(cfg.ProxyToken) != "" {
+		forwarded = "on for the local reverse proxy"
+	}
+	log.Printf("[config] forwarded client IP %s", forwarded)
+	log.Printf("[config] database %s", cfg.DB)
+	log.Printf("[config] metrics %s.metrics", cfg.DB)
+	log.Printf("[config] %s", moderation)
+	log.Printf("[config] community creation %s", create)
+	log.Printf("[config] reported-wall review %s", review)
+	words := "off"
+	if cfg.FilterWords {
+		words = "on"
+	}
+	log.Printf("[config] word filter %s", words)
+	log.Printf("[config] private ranges %s", private)
+	clientPorts, _ := protocol.ParsePortRanges(cfg.ClientPorts)
+	log.Printf("[config] client ports %s", protocol.FormatPortRanges(clientPorts))
+	log.Printf("[config] file indexes %s, %d per community", indexes, maxClients)
+	log.Printf("[config] server index expiry %d hours", cfg.IndexTTLHours)
+	log.Printf("[config] local blocklist %s", block)
+	log.Printf("[config] extra blocklists %d", len(cfg.Blocklists))
+	whitelist := "off"
+	if len(cfg.IPWhitelist) > 0 {
+		whitelist = fmt.Sprintf("on (%d ranges)", len(cfg.IPWhitelist))
+	}
+	log.Printf("[config] IP whitelist %s", whitelist)
+	log.Printf("[config] bluetack level1 %s", level1)
+	terms := "none"
+	if termsTooLong {
+		terms = "too long, ignored"
+	} else if cfg.Terms != "" {
+		terms = "set"
+	}
+	log.Printf("[config] terms %s", terms)
+	up := logOllamaStartup(c)
+	expertModel := strings.TrimSpace(cfg.OllamaExpertModel)
+	defaultModel := strings.TrimSpace(cfg.OllamaModel)
+	if defaultModel == "" {
+		defaultModel = "ministral-3:3b"
+	}
+	switch {
+	case expertModel == "" || expertModel == defaultModel:
+		log.Printf("[config] ollama expert model disabled")
+	case c == nil || !c.Enabled():
+		log.Printf("[config] ollama expert model configured but ollama is disabled (%s)", expertModel)
+	default:
+		log.Printf("[config] ollama expert model configured (%s)", expertModel)
+	}
+	log.Println(strings.Repeat("=", len(configBanner)))
+	return up
+}

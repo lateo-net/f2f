@@ -199,3 +199,13 @@ func (s *Store) ListWallRecords(cid string) (tip string, recs []WallRecord, err 
 	}
 	return tip, recs, rows.Err()
 }
+
+// LoadWall returns the encrypted wall, or nil when this community has none yet.
+func (s *Store) LoadWall(cid string) ([]byte, error) {
+	var blob []byte
+	err := s.db.QueryRow(`SELECT blob FROM walls WHERE community_id = ?`, cid).Scan(&blob)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return blob, err
+}

@@ -33,8 +33,9 @@ func TestFileIndexUpdatedAtReadsTheReceiptTime(t *testing.T) {
 	if err != nil || ts != 0 {
 		t.Fatalf("missing %d %v", ts, err)
 	}
-	if err := s.SaveFileIndex("c", "p", []byte{1, 2, 3}); err != nil {
-		t.Fatal(err)
+	ok, err := s.PutFileIndex("c", "p", []byte{1, 2, 3}, 4)
+	if err != nil || !ok {
+		t.Fatalf("put index ok %v err %v", ok, err)
 	}
 	ts, err = s.FileIndexUpdatedAt("c", "p")
 	if err != nil || ts <= 0 {
@@ -86,12 +87,12 @@ func TestIndexWriteProceedsDuringRead(t *testing.T) {
 	if _, err := s.PutFileIndex("c", "p2", blob, 4); err != nil {
 		t.Fatal(err)
 	}
-	n, err := s.CountFileIndexes("c")
+	loaded, err := s.LoadFileIndexes("c")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 2 {
-		t.Fatalf("stored %d indexes", n)
+	if len(loaded) != 2 {
+		t.Fatalf("stored %d indexes", len(loaded))
 	}
 }
 
@@ -125,13 +126,6 @@ func TestPutFileIndexKeepsTheClientCap(t *testing.T) {
 	if accepted.Load() != 1 {
 		t.Fatalf("accepted %d indexes", accepted.Load())
 	}
-	count, err := s.CountFileIndexes("c")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if count != 1 {
-		t.Fatalf("stored %d indexes", count)
-	}
 	loaded, err := s.LoadFileIndexes("c")
 	if err != nil {
 		t.Fatal(err)
@@ -147,9 +141,9 @@ func TestPutFileIndexKeepsTheClientCap(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("replace ok %v err %v", ok, err)
 	}
-	count, err = s.CountFileIndexes("c")
-	if err != nil || count != 1 {
-		t.Fatalf("after replace stored %d err %v", count, err)
+	loaded, err = s.LoadFileIndexes("c")
+	if err != nil || len(loaded) != 1 {
+		t.Fatalf("after replace stored %d err %v", len(loaded), err)
 	}
 }
 

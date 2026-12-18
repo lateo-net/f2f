@@ -68,12 +68,6 @@ func TestBotMemoryReservedToCreator(t *testing.T) {
 			"cid": {creator: "alice"},
 		},
 	}
-	if got := s.botMemoryReport("cid", "bob"); got != "Cette information est réservée au modérateur de la communauté." {
-		t.Fatalf("member reply: %q", got)
-	}
-	if got := s.botMemoryReport("cid", "alice"); !strings.Contains(got, "Mémoire vive") || !strings.Contains(got, "Index de fichiers") {
-		t.Fatalf("creator reply: %q", got)
-	}
 	status := s.handleBotMessage("cid", "alice", "/status", "")
 	if !strings.Contains(status, "Serveur OK") || !strings.Contains(status, "Mémoire vive") {
 		t.Fatalf("creator status: %q", status)
@@ -275,7 +269,7 @@ func TestIsCreatorUsesStoredRow(t *testing.T) {
 	if s.isCreator("cid", "bob") {
 		t.Fatal("another peer is not the creator")
 	}
-	if got := s.botMemoryReport("cid", "alice"); !strings.Contains(got, "Mémoire vive") {
+	if got := s.handleBotMessage("cid", "alice", "/status", ""); !strings.Contains(got, "Mémoire vive") {
 		t.Fatalf("creator reply: %q", got)
 	}
 }
@@ -342,8 +336,9 @@ func TestLeaveOpensClaimAndTransfer(t *testing.T) {
 	if err := st.SetCreator(cid, alice); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SaveFileIndex(cid, alice, []byte("idx")); err != nil {
-		t.Fatal(err)
+	ok, err := st.PutFileIndex(cid, alice, []byte("idx"), 8)
+	if err != nil || !ok {
+		t.Fatalf("put index ok %v err %v", ok, err)
 	}
 	s := &Server{store: st, communities: map[string]*Community{}}
 	c := s.getOrCreate(cid)
@@ -395,9 +390,9 @@ func TestLeaveOpensClaimAndTransfer(t *testing.T) {
 	if s.indexBytes != 0 {
 		t.Fatalf("index bytes after the owner leaves: %d", s.indexBytes)
 	}
-	has, err := st.HasFileIndex(cid, alice)
-	if err != nil || has {
-		t.Fatalf("stored index should be gone: has=%v err=%v", has, err)
+	got, err := st.FileIndex(cid, alice)
+	if err != nil || got != nil {
+		t.Fatalf("stored index should be gone: blob=%q err=%v", got, err)
 	}
 }
 
@@ -509,8 +504,9 @@ func TestSameIndexRefreshesTimeWithoutCopying(t *testing.T) {
 	}
 	defer st.Close()
 	disk := &Server{store: st, persistIndexes: true}
-	if err := st.SaveFileIndex("cid", "peer", blob); err != nil {
-		t.Fatal(err)
+	ok, err := st.PutFileIndex("cid", "peer", blob, 8)
+	if err != nil || !ok {
+		t.Fatalf("put index ok %v err %v", ok, err)
 	}
 	if !disk.sameIndex(nil, "cid", "peer", blob) {
 		t.Fatal("stored bytes should match")

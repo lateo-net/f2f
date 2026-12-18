@@ -40,7 +40,6 @@ func TestWallPostFlag(t *testing.T) {
 		store:       st,
 		communities: map[string]*Community{},
 		lockouts:    map[string]*lockout{},
-		peerScore:   map[string]int{},
 	}
 	if rec := postWallFlag(s, cid, member, true); rec.Code != http.StatusForbidden {
 		t.Fatalf("member: %d %s", rec.Code, rec.Body.String())

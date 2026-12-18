@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"time"
 
 	"f2f/internal/protocol"
 	"f2f/internal/storage"
@@ -133,12 +134,18 @@ func (s *Server) legacyWall(cid string) []byte {
 	if cid == "" {
 		return nil
 	}
-	c := s.getOrCreate(cid)
-	c.mu.RLock()
-	blob := c.wall
-	c.mu.RUnlock()
-	if len(blob) > 0 || s.store == nil {
-		return blob
+	// A wall read must not create an in-memory community. Presence is the only join path.
+	c := s.existingCommunity(cid)
+	if c != nil {
+		c.mu.RLock()
+		blob := c.wall
+		c.mu.RUnlock()
+		if len(blob) > 0 {
+			return blob
+		}
+	}
+	if s.store == nil {
+		return nil
 	}
 	stored, err := s.store.LoadWall(cid)
 	if err != nil {
@@ -148,13 +155,15 @@ func (s *Server) legacyWall(cid string) []byte {
 	if len(stored) == 0 {
 		return nil
 	}
-	c.mu.Lock()
-	if len(c.wall) == 0 {
-		c.wall = stored
+	if c != nil {
+		c.mu.Lock()
+		if len(c.wall) == 0 {
+			c.wall = stored
+		}
+		stored = c.wall
+		c.mu.Unlock()
 	}
-	blob = c.wall
-	c.mu.Unlock()
-	return blob
+	return stored
 }
 
 // postWallRecord verifies one signed append or drop and writes it outside the community lock.
@@ -219,7 +228,7 @@ func (s *Server) postWallRecord(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	if !protocol.Verify(pub, req.CommunityID, req.PeerID, req.Timestamp, payload, sig) || !samePeer(pub, req.PeerID) {
+	if !signedPeer(pub, req.CommunityID, req.PeerID, req.Timestamp, payload, sig) {
 		s.rejectSig(w, r, req.CommunityID)
 		return
 	}
@@ -346,4 +355,71 @@ func (s *Server) dropWallRecord(w http.ResponseWriter, cid, peerID, hash string)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"hash": hash, "tip": tip})
+}
+
+// wallFetch remembers recent GET /v1/wall times for one address and community.
+type wallFetch struct {
+	at     []time.Time
+	logged time.Time
+	spamAt time.Time
+}
+
+// wallFetchLimit is how many reloads of one community from one address
+// fit in a minute before the server calls it spam. A client asks about
+// twice a minute, so this still leaves room for a few older-page clicks.
+const wallFetchLimit = 12
+
+// noteWallFetch counts a wall reload.
+// One line per minute records that this address read this community, with the count.
+// Past wallFetchLimit the line says spam, still at most once a minute.
+// The ciphertext is never included.
+func (s *Server) noteWallFetch(cid, ip string) {
+	const window = time.Minute
+	now := time.Now()
+	key := ip + "|" + cid
+	s.mu.Lock()
+	if s.wallFetches == nil {
+		s.wallFetches = map[string]*wallFetch{}
+	}
+	f := s.wallFetches[key]
+	if f == nil {
+		f = &wallFetch{}
+		s.wallFetches[key] = f
+	}
+	cut := now.Add(-window)
+	kept := f.at[:0]
+	for _, t := range f.at {
+		if t.After(cut) {
+			kept = append(kept, t)
+		}
+	}
+	f.at = append(kept, now)
+	n := len(f.at)
+	spam := n > wallFetchLimit && (f.spamAt.IsZero() || now.Sub(f.spamAt) >= window)
+	routine := !spam && (f.logged.IsZero() || now.Sub(f.logged) >= window)
+	if spam {
+		f.spamAt = now
+		f.logged = now
+	} else if routine {
+		f.logged = now
+	}
+	if len(s.wallFetches) > 2048 {
+		for k, e := range s.wallFetches {
+			if len(e.at) == 0 || !e.at[len(e.at)-1].After(cut) {
+				delete(s.wallFetches, k)
+			}
+		}
+	}
+	s.mu.Unlock()
+	if spam {
+		log.Printf("wall reload spam %s from %s: %d requests in 1 min", shortID(cid), ip, n)
+		return
+	}
+	if routine {
+		word := "requests"
+		if n == 1 {
+			word = "request"
+		}
+		log.Printf("wall reload %s from %s: %d %s in 1 min", shortID(cid), ip, n, word)
+	}
 }

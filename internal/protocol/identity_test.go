@@ -20,6 +20,38 @@ func TestCommunityIDIsolation(t *testing.T) {
 	}
 }
 
+func TestValidPeerIDAndKeyMatch(t *testing.T) {
+	id, err := NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ValidPeerID(id.ID) || !PeerMatchesKey(id.PublicKey, id.ID) {
+		t.Fatal("fresh identity should match its key")
+	}
+	if ValidPeerID("short") || ValidPeerID("zzzzzzzz") || PeerMatchesKey(id.PublicKey, "abcdabcd") {
+		t.Fatal("a foreign or non-hex id was accepted")
+	}
+	again, err := IdentityFromPrivate(id.PrivateKey)
+	if err != nil || again.ID != id.ID {
+		t.Fatalf("rebuild %v %v", again, err)
+	}
+}
+
+func TestModerationPayload(t *testing.T) {
+	if !ValidModLevel("censor") || ValidModLevel("drop") {
+		t.Fatal("level allowlist")
+	}
+	if ModRank("ban") <= ModRank("warn") {
+		t.Fatal("rank")
+	}
+	if ModSignPayload("warn", "règle") != "warn\nrègle" {
+		t.Fatal("payload")
+	}
+	if MaxModPromptRunes != 2048 {
+		t.Fatal("prompt cap")
+	}
+}
+
 func TestSignVerify(t *testing.T) {
 	id, err := NewPeerIdentity()
 	if err != nil {

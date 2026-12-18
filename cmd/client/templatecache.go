@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"f2f/internal/protocol"
 	"f2f/internal/templates"
 )
 
@@ -496,4 +498,315 @@ func (c *Client) ensureTemplateAvailable(id string) bool {
 		return false
 	}
 	return true
+}
+
+// templateCSS returns the extra stylesheet for the selected appearance.
+// light is the page itself. dark is the built-in skin. An uploaded theme
+// already retrieved is applied from the local copy, so choosing it does not
+// download the stylesheet again. The server is asked only when that copy is
+// missing. The download is then stored. A theme the server says is gone is
+// not applied. A later list or revision read drops a local copy the server
+// no longer has.
+func (c *Client) templateCSS(server, id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" || id == "light" {
+		return ""
+	}
+	if b, ok := templates.Lookup(id); ok {
+		return escapeTemplateCSS(b.CSS)
+	}
+	if cached, ok := loadCachedTemplate(id); ok {
+		return escapeTemplateCSS(cached.CSS)
+	}
+	tpl, code, err := c.fetchRemoteTemplate(server, id)
+	if err == nil && code == http.StatusOK {
+		if storeErr := storeCachedTemplate(id, tpl.Name, tpl.CSS, ""); storeErr != nil {
+			log.Printf("template cache: %v", storeErr)
+			if _, clean, sanErr := templates.Sanitize("", tpl.CSS); sanErr == nil {
+				return escapeTemplateCSS(clean)
+			}
+			return ""
+		}
+		if cached, ok := loadCachedTemplate(id); ok {
+			return escapeTemplateCSS(cached.CSS)
+		}
+		return ""
+	}
+	if code == http.StatusNotFound {
+		dropCachedTemplate(id)
+		return ""
+	}
+	return ""
+}
+
+// handleTemplateList returns the appearances the server offers.
+// light and dark are always included. When the server cannot be reached,
+// themes this client already retrieved stay in the list.
+func (c *Client) handleTemplateList(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "GET only", http.StatusMethodNotAllowed)
+		return
+	}
+	fromServer := false
+	var remote []map[string]string
+	history := map[string][]templates.Upload{}
+	reported := []string{}
+	themeReports := []templateReportLine{}
+	c.mu.RLock()
+	server := strings.TrimRight(c.config.ServerURL, "/")
+	moderator := c.moderator
+	c.mu.RUnlock()
+	if server != "" {
+		c.noteTemplateListRequest()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server+"/v1/templates", nil)
+		if err == nil {
+			if resp, err := httpClient.Do(req); err == nil {
+				defer resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					var body struct {
+						Templates []map[string]string `json:"templates"`
+						History   json.RawMessage     `json:"history"`
+						Reported  []string            `json:"reported"`
+					}
+					// The list is names, upload lines, and reported theme ids.
+					// A bound stops a huge body from being kept for the tooltip.
+					if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body) == nil {
+						remote = body.Templates
+						history = clipTemplateHistory(body.History)
+						reported = clipReportedIDs(body.Reported)
+						fromServer = true
+					}
+				}
+			}
+		}
+	}
+	if !fromServer {
+		remote = listCachedTemplates()
+	}
+	shown, replace := templates.Collapse(remote)
+	if fromServer {
+		c.askTemplateDrops(server, replace)
+		c.rememberListedTemplates(server, shown)
+		themeReports = c.fetchTemplateReports(server, moderator)
+	}
+	if themeReports == nil {
+		themeReports = []templateReportLine{}
+	}
+	merged := templates.Merge(shown)
+	for i := range merged {
+		merged[i]["name"] = templates.CapitalizeName(merged[i]["name"])
+		// Only a signed peer id is the user who uploaded the theme.
+		if !templateUploaderID(merged[i]["uploader"]) {
+			merged[i]["uploader"] = ""
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{
+		"templates":     merged,
+		"from_server":   fromServer,
+		"replaced":      replace,
+		"history":       history,
+		"reported":      reported,
+		"theme_reports": themeReports,
+	})
+}
+
+// clipTemplateHistory keeps the last uploads of each theme name.
+// A line is the template id, the time, and add or update. A stylesheet is
+// never accepted here. A list of bare times has no id, so it is dropped.
+func clipTemplateHistory(raw json.RawMessage) map[string][]templates.Upload {
+	out := map[string][]templates.Upload{}
+	if len(raw) == 0 || string(raw) == "null" {
+		return out
+	}
+	var objects map[string][]templates.Upload
+	if json.Unmarshal(raw, &objects) != nil {
+		return out
+	}
+	names := make([]string, 0, len(objects))
+	for name := range objects {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if len(out) >= 256 {
+			break
+		}
+		label := templates.CapitalizeName(name)
+		if label == "" || len(label) > 200 {
+			continue
+		}
+		var kept []templates.Upload
+		for _, row := range objects[name] {
+			if !templates.ValidTemplateID(row.ID) || !templates.ValidUploadOp(row.Op) || row.At <= 0 || row.At > 4_000_000_000 {
+				continue
+			}
+			kept = append(kept, templates.Upload{ID: row.ID, At: row.At, Op: row.Op})
+			if len(kept) >= templates.TemplateHistoryCap {
+				break
+			}
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		out[label] = kept
+	}
+	return out
+}
+
+// askTemplateDrops tells the server to delete older copies of one theme name.
+// The same set is sent once. When the selected appearance is one of those
+// older copies, the selection moves to the copy that is kept.
+func (c *Client) askTemplateDrops(server string, replace map[string]string) {
+	if len(replace) == 0 || server == "" {
+		return
+	}
+	ids := make([]string, 0, len(replace))
+	for id := range replace {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	key := strings.Join(ids, ",")
+	c.mu.Lock()
+	if c.templateDropKey == key {
+		c.mu.Unlock()
+		return
+	}
+	needSave := false
+	if keep, ok := replace[c.config.TemplateID]; ok && keep != "" && keep != c.config.TemplateID {
+		c.config.TemplateID = keep
+		needSave = true
+	}
+	c.mu.Unlock()
+	if needSave {
+		if err := c.saveConfig(); err != nil {
+			log.Printf("template selection: %v", err)
+		}
+	}
+	body, err := json.Marshal(map[string]any{"drop": ids})
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server+"/v1/templates/drop", bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		log.Printf("template drop: %v", err)
+		return
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode == http.StatusTooManyRequests {
+		log.Printf("template drop: %s", resp.Status)
+		return
+	}
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("template drop: %s", resp.Status)
+	}
+	c.mu.Lock()
+	c.templateDropKey = key
+	c.mu.Unlock()
+}
+
+// handleSetTemplate stores the optional appearance id.
+// An uploaded theme is accepted when this client already has its stylesheet,
+// or when the server can still provide it. A missing server does not block
+// a theme that was already retrieved.
+func (c *Client) handleSetTemplate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := decodeJSON(r, 1024, &req); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	id := strings.TrimSpace(req.ID)
+	if id == "" {
+		id = "light"
+	}
+	if id != "light" && id != "dark" && !templates.ValidTemplateID(id) {
+		http.Error(w, "identifiant invalide", http.StatusBadRequest)
+		return
+	}
+	if !c.ensureTemplateAvailable(id) {
+		http.Error(w, "thème indisponible", http.StatusConflict)
+		return
+	}
+	c.mu.Lock()
+	c.config.TemplateID = id
+	c.mu.Unlock()
+	if err := c.saveConfig(); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleUploadTemplate sends one archive to the server.
+func (c *Client) handleUploadTemplate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := r.ParseMultipartForm(2 << 20); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	file, _, err := r.FormFile("archive")
+	if err != nil {
+		http.Error(w, "missing archive", http.StatusBadRequest)
+		return
+	}
+	defer file.Close()
+	name := templates.CapitalizeName(r.FormValue("name"))
+	if name == "" {
+		name = "Custom"
+	}
+	// forward to server (server will extract + sanitize)
+	data, _ := io.ReadAll(file)
+	html, css, err := templates.ExtractTemplate(data)
+	if err != nil {
+		http.Error(w, "archive rejected: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	// The signature names this client as the user who uploaded the theme.
+	// author stays unset: that field is a free label, not this user.
+	payload := map[string]any{
+		"name": name,
+		"html": html,
+		"css":  css,
+	}
+	if c.identity != nil {
+		peer, pub, sig, ts := c.signTemplate(protocol.TemplateUploadPayload(templates.ID(name, html)))
+		payload["peer_id"] = peer
+		payload["public_key"] = pub
+		payload["signature"] = sig
+		payload["timestamp"] = ts
+	}
+	jb, _ := json.Marshal(payload)
+	resp, err := httpClient.Post(c.config.ServerURL+"/v1/templates", "application/json", bytes.NewReader(jb))
+	if err != nil {
+		http.Error(w, "server unreachable", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	// An accepted upload is kept here so this theme can be chosen again
+	// if the server later stops answering.
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if err := storeCachedTemplate(templates.ID(name, html), name, css, ""); err != nil {
+			log.Printf("template cache: %v", err)
+		}
+	}
+	io.Copy(w, resp.Body)
 }

@@ -45,7 +45,6 @@ func TestCommunityModPrompt(t *testing.T) {
 		store:       st,
 		communities: map[string]*Community{},
 		lockouts:    map[string]*lockout{},
-		peerScore:   map[string]int{},
 	}
 	var buf bytes.Buffer
 	log.SetOutput(&buf)

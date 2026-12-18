@@ -1,36 +1,33 @@
 package client
 
 import (
-	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
-	"time"
 
 	"f2f/internal/protocol"
 )
 
 // Moderate asks the server to apply a signed moderation action. Only the creator can succeed.
 func Moderate(serverURL, communityID, action, target string, id *protocol.PeerIdentity) error {
-	ts := time.Now().Unix()
-	pubB64 := base64.StdEncoding.EncodeToString(id.PublicKey)
-	payload := []byte(action + "|" + target)
-	sig := id.Sign(communityID, id.ID, ts, payload)
+	payload := action + "|" + target
+	st := SignStamp(communityID, payload, id)
 
 	body := map[string]any{
 		"community_id": communityID,
 		"peer_id":      id.ID,
 		"target":       target,
 		"action":       action,
-		"timestamp":    ts,
-		"signature":    base64.StdEncoding.EncodeToString(sig),
-		"public_key":   pubB64,
+		"timestamp":    st.Timestamp,
+		"signature":    st.Signature,
+		"public_key":   st.PublicKey,
 	}
 	b, _ := json.Marshal(body)
-	resp, err := http.Post(serverURL+"/v1/mod", "application/json", bytes.NewReader(b))
+	resp, err := PostJSON(serverURL+"/v1/mod", b)
 	if err != nil {
 		return err
 	}
@@ -54,19 +51,17 @@ func Transfer(serverURL, communityID, target string, id *protocol.PeerIdentity) 
 
 // postSigned sends a role action. payload is the exact bytes covered by the signature.
 func postSigned(url, communityID, payload string, id *protocol.PeerIdentity) error {
-	ts := time.Now().Unix()
-	pubB64 := base64.StdEncoding.EncodeToString(id.PublicKey)
-	sig := id.Sign(communityID, id.ID, ts, []byte(payload))
+	st := SignStamp(communityID, payload, id)
 	body := map[string]any{
 		"community_id": communityID,
 		"peer_id":      id.ID,
 		"payload":      payload,
-		"timestamp":    ts,
-		"signature":    base64.StdEncoding.EncodeToString(sig),
-		"public_key":   pubB64,
+		"timestamp":    st.Timestamp,
+		"signature":    st.Signature,
+		"public_key":   st.PublicKey,
 	}
 	b, _ := json.Marshal(body)
-	resp, err := http.Post(url, "application/json", bytes.NewReader(b))
+	resp, err := PostJSON(url, b)
 	if err != nil {
 		return err
 	}
@@ -83,13 +78,28 @@ func postSigned(url, communityID, payload string, id *protocol.PeerIdentity) err
 }
 
 // GetRole returns "creator" or "member" for the current peer in a community.
+// The read is signed with payload "role".
 func GetRole(serverURL, communityID string, id *protocol.PeerIdentity) (string, error) {
-	u := fmt.Sprintf("%s/v1/role?community_id=%s&peer_id=%s", serverURL, communityID, id.ID)
-	resp, err := http.Get(u)
+	st := SignStamp(communityID, "role", id)
+	u, err := url.Parse(strings.TrimRight(serverURL, "/") + "/v1/role")
+	if err != nil {
+		return "", err
+	}
+	q := u.Query()
+	q.Set("community_id", communityID)
+	q.Set("peer_id", id.ID)
+	q.Set("timestamp", strconv.FormatInt(st.Timestamp, 10))
+	q.Set("signature", st.Signature)
+	q.Set("public_key", st.PublicKey)
+	u.RawQuery = q.Encode()
+	resp, err := GetURL(u.String())
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("role failed: %s", resp.Status)
+	}
 	var out struct {
 		Role string `json:"role"`
 	}
