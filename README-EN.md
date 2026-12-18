@@ -18,7 +18,7 @@ Born from nostalgia and inspired by [WASTE](https://waste.sourceforge.net/), but
 
 ```bash
 # Server
-go run ./cmd/server -config examples/f2f-server.json
+go run ./cmd/server -config examples/self-hosted/f2f-server.json
 
 # Client
 go run ./cmd/client -daemon
@@ -38,7 +38,7 @@ The **Ollama** integration (bot) and the **UI template system** are also **exper
 
 Before real production use:
 
-- Use strong secrets (18+ characters)
+- Use strong secrets (24+ characters)
 - Set `allow_private` according to the environment (LAN/air-gap vs Internet)
 - Put a reverse proxy (Nginx/Caddy) with TLS in front
 - Watch logs and `/v1/metrics`
@@ -49,6 +49,7 @@ Before real production use:
 | --- | --- |
 | `docs/PROTOCOL.md` | Protocol, isolation, encryption, endpoints |
 | `docs/INSTALL-SERVER.md` | Server installation + systemd |
+| `docs/SHARED-HOSTING.md` | Shared hosting (Passenger) and setup pitfalls |
 | `docs/INSTALL-CLIENT.md` | Client installation (all OS) |
 | `docs/ADMIN-GUIDE.md` | Admin guide (config, moderation, reverse proxy) |
 | `docs/USER-GUIDE.md` | User guide (secrets, invitations, best practices) |
@@ -57,7 +58,7 @@ Before real production use:
 | `docs/TEMPLATE-GUIDE.md` | UI template creation (global, sanitized) |
 | `docs/BUILD.md` | Build and CI |
 | `docs/TODO.md` | Roadmap |
-| `examples/f2f-server.json` | Server config example |
+| `examples/self-hosted/f2f-server.json` | Server config example |
 
 ## Principles
 

@@ -162,6 +162,10 @@ func (c *Client) judgeWall(communityID, text string) (string, error) {
 	return action, nil
 }
 
+// wallReviewTimeout is how long the client waits for a short wall review.
+// The server cap is 128s; these eight extra seconds cover the trip back.
+const wallReviewTimeout = 136 * time.Second
+
 // askWallReview signs the hash of the prose and reads the action.
 // The call can wait on the model, so it uses its own timeout, longer than the usual server client.
 func (c *Client) askWallReview(server, communityID, prose, purpose string) (string, error) {
@@ -180,14 +184,14 @@ func (c *Client) askWallReview(server, communityID, prose, purpose string) (stri
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), wallReviewTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server+"/v1/moderate-text", bytes.NewReader(b))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: 100 * time.Second}
+	client := &http.Client{Timeout: wallReviewTimeout}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err

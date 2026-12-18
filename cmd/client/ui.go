@@ -271,6 +271,8 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"index_paused":         c.indexPaused.Load(),
 		"nickname":             c.config.Nickname,
 		"avatar":               safeAvatarData(c.config.Avatar),
+		"profiles":             c.profilesForUI(),
+		"profile_rev":          c.profileRev,
 		"bot_avatar":           defaultAvatar(),
 		"moderator":            c.moderator,
 		"ollama":               c.ollamaOn,
@@ -290,6 +292,9 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"persist_chat_outbox":  c.config.PersistChatOutbox,
 		"git_check":            c.gitCheckNote,
 		"max_file_size":        c.config.MaxFileSize,
+		"max_downloads":        transferSlots(c.config.MaxDownloads, defaultMaxDownloads),
+		"max_uploads":          transferSlots(c.config.MaxUploads, defaultMaxUploads),
+		"upload_mbps":          c.config.UploadMBps,
 		"communities":          comms,
 		"hooks":                c.hookState(),
 		"mod_policies":         c.modPolicyState(),
@@ -501,25 +506,59 @@ func (c *Client) handleSetTemplate(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleSettings stores local transfer and pending-chat persistence settings.
+// The upload cap is in mebibytes per second. 0 and -1 mean unlimited.
+// Any other value below 1 MiB/s is refused before anything is saved.
+// The private-file cap is a mebibyte count. A negative count, and a count
+// that would overflow the byte size, are refused the same way.
 func (c *Client) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
 	}
 	var req struct {
-		MaxFileMB         *int64 `json:"max_file_mb"`
-		PersistChatOutbox *bool  `json:"persist_chat_outbox"`
+		MaxFileMB         *int64   `json:"max_file_mb"`
+		PersistChatOutbox *bool    `json:"persist_chat_outbox"`
+		MaxDownloads      *int     `json:"max_downloads"`
+		MaxUploads        *int     `json:"max_uploads"`
+		UploadMBps        *float64 `json:"upload_mbps"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	var uploadMBps int
+	if req.UploadMBps != nil {
+		stored, ok := storedUploadMBps(*req.UploadMBps)
+		if !ok {
+			http.Error(w, "débit montant invalide", http.StatusBadRequest)
+			return
+		}
+		uploadMBps = stored
+	}
+	var maxFile int64
+	if req.MaxFileMB != nil {
+		stored, ok := storedMaxFileBytes(*req.MaxFileMB)
+		if !ok {
+			http.Error(w, "taille invalide", http.StatusBadRequest)
+			return
+		}
+		maxFile = stored
+	}
 	c.mu.Lock()
-	if req.MaxFileMB != nil && *req.MaxFileMB >= 0 {
-		c.config.MaxFileSize = *req.MaxFileMB << 20
+	if req.MaxFileMB != nil {
+		c.config.MaxFileSize = maxFile
 	}
 	if req.PersistChatOutbox != nil {
 		c.config.PersistChatOutbox = *req.PersistChatOutbox
+	}
+	if req.MaxDownloads != nil {
+		c.config.MaxDownloads = storedTransferSlots(*req.MaxDownloads)
+	}
+	if req.MaxUploads != nil {
+		c.config.MaxUploads = storedTransferSlots(*req.MaxUploads)
+	}
+	if req.UploadMBps != nil {
+		c.config.UploadMBps = uploadMBps
 	}
 	c.mu.Unlock()
 	if err := c.saveConfig(); err != nil {
@@ -531,6 +570,10 @@ func (c *Client) handleSettings(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+	}
+	if req.MaxDownloads != nil || req.MaxUploads != nil {
+		c.promoteDownloads()
+		c.promoteUploads()
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -585,7 +628,8 @@ func (c *Client) handlePrepareImage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleAvatar stores a data-URL image shown next to the local peer.
+// handleAvatar stores a small JPEG or PNG shown to connected members.
+// The original file is reduced before it is kept, so a large photo is not sent as-is.
 func (c *Client) handleAvatar(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -594,21 +638,23 @@ func (c *Client) handleAvatar(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Data string `json:"data"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 400000)).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 12<<20)).Decode(&req); err != nil {
 		http.Error(w, "image trop lourde ou illisible", http.StatusBadRequest)
 		return
 	}
-	if !strings.HasPrefix(req.Data, "data:image/") || len(req.Data) > 300000 {
+	next, err := shrinkAvatar(req.Data)
+	if err != nil || next == "" {
 		http.Error(w, "image refusée", http.StatusBadRequest)
 		return
 	}
 	c.mu.Lock()
-	c.config.Avatar = req.Data
+	c.config.Avatar = next
 	c.mu.Unlock()
 	if err := c.saveConfig(); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	go c.announceProfile()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -777,20 +823,32 @@ fieldset.soon { opacity: .45; border: 1px dashed #b9b9b9; border-radius: 8px; }
 .people { background: #f7f8fa; border-right: 1px solid #e1e4ea; overflow: auto; }
 .people h3 { font-size: .85rem; margin: .7rem .8rem .3rem; color: #444; }
 .person, button.pick { box-sizing: border-box; width: 100%; text-align: left; background: transparent; color: inherit; border: none; border-bottom: 1px solid #eceff3; padding: .55rem .8rem; cursor: pointer; }
+.person.known { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; }
 button.pick { border-bottom: none; padding-bottom: .2rem; }
 .person button.pick { display: flex; align-items: center; gap: .55rem; min-width: 0; padding: .2rem 0; }
 .person button.pick span { min-width: 0; }
 .person.active { background: #e7f0fb; }
 .person.active button.pick { background: #e7f0fb; }
 .person small { display: block; color: #555; font-size: .78rem; }
+.bot-person { display: grid; grid-template-columns: 2.5rem max-content max-content max-content minmax(0, 1fr); grid-template-areas: "avatar name llm switch fill" "hint hint hint hint hint"; align-items: center; column-gap: .35rem; row-gap: 0; }
+.bot-avatar-pick { grid-area: avatar; width: auto; padding: 0; margin: .15rem 0; border: 0; background: transparent; cursor: pointer; }
+.bot-name-pick { grid-area: name; padding: .2rem 0; margin: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.bot-name-pick:hover { text-decoration: underline; }
+.bot-person > .llm { grid-area: llm; margin: 0; }
+.bot-list-hint { grid-area: hint; width: 100%; box-sizing: border-box; }
+.bot-model-toggle { --switch-track: #c5cad3; --switch-active: #0b57d0; --switch-knob: #fff; display: inline-flex; flex: 0 0 auto; align-items: center; gap: .4rem; padding: .2rem .35rem; margin: 0; border: 1px solid transparent; border-radius: 999px; background: transparent; color: inherit; font: inherit; font-size: .76rem; font-weight: 600; cursor: pointer; }
+.bot-person .bot-model-toggle { grid-area: switch; }
+.bot-model-toggle:hover { background: rgba(11, 87, 208, .08); }
+.bot-model-toggle:focus-visible { outline: 2px solid var(--switch-active); outline-offset: 2px; }
+.bot-switch { position: relative; display: inline-block; flex: none; width: 2rem; height: 1.15rem; border-radius: 999px; background: var(--switch-track); transition: background .18s ease; }
+.bot-switch i { position: absolute; top: .15rem; left: .15rem; width: .85rem; height: .85rem; border-radius: 50%; background: var(--switch-knob); box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .18s ease; }
+.bot-model-toggle[aria-checked="true"] .bot-switch { background: var(--switch-active); }
+.bot-model-toggle[aria-checked="true"] .bot-switch i { transform: translateX(.85rem); }
 .thread { position: relative; z-index: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.bot-model-choice { padding: .45rem .7rem 0; font-size: .9rem; }
-.bot-model-choice select { margin-left: .5rem; }
 .msgs { flex: 1; overflow: auto; padding: .8rem 1rem; min-height: 0; }
 .msg { display: flex; gap: .6rem; align-items: flex-start; margin: 0 0 .7rem; }
 .msg .body { min-width: 0; flex: 1; }
 .msg .who, .post .who { display: inline-flex; align-items: baseline; gap: .4rem; max-width: 100%; margin: 0 0 .35rem; padding: .12rem .55rem; border: 1px solid #c5ceda; border-radius: 999px; background: #e8edf5; color: #1a2332; font-size: .82rem; font-weight: 650; }
-.delivery-status { color: #586273; font-size: .75rem; font-weight: 450; }
 .msg .who time, .post .who time { font-weight: 450; color: #4d5968; font-size: .78rem; }
 .msg .text { white-space: pre-wrap; word-break: break-word; }
 .msg .text.rich { white-space: normal; }
@@ -809,10 +867,10 @@ button.person { display: flex; align-items: center; gap: .55rem; }
 .llm i { width: .55rem; height: .55rem; border-radius: 50%; background: #9aa0a6; display: inline-block; }
 .llm.on { color: #146c2e; }
 .llm.on i { background: #1b8a3e; }
-.wall-sync { width: .7rem; height: .7rem; border-radius: 50%; display: inline-block; vertical-align: middle; margin: 0 .15rem; background: #9aa0a6; }
-.wall-sync.ok { background: #1b8a3e; }
-.wall-sync.wait { background: #e6a100; }
-.wall-sync.off { background: #c5221f; }
+.wall-sync, .delivery-status { width: .7rem; height: .7rem; border-radius: 50%; display: inline-block; vertical-align: middle; flex: none; margin: 0 .15rem; background: #9aa0a6; }
+.wall-sync.ok, .delivery-status.ok { background: #1b8a3e; }
+.wall-sync.wait, .delivery-status.wait { background: #e6a100; }
+.wall-sync.off, .delivery-status.off { background: #c5221f; }
 .bot-wait { flex: 1 0 100%; display: flex; align-items: center; gap: .45rem; margin: .15rem 0 0; color: #3c4450; font-size: .9rem; }
 .spin { width: .85rem; height: .85rem; box-sizing: border-box; border: 2px solid #c5cad3; border-top-color: #0b57d0; border-radius: 50%; animation: botspin .8s linear infinite; }
 @keyframes botspin { to { transform: rotate(360deg); } }
@@ -941,9 +999,10 @@ ul.plain { padding-left: 1.1rem; }
 <section id="panel-settings" class="panel" hidden>
   <h2><span data-t="tab_settings"></span> <button type="button" class="info" data-tip-key="settings_help">i</button></h2>
   <details class="dropdown" data-section="server">
-    <summary><span data-t="server"></span> <button type="button" class="info" data-tip-key="server_field_help">i</button></summary>
+    <summary><span data-t="server"></span> <button type="button" class="info" data-tip-key="server_zone_help">i</button></summary>
     <div class="dropdown-body">
       <form id="form-server">
+        <label><span data-t="server_address"></span> <button type="button" class="info" data-tip-key="server_field_help">i</button></label>
         <input id="server-url" name="url" style="width:min(100%,420px)">
         <button data-t="update_server"></button>
       </form>
@@ -951,32 +1010,31 @@ ul.plain { padding-left: 1.1rem; }
     </div>
   </details>
   <details class="dropdown" data-section="language">
-    <summary><span data-t="language"></span> <button type="button" class="info" data-tip-key="language_help">i</button></summary>
+    <summary><span data-t="language"></span> <button type="button" class="info" data-tip-key="language_zone_help">i</button></summary>
     <div class="dropdown-body">
-      <form id="form-lang">
-        <select name="lang">
+      <label><span data-t="language"></span> <button type="button" class="info" data-tip-key="language_help">i</button>
+        <select id="lang">
           <option value="fr_FR">Français</option>
           <option value="en_US">English</option>
         </select>
-        <button data-t="save"></button>
-      </form>
+      </label>
     </div>
   </details>
   <details class="dropdown" data-section="template">
     <summary><span data-t="template"></span> <button type="button" class="info" data-tip-key="appearance_help">i</button></summary>
     <div class="dropdown-body">
-      <form id="form-template">
-        <select name="id" id="template-id">
+      <label><span data-t="template"></span> <button type="button" class="info" data-tip-key="template_list_help">i</button>
+        <select id="template-id">
           <option value="light">light</option>
           <option value="dark">dark</option>
         </select>
-        <button data-t="apply"></button>
-      </form>
+      </label>
       <p id="template-status" class="meta"></p>
       <form id="form-archive">
         <input name="tname" data-ph="name" required>
         <input type="file" name="archive" accept=".zip" required>
         <button data-t="template_upload"></button>
+        <button type="button" class="info" data-tip-key="template_archive_help">i</button>
       </form>
     </div>
   </details>
@@ -1004,14 +1062,14 @@ ul.plain { padding-left: 1.1rem; }
         <p id="mod-policy-off" class="help" data-t="mod_policy_no_ollama" hidden></p>
         <p><label><span data-t="mod_community"></span><br>
           <select id="mod-community"></select></label></p>
-        <p><label><span data-t="mod_level"></span><br>
+        <p><label><span data-t="mod_level"></span> <button type="button" class="info" data-tip-key="mod_level_help">i</button><br>
           <select id="mod-level">
             <option value="off" data-t="mod_level_off"></option>
             <option value="warn" data-t="mod_level_warn"></option>
             <option value="censor" data-t="mod_level_censor"></option>
             <option value="ban" data-t="mod_level_ban"></option>
           </select></label></p>
-        <p><label><span data-t="mod_prompt"></span><br>
+        <p><label><span data-t="mod_prompt"></span> <button type="button" class="info" data-tip-key="mod_prompt_help">i</button><br>
           <textarea id="mod-prompt" rows="6" data-ph="mod_prompt_ph"></textarea></label></p>
         <button data-t="save"></button>
       </form>
@@ -1026,10 +1084,11 @@ ul.plain { padding-left: 1.1rem; }
         <ul id="browse-list"></ul>
       </div>
       <div class="row">
-        <label><span data-t="community_optional"></span>
+        <label><span data-t="community_optional"></span> <button type="button" class="info" data-tip-key="share_scope_help">i</button>
           <select id="share-community"></select>
         </label>
         <button type="button" id="browse-share" data-t="browse_share"></button>
+        <button type="button" class="info" data-tip-key="share_folder_help">i</button>
       </div>
       <p id="share-status" class="help"></p>
       <ul id="shared-list" class="plain"></ul>
@@ -1038,14 +1097,18 @@ ul.plain { padding-left: 1.1rem; }
   <details class="dropdown" data-section="downloads">
     <summary><span data-t="download_title"></span> <button type="button" class="info" data-tip-key="download_help">i</button></summary>
     <div class="dropdown-body">
-      <p><span data-t="download_current"></span> <strong id="dl-current"></strong></p>
+      <p><span data-t="download_current"></span> <button type="button" class="info" data-tip-key="download_folder_help">i</button> <strong id="dl-current"></strong></p>
       <div class="browser">
         <p><span data-t="browse_current"></span> <strong id="dl-path"></strong></p>
         <button type="button" class="ghost" id="dl-up" data-t="browse_up"></button>
         <ul id="dl-list"></ul>
       </div>
       <button type="button" id="dl-use" data-t="download_use"></button>
-      <label><input type="checkbox" id="dl-share"> <span data-t="download_share"></span></label>
+      <button type="button" class="info" data-tip-key="download_use_help">i</button>
+      <label><input type="checkbox" id="dl-share"> <span data-t="download_share"></span> <button type="button" class="info" data-tip-key="download_share_help">i</button></label>
+      <label><span data-t="max_downloads"></span> <button type="button" class="info" data-tip-key="max_downloads_help">i</button> <input id="max-downloads" type="number" min="1" max="32" step="1" style="width:70px"></label>
+      <label><span data-t="max_uploads"></span> <button type="button" class="info" data-tip-key="max_uploads_help">i</button> <input id="max-uploads" type="number" min="1" max="32" step="1" style="width:70px"></label>
+      <label><span data-t="upload_mbps"></span> <button type="button" class="info" data-tip-key="upload_mbps_help">i</button> <input id="upload-mbps" type="number" min="-1" max="1024" step="1" style="width:70px"></label>
       <p id="dl-status" class="help"></p>
     </div>
   </details>
@@ -1061,16 +1124,10 @@ ul.plain { padding-left: 1.1rem; }
         <img id="avatar-preview" class="avatar" alt="" hidden>
         <input type="file" name="file" accept="image/*">
         <button data-t="upload_avatar"></button>
+        <button type="button" class="info" data-tip-key="avatar_file_help">i</button>
       </form>
-      <form id="form-max">
-        <label><span data-t="max_file_size"></span> <button type="button" class="info" data-tip-key="max_file_hint">i</button></label>
-        <input name="max" id="max-mb" type="number" min="0" style="width:90px">
-        <button data-t="save"></button>
-      </form>
-      <form id="form-chat-outbox" class="row">
-        <label><input id="persist-chat-outbox" type="checkbox"> <span data-t="persist_chat_outbox"></span> <button type="button" class="info" data-tip-key="persist_chat_outbox_help">i</button></label>
-        <button data-t="save"></button>
-      </form>
+      <label><span data-t="max_file_size"></span> <button type="button" class="info" data-tip-key="max_file_hint">i</button> <input id="max-mb" type="number" min="0" step="1" style="width:90px"></label>
+      <label><input id="persist-chat-outbox" type="checkbox"> <span data-t="persist_chat_outbox"></span> <button type="button" class="info" data-tip-key="persist_chat_outbox_help">i</button></label>
     </div>
   </details>
   <details class="dropdown" id="backup" data-section="backup">
@@ -1093,8 +1150,9 @@ ul.plain { padding-left: 1.1rem; }
   <details class="dropdown" id="git-update" data-section="git">
     <summary><span data-t="git_title"></span> <button type="button" class="info" data-tip-key="git_help">i</button></summary>
     <div class="dropdown-body">
-      <label><input type="checkbox" id="git-auto"> <span data-t="git_auto"></span></label>
+      <label><input type="checkbox" id="git-auto"> <span data-t="git_auto"></span> <button type="button" class="info" data-tip-key="git_auto_help">i</button></label>
       <p id="git-status" class="help"></p>
+      <p><span data-t="git_remote_label"></span> <button type="button" class="info" data-tip-key="git_remote_help">i</button></p>
       <fieldset class="soon" disabled>
         <form id="form-git">
           <input id="git-remote" name="remote" data-ph="git_remote_ph" value="https://github.com/lateo-net/f2f.git" disabled style="width:min(100%,360px)">
@@ -1114,9 +1172,6 @@ ul.plain { padding-left: 1.1rem; }
       <aside class="people" id="pm-people"></aside>
       <div class="thread">
         <div class="msgs" id="pm-messages"></div>
-        <label class="bot-model-choice" id="bot-model-choice" hidden><span data-t="bot_model_label"></span>
-          <select id="bot-model-profile"><option value="default" data-t="bot_model_default"></option><option value="expert" data-t="bot_model_expert" hidden></option></select>
-        </label>
         <form class="composer" id="form-pm" autocomplete="off">
           <input class="composer-text" autocomplete="off" data-ph="message_placeholder">
           <button type="button" class="ghost emoji-open" data-emoji-for="pm" data-tip-key="emoji_help">☺</button>
@@ -1217,6 +1272,7 @@ ul.plain { padding-left: 1.1rem; }
       <p id="search-status" class="help" hidden></p>
       <div id="search-local"></div>
       <div id="search-peers"></div>
+      <div id="search-recent"></div>
     </div>
   </section>
   <details class="dropdown" id="transfers-drop" open>
@@ -1259,6 +1315,7 @@ let explicitTab = (location.hash || '').replace(/^#/, '');
 let tab = 'settings';
 let homeChosen = false;
 let selectedPM = 'bot';
+let botProfile = 'default';
 let browsePath = '';
 let browseParent = '';
 const tabs = ['wall','pm','room','transfers','settings','docs'];
@@ -1528,14 +1585,21 @@ function peerName(id) {
   }
   return '';
 }
-function authorName(id) {
+function profileOf(id) {
+  if (!state || !state.profiles) return null;
+  return state.profiles[id] || null;
+}
+function authorName(id, stored) {
   if (!state) return short(id);
   if (id === 'bot') return T.bot;
+  if (stored) return stored;
   if (id === state.self) return state.nickname || T.you;
+  var prof = profileOf(id);
+  if (prof && prof.name) return prof.name;
   return peerName(id) || short(id);
 }
 function initials(id) {
-  var name = authorName(id).replace(/\s+/g, ' ').trim();
+  var name = String(id || '').replace(/\s+/g, ' ').trim();
   var parts = name.split(' ');
   var letters = parts.length > 1 ? parts[0].charAt(0) + parts[1].charAt(0) : name.slice(0, 2);
   return letters.toUpperCase();
@@ -1552,13 +1616,17 @@ function imageSrc(url) {
   if (/["'<>]/.test(url)) return '';
   return url;
 }
-function avatarMarkup(id) {
+function avatarMarkup(id, stored) {
   var src = '';
   if (id === 'bot') src = imageSrc(state && state.bot_avatar);
   else if (state && id === state.self) src = imageSrc(state.avatar);
+  else {
+    var prof = profileOf(id);
+    if (prof) src = imageSrc(prof.avatar);
+  }
   if (src) return '<img class="avatar" alt="" src="' + src + '">';
   var hue = avatarHue(id);
-  return '<span class="avatar" style="background:hsl(' + hue + ' 55% 82%)" aria-hidden="true">' + esc(initials(id)) + '</span>';
+  return '<span class="avatar" style="background:hsl(' + hue + ' 55% 82%)" aria-hidden="true">' + esc(initials(authorName(id, stored))) + '</span>';
 }
 function renderInline(s) {
   var saved = [];
@@ -1992,6 +2060,20 @@ function renderMessage(raw) {
 function composerText(form) {
   return form.querySelector('.composer-text');
 }
+// keepComposerFocus puts the caret back in a chat field after a send.
+// Private chat and the room use it. The wall is a separate form.
+// The browser moves focus to the send button after the submit event returns,
+// so the field is focused again on the next turn.
+function keepComposerFocus(field) {
+  function place() {
+    if (!field || field.disabled) return;
+    var form = field.form;
+    if (form && form.hidden) return;
+    field.focus();
+  }
+  place();
+  setTimeout(place, 0);
+}
 function wallTextarea() {
   return composerText(document.getElementById('form-wall'));
 }
@@ -2231,6 +2313,18 @@ function chatCopySource(raw) {
   }
   return bits.join('');
 }
+// deliveryMark is the wall sync pill beside a chat message.
+// Pending is amber, delivered is green, and expired is red.
+// The words stay in the tooltip.
+function deliveryMark(status) {
+  if (!status) return '';
+  var st = '';
+  if (status === 'delivered') st = 'ok';
+  else if (status === 'pending') st = 'wait';
+  else if (status === 'expired') st = 'off';
+  var tip = T['delivery_' + status] || '';
+  return '<span class="delivery-status' + (st ? ' ' + st : '') + '" role="img" data-tip="' + esc(tip) + '" aria-label="' + esc(tip) + '"></span>';
+}
 function fillMessages(el, msgs, emptyText) {
   var near = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
   if (botLive && botLive.text && el.id === 'pm-messages' && selectedPM === 'bot') {
@@ -2245,7 +2339,7 @@ function fillMessages(el, msgs, emptyText) {
     var when = m.ts ? new Date(m.ts * 1000).toLocaleString() : '';
     var stamp = when ? '<time>' + esc(when) + '</time>' : '';
     var src = chatCopySource(m.text);
-    var delivery = m.delivery_status ? '<span class="delivery-status">' + esc(T['delivery_' + m.delivery_status] || '') + '</span>' : '';
+    var delivery = deliveryMark(m.delivery_status);
     var copy = '';
     if (String(src).trim()) {
       copy = '<button type="button" class="ghost copy-msg" data-copy="msg">' + esc(T.copy_msg || '') + '</button><textarea class="copy-src" hidden readonly>' + esc(src) + '</textarea>';
@@ -2333,9 +2427,16 @@ function botLLM() {
   var tip = on ? (T.bot_llm_on || '') : (T.bot_llm_off || '');
   return '<span class="llm' + (on ? ' on' : '') + '" data-tip="' + esc(tip) + '" role="img" aria-label="' + esc(tip) + '"><i></i>' + esc(T.bot_llm_badge || 'LLM') + '</span>';
 }
-function peopleHTML(list, selected) {
+function peopleHTML(list, selected, showModelToggle) {
   var h = '<h3>' + esc(T.participants) + '</h3>';
-  h += '<button type="button" class="person' + (selected === 'bot' ? ' active' : '') + '" data-peer="bot">' + avatarMarkup('bot') + '<span><strong>' + esc(T.bot) + '</strong>' + botLLM() + '<small>' + esc(T.bot_list_hint) + '</small></span></button>';
+  var profileName = botProfile === 'expert' ? T.bot_model_expert : T.bot_model_default;
+  var profileTip = botProfile === 'expert' ? T.bot_model_toggle_standard : T.bot_model_toggle_expert;
+  h += '<div class="person bot-person' + (selected === 'bot' ? ' active' : '') + '"><button type="button" class="bot-avatar-pick" data-peer="bot" aria-label="' + esc(T.bot) + '">' + avatarMarkup('bot') + '</button>';
+  h += '<button type="button" class="bot-name-pick" data-peer="bot"><strong>' + esc(T.bot) + '</strong></button>' + botLLM();
+  if (showModelToggle && state && state.ollama_expert) {
+    h += '<button type="button" class="bot-model-toggle" role="switch" aria-checked="' + (botProfile === 'expert' ? 'true' : 'false') + '" data-bot-profile="toggle" aria-label="' + esc(profileTip) + '" title="' + esc(profileTip) + '"><span class="bot-switch" aria-hidden="true"><i></i></span><span>' + esc(profileName) + '</span></button>';
+  }
+  h += '<small class="bot-list-hint">' + esc(T.bot_list_hint) + '</small></div>';
   var online = list.filter(function (p) { return p.connected; });
   var offline = list.filter(function (p) { return !p.connected; });
   if (!online.length) h += '<p class="help" style="padding:0 .8rem">' + esc(T.no_peers) + '</p>';
@@ -2348,7 +2449,7 @@ function peopleHTML(list, selected) {
     h += '<h3>' + esc(T.known_peers) + '</h3>';
     offline.forEach(function (p) {
       var offLabel = p.name || short(p.peer_id);
-      h += '<div class="person"><strong>' + esc(offLabel) + '</strong><small>' + esc(p.endpoint || '') + '</small><button type="button" class="ghost" data-act="connect" data-peer="' + esc(p.peer_id) + '">' + esc(T.connect_peer) + '</button></div>';
+      h += '<div class="person known">' + avatarMarkup(p.peer_id) + '<strong>' + esc(offLabel) + '</strong><small>' + esc(p.endpoint || '') + '</small><button type="button" class="ghost" data-act="connect" data-peer="' + esc(p.peer_id) + '">' + esc(T.connect_peer) + '</button></div>';
     });
   }
   return h;
@@ -2391,16 +2492,11 @@ function paintChats() {
     lockEl.hidden = !locked;
     lockEl.textContent = banned ? (T.wall_banned || '') : (T.wall_locked || '');
   }
+  if (!(state && state.ollama_expert)) botProfile = 'default';
   var people = peersFor(cid);
-  document.getElementById('pm-people').innerHTML = peopleHTML(people, selectedPM);
-  document.getElementById('room-people').innerHTML = peopleHTML(people, '');
+  document.getElementById('pm-people').innerHTML = peopleHTML(people, selectedPM, true);
+  document.getElementById('room-people').innerHTML = peopleHTML(people, '', false);
   var thread = (state && state.pm && state.pm[selectedPM]) || [];
-  var modelChoice = document.getElementById('bot-model-choice');
-  var expertOption = document.querySelector('#bot-model-profile option[value="expert"]');
-  if (modelChoice) modelChoice.hidden = selectedPM !== 'bot' || !(state && state.ollama_expert);
-  if (expertOption) expertOption.hidden = !(state && state.ollama_expert);
-  var profileSelect = document.getElementById('bot-model-profile');
-  if (profileSelect && !(state && state.ollama_expert)) profileSelect.value = 'default';
   var relay = people.some(function (p) { return p.peer_id === selectedPM && p.relay; });
   fillMessages(document.getElementById('pm-messages'), thread, selectedPM ? (relay ? T.relay_note + ' ' + T.empty_pm : T.empty_pm) : T.pick_peer);
   var room = ((state && state.chat && state.chat[cid]) || []).filter(function (m) { return !m.pm; });
@@ -2417,7 +2513,7 @@ function paintChats() {
   var olderBtn = document.getElementById('wall-older');
   if (olderBtn) olderBtn.hidden = !(cid && state && state.wall_older && state.wall_older[cid]);
   var box = document.getElementById('wall-messages');
-	var sig = JSON.stringify(wall) + (loading ? ':1' : ':0') + (imageSrc(state && state.avatar) ? ':a' : '') + ':' + ((state && state.self) || '') + (wallModerator ? ':mod' : ':member');
+	var sig = JSON.stringify(wall) + (loading ? ':1' : ':0') + (imageSrc(state && state.avatar) ? ':a' : '') + ':' + ((state && state.self) || '') + (wallModerator ? ':mod' : ':member') + ':' + ((state && state.profile_rev) || 0);
   if (box.dataset.sig !== sig) {
     var near = box.scrollTop < 80;
     var prev = box.scrollTop;
@@ -2431,7 +2527,7 @@ function paintChats() {
         var stamp = when ? '<time>' + esc(when) + '</time>' : '';
         var reportBtn = (state && m.from === state.self) ? '' : '<button type="button" class="ghost" data-wall="report" data-ts="' + m.ts + '">' + esc(T.report) + '</button> ';
         var deleteBtn = (wallModerator || (state && m.from === state.self)) ? '<button type="button" class="ghost" data-wall="delete" data-ts="' + m.ts + '">' + esc(T.delete_msg) + '</button>' : '';
-        return '<article class="post">' + avatarMarkup(m.from) + '<div class="post-body"><div class="who"><span>' + esc(authorName(m.from)) + '</span>' + stamp + '</div><div class="text rich">' + renderWallBody(m.text) + '</div>' + reactionBar(m) + '<div class="msg-actions">' + reportBtn + deleteBtn + '</div></div></article>';
+        return '<article class="post">' + avatarMarkup(m.from, m.name) + '<div class="post-body"><div class="who"><span>' + esc(authorName(m.from, m.name)) + '</span>' + stamp + '</div><div class="text rich">' + renderWallBody(m.text) + '</div>' + reactionBar(m) + '<div class="msg-actions">' + reportBtn + deleteBtn + '</div></div></article>';
       }).join('');
     }
     box.scrollTop = near ? 0 : prev + box.scrollHeight - prevHeight;
@@ -2455,9 +2551,20 @@ function transferItem(d, incoming) {
   var name = incoming && d.status === 'done'
     ? '<button type="button" class="ghost" data-open-download="' + esc(d.name) + '" title="' + esc(T.open_download_folder || '') + '">' + esc(d.name) + '</button>'
     : '<strong>' + esc(d.name) + '</strong>';
+  var controls = '';
+  if (incoming && d.peer_id && d.name) {
+    var btn = function (action, label) {
+      return ' <button type="button" class="ghost" data-transfer="' + action + '" data-peer="' + esc(d.peer_id) + '" data-name="' + esc(d.name) + '">' + esc(label) + '</button>';
+    };
+    if (d.status === 'active' || d.status === 'queued') controls += btn('pause', T.transfer_pause || '');
+    if (d.status === 'paused') controls += btn('resume', T.transfer_resume || '');
+    if (d.status === 'active' || d.status === 'queued' || d.status === 'paused' || d.status === 'error' || d.status === 'interrupted') {
+      controls += btn('delete', T.transfer_delete || '');
+    }
+  }
   return '<li>' + name + ' · ' + esc(who) +
     '<div class="bar"><span style="width:' + pct + '%"></span></div>' +
-    '<span class="meta">' + pct + '% · ' + fmtBytes(d.offset) + ' / ' + fmtBytes(d.total) + ' · ' + fmtBytes(d.speed) + '/s · ' + esc(statusLabel(d.status)) + '</span></li>';
+    '<span class="meta">' + pct + '% · ' + fmtBytes(d.offset) + ' / ' + fmtBytes(d.total) + ' · ' + fmtBytes(d.speed) + '/s · ' + esc(statusLabel(d.status)) + '</span>' + controls + '</li>';
 }
 function paintTransfers() {
   var downs = (state && state.downloads) || [];
@@ -2466,6 +2573,16 @@ function paintTransfers() {
   document.getElementById('up-list').innerHTML = ups.length ? ups.map(function (d) { return transferItem(d, false); }).join('') : '<li class="help">' + esc(T.no_outgoing) + '</li>';
   paintSearch();
 }
+function peerCanSend() {
+  var out = Object.create(null);
+  var lists = (state && state.peers) || {};
+  Object.keys(lists).forEach(function (cid) {
+    (lists[cid] || []).forEach(function (p) {
+      if (p.peer_id && !p.relay) out[p.peer_id] = true;
+    });
+  });
+  return out;
+}
 function searchDropdown(id, title, open, rows) {
   return '<details class="dropdown" id="' + id + '"' + (open ? ' open' : '') + '><summary>' + esc(title) + '</summary><div class="dropdown-body"><ul class="plain">' + rows + '</ul></div></details>';
 }
@@ -2473,15 +2590,19 @@ function paintSearch() {
   var hits = (state && state.search) || [];
   var box = document.getElementById('search-results');
   var key = (state && state.search_status) || '';
-  var sig = JSON.stringify(hits) + '|' + key;
+  var sig = JSON.stringify(hits) + '|' + key + '|' + JSON.stringify(peerCanSend());
   if (box.dataset.sig === sig) return;
   var wasLocal = document.getElementById('search-local-drop');
   var wasPeer = document.getElementById('search-peer-drop');
+  var wasRecent = document.getElementById('search-recent-drop');
   var localOpen = !!(wasLocal && wasLocal.open);
   var peerOpen = !!(wasPeer && wasPeer.open);
+  var recentOpen = !!(wasRecent && wasRecent.open);
+  var online = peerCanSend();
   var status = document.getElementById('search-status');
   var local = hits.filter(function (h) { return h.local; });
-  var remote = hits.filter(function (h) { return !h.local; });
+  var recent = hits.filter(function (h) { return h.seen && !h.local; });
+  var remote = hits.filter(function (h) { return !h.local && !h.seen; });
   var localRows = local.map(function (h) {
     var open = h.path ? ' <button type="button" class="ghost" data-open="' + esc(h.path) + '">' + esc(T.open_location) + '</button>' : '';
     return '<li>' + esc(h.name) + ' <span class="meta">(' + fmtBytes(h.size) + ')</span>' + open + '</li>';
@@ -2500,8 +2621,32 @@ function paintSearch() {
     var sourceLabel = count === 1 ? T.search_source : T.search_sources;
     return '<li>' + esc(h.name) + ' <span class="meta">(' + fmtBytes(h.size) + ' · ' + count + ' ' + esc(sourceLabel) + ')</span> <button type="button" class="ghost" data-dl-peers="' + esc(JSON.stringify(group.peers)) + '" data-name="' + esc(h.name) + '" data-size="' + Number(h.size || 0) + '">' + esc(T.download) + '</button></li>';
   }).join('');
+  var recentGroups = Object.create(null);
+  recent.forEach(function (h) {
+    var key = JSON.stringify([h.name, h.size, h.hash || '']);
+    var group = recentGroups[key];
+    if (!group) group = recentGroups[key] = {hit: h, peers: []};
+    if (h.peer_id && group.peers.indexOf(h.peer_id) < 0) group.peers.push(h.peer_id);
+  });
+  var recentRows = Object.keys(recentGroups).map(function (key) {
+    var group = recentGroups[key];
+    var h = group.hit;
+    var count = group.peers.length;
+    var who = count === 1 ? T.search_seen_member : T.search_seen_members;
+    var live = group.peers.filter(function (id) { return online[id]; });
+    var button = live.length ? ' <button type="button" class="ghost" data-dl-peers="' + esc(JSON.stringify(live)) + '" data-name="' + esc(h.name) + '" data-size="' + Number(h.size || 0) + '">' + esc(T.download) + '</button>' : '';
+    // One peer is enough for the queue. An online member can start at once.
+    // An absent member keeps the row queued until a direct connection returns.
+    var queuePeer = live.length ? live[0] : (group.peers[0] || '');
+    var queue = queuePeer ? ' <button type="button" class="ghost" data-dl-queue="' + esc(queuePeer) + '" data-name="' + esc(h.name) + '" data-size="' + Number(h.size || 0) + '">' + esc(T.queue_download || '') + '</button>' : '';
+    return '<li>' + esc(h.name) + ' <span class="meta">(' + fmtBytes(h.size) + ' · ' + count + ' ' + esc(who) + ')</span>' + button + queue + '</li>';
+  }).join('');
+  if (recentRows) {
+    recentRows = '<li><button type="button" class="ghost" data-queue-recent="1">' + esc(T.queue_download_all || '') + '</button></li>' + recentRows;
+  }
   document.getElementById('search-local').innerHTML = local.length ? searchDropdown('search-local-drop', T.search_local_heading + ' (' + local.length + ')', localOpen, localRows) : '';
   document.getElementById('search-peers').innerHTML = remote.length ? searchDropdown('search-peer-drop', T.search_peer_heading + ' (' + remote.length + ')', peerOpen, peerRows) : '';
+  document.getElementById('search-recent').innerHTML = recent.length ? searchDropdown('search-recent-drop', T.search_recent_heading + ' (' + recent.length + ')', recentOpen, recentRows) : '';
   var msg = (!hits.length && key && key !== 'ok' && T['search_' + key]) || '';
   status.hidden = !msg;
   status.textContent = msg;
@@ -2511,7 +2656,7 @@ let templateList = [];
 let templatesFor = null;
 function paintTemplateSelect() {
   var sel = document.getElementById('template-id');
-  if (!sel || document.activeElement === sel) return;
+  if (!sel || sel.dataset.hold === '1' || document.activeElement === sel) return;
   var items = (templateList || []).map(function (t) { return {value: t.id, label: t.name || t.id}; });
   if (!items.length) items = [{value: 'light', label: 'light'}, {value: 'dark', label: 'dark'}];
   syncSelect(sel, items, false);
@@ -2562,19 +2707,31 @@ function wordFilterLine(c) {
   var on = !!(state.word_filter && state.word_filter[c.id]);
   return '<span class="hook"><button type="button" class="info" data-tip="' + esc(T.word_filter_help || '') + '">i</button> <label><input type="checkbox" data-word-filter="' + esc(c.id) + '"' + (on ? ' checked' : '') + '> ' + esc(T.word_filter || '') + '</label></span>';
 }
+// paintNumber copies a settings value into a number field.
+// A field the user is editing, or one waiting for its save to come back,
+// is left alone: the two-second refresh would otherwise put the old value back.
+function paintNumber(el, value, force) {
+  if (!el) return;
+  var shown = String(value);
+  if (!force) {
+    if (el.dataset.hold === '1' && el.value !== shown) return;
+    if (document.activeElement === el && el.value !== shown) return;
+  }
+  el.value = shown;
+  if (el.value === shown) el.dataset.hold = '';
+}
 function paintSettings() {
   if (!state) return;
   var url = document.getElementById('server-url');
   if (document.activeElement !== url) url.value = state.server_url || '';
   document.getElementById('listen-addr').textContent = state.listen || '';
-  var lang = document.querySelector('#form-lang select');
-  if (document.activeElement !== lang && state.language) lang.value = state.language;
+  var lang = document.getElementById('lang');
+  if (lang && lang.dataset.hold !== '1' && document.activeElement !== lang && state.language) lang.value = state.language;
   paintTemplateSelect();
   loadTemplates(false);
-  var max = document.getElementById('max-mb');
-  if (document.activeElement !== max) max.value = Math.round((state.max_file_size || 0) / 1048576);
+  paintNumber(document.getElementById('max-mb'), Math.round((state.max_file_size || 0) / 1048576));
   var persistChatOutbox = document.getElementById('persist-chat-outbox');
-  if (persistChatOutbox && document.activeElement !== persistChatOutbox) persistChatOutbox.checked = !!state.persist_chat_outbox;
+  if (persistChatOutbox && persistChatOutbox.dataset.hold !== '1' && document.activeElement !== persistChatOutbox) persistChatOutbox.checked = !!state.persist_chat_outbox;
   var nick = document.getElementById('nick');
   if (nick && document.activeElement !== nick) nick.value = state.nickname || '';
   var gitRemote = document.getElementById('git-remote');
@@ -2588,7 +2745,10 @@ function paintSettings() {
   var dlCurrent = document.getElementById('dl-current');
   if (dlCurrent) dlCurrent.textContent = state.download_dir || '';
   var dlShare = document.getElementById('dl-share');
-  if (dlShare && document.activeElement !== dlShare) dlShare.checked = !!state.share_downloads;
+  if (dlShare && dlShare.dataset.hold !== '1' && document.activeElement !== dlShare) dlShare.checked = !!state.share_downloads;
+  paintNumber(document.getElementById('max-downloads'), state.max_downloads || 4);
+  paintNumber(document.getElementById('max-uploads'), state.max_uploads || 2);
+  paintNumber(document.getElementById('upload-mbps'), state.upload_mbps || 0);
   if (!dlBrowseReady && state.download_dir) { dlBrowseReady = true; loadDlBrowse(state.download_dir); }
   var preview = document.getElementById('avatar-preview');
   var avatarSrc = imageSrc(state.avatar);
@@ -2736,11 +2896,15 @@ function paint() {
   paintChats();
   paintTransfers();
 }
+var stateGen = 0;
 async function tick() {
+  var gen = ++stateGen;
   try {
     var r = await fetch('/state');
-    if (!r.ok) return;
-    state = await r.json();
+    if (!r.ok || gen !== stateGen) return;
+    var next = await r.json();
+    if (gen !== stateGen) return;
+    state = next;
     paint();
   } catch (e) {}
 }
@@ -2782,7 +2946,11 @@ document.getElementById('panel-transfers').addEventListener('click', function (e
   var openDownload = ev.target.closest && ev.target.closest('[data-open-download]');
   if (openDownload) {
     postJSON('/open-download-folder', {name: openDownload.dataset.openDownload}).catch(function (e) { notice(e.message); });
+    return;
   }
+  var act = ev.target.closest && ev.target.closest('[data-transfer]');
+  if (!act) return;
+  postJSON('/download-control', {action: act.dataset.transfer, peer: act.dataset.peer, name: act.dataset.name}).then(function () { tick(); }).catch(function (e) { notice(e.message); });
 });
 var settingsOpenKey = 'f2f-settings-open';
 function saveSettingsOpen() {
@@ -2879,13 +3047,28 @@ document.getElementById('form-git').addEventListener('submit', function (ev) {
   }).catch(function (e) { if (note) note.textContent = e.message; notice(e.message); });
 });
 function field(form, name) { return form.elements.namedItem(name).value; }
-document.getElementById('form-lang').addEventListener('submit', function (ev) {
-  ev.preventDefault();
-  postJSON('/set-language', {language: field(ev.target, 'lang')}).then(function () { location.reload(); }).catch(function (e) { notice(e.message); });
+document.getElementById('lang').addEventListener('change', function () {
+  var sel = this;
+  var chosen = sel.value;
+  if (state && chosen === state.language) return;
+  sel.dataset.hold = '1';
+  postJSON('/set-language', {language: chosen}).then(function () { location.reload(); }).catch(function (e) {
+    sel.dataset.hold = '';
+    if (state && state.language) sel.value = state.language;
+    notice(e.message);
+  });
 });
-document.getElementById('form-template').addEventListener('submit', function (ev) {
-  ev.preventDefault();
-  postJSON('/set-template', {id: field(ev.target, 'id')}).then(function () { notice(T.saved); location.reload(); }).catch(function (e) { notice(e.message); });
+document.getElementById('template-id').addEventListener('change', function () {
+  var sel = this;
+  var chosen = sel.value;
+  var current = (state && state.template_id) || 'light';
+  if (chosen === current) return;
+  sel.dataset.hold = '1';
+  postJSON('/set-template', {id: chosen}).then(function () { location.reload(); }).catch(function (e) {
+    sel.dataset.hold = '';
+    sel.value = current;
+    notice(e.message);
+  });
 });
 document.getElementById('form-archive').addEventListener('submit', function (ev) {
   ev.preventDefault();
@@ -3028,11 +3211,64 @@ document.getElementById('dl-use').addEventListener('click', function () {
 });
 document.getElementById('dl-share').addEventListener('change', function () {
   var box = this;
+  box.dataset.hold = '1';
   var dir = (state && state.download_dir) || dlBrowsePath;
-  postJSON('/download-dir', {dir: dir, share: box.checked}).then(function () {
+  var want = box.checked;
+  postJSON('/download-dir', {dir: dir, share: want}).then(function () {
+    if (box.checked === want) box.dataset.hold = '';
     document.getElementById('dl-status').textContent = T.saved;
     tick();
-  }).catch(function (e) { box.checked = !box.checked; document.getElementById('dl-status').textContent = e.message; });
+  }).catch(function (e) {
+    box.dataset.hold = '';
+    box.checked = !want;
+    document.getElementById('dl-status').textContent = e.message;
+  });
+});
+// commitTransferField stores one limit as soon as the field is confirmed.
+// The refresh must not put the previous number back while that save is in flight.
+function commitTransferField(el) {
+  if (!el) return;
+  var body = {};
+  if (el.id === 'max-downloads' || el.id === 'max-uploads') {
+    var n = parseInt(el.value, 10);
+    if (!(n >= 1 && n <= 32)) {
+      notice((el.id === 'max-downloads' ? T.max_downloads_help : T.max_uploads_help) || '');
+      paintNumber(el, el.id === 'max-downloads' ? ((state && state.max_downloads) || 4) : ((state && state.max_uploads) || 2), true);
+      return;
+    }
+    body[el.id === 'max-downloads' ? 'max_downloads' : 'max_uploads'] = n;
+  } else if (el.id === 'upload-mbps') {
+    var mbps = Number(el.value);
+    if (!isFinite(mbps) || mbps !== Math.trunc(mbps) || (mbps !== 0 && mbps !== -1 && (mbps < 1 || mbps > 1024))) {
+      notice(T.upload_mbps_help || '');
+      paintNumber(el, (state && state.upload_mbps) || 0, true);
+      return;
+    }
+    body.upload_mbps = mbps;
+  } else {
+    return;
+  }
+  var sent = el.value;
+  el.dataset.hold = '1';
+  postJSON('/settings', body).then(function () {
+    if (el.value === sent) el.dataset.hold = '';
+    var status = document.getElementById('dl-status');
+    if (status) status.textContent = T.saved || '';
+    tick();
+  }).catch(function (e) {
+    el.dataset.hold = '';
+    notice(e.message);
+    tick();
+  });
+}
+['max-downloads', 'max-uploads', 'upload-mbps'].forEach(function (id) {
+  var el = document.getElementById(id);
+  if (!el) return;
+  el.addEventListener('input', function () { el.dataset.hold = '1'; });
+  el.addEventListener('change', function () { commitTransferField(el); });
+  el.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter') { ev.preventDefault(); el.blur(); }
+  });
 });
 document.getElementById('browse-share').addEventListener('click', function () {
   shareBrowse(false);
@@ -3076,14 +3312,52 @@ document.getElementById('index-pause').addEventListener('click', function () {
   var pause = this.dataset.pause === '1';
   postJSON('/index-pause', {pause: pause}).then(function () { tick(); }).catch(function (e) { notice(e.message); });
 });
-document.getElementById('form-max').addEventListener('submit', function (ev) {
-  ev.preventDefault();
-  postJSON('/settings', {max_file_mb: parseInt(field(ev.target, 'max'), 10) || 0}).then(function () { notice(T.saved); }).catch(function (e) { notice(e.message); });
-});
-document.getElementById('form-chat-outbox').addEventListener('submit', function (ev) {
-  ev.preventDefault();
-  var enabled = document.getElementById('persist-chat-outbox').checked;
-  postJSON('/settings', {persist_chat_outbox: enabled}).then(function () { notice(T.saved); tick(); }).catch(function (e) { notice(e.message); tick(); });
+// commitMaxFile stores the private-file cap once the number is confirmed.
+// A blank or fractional value is put back, so the two-second refresh cannot
+// turn a half-typed number into zero.
+function commitMaxFile(el) {
+  if (!el) return;
+  var raw = String(el.value).trim();
+  var n = Number(raw);
+  // 8796093022207 MiB is the largest count whose byte size still fits in an int64.
+  if (raw === '' || !isFinite(n) || n !== Math.trunc(n) || n < 0 || n > 8796093022207) {
+    notice(T.max_file_hint || '');
+    paintNumber(el, Math.round(((state && state.max_file_size) || 0) / 1048576), true);
+    return;
+  }
+  var sent = String(n);
+  el.dataset.hold = '1';
+  postJSON('/settings', {max_file_mb: n}).then(function () {
+    if (String(el.value).trim() === sent) el.dataset.hold = '';
+    notice(T.saved);
+    tick();
+  }).catch(function (e) {
+    el.dataset.hold = '';
+    notice(e.message);
+    tick();
+  });
+}
+var maxFile = document.getElementById('max-mb');
+if (maxFile) {
+  maxFile.addEventListener('input', function () { maxFile.dataset.hold = '1'; });
+  maxFile.addEventListener('change', function () { commitMaxFile(maxFile); });
+  maxFile.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter') { ev.preventDefault(); maxFile.blur(); }
+  });
+}
+document.getElementById('persist-chat-outbox').addEventListener('change', function () {
+  var box = this;
+  var want = box.checked;
+  box.dataset.hold = '1';
+  postJSON('/settings', {persist_chat_outbox: want}).then(function () {
+    if (box.checked === want) box.dataset.hold = '';
+    notice(T.saved);
+    tick();
+  }).catch(function (e) {
+    box.dataset.hold = '';
+    box.checked = !want;
+    notice(e.message);
+  });
 });
 document.getElementById('shared-list').addEventListener('click', function (ev) {
   var path = ev.target.dataset && ev.target.dataset.unshare;
@@ -3094,6 +3368,13 @@ document.getElementById('shared-list').addEventListener('click', function (ev) {
   }).catch(function (e) { document.getElementById('share-status').textContent = e.message; });
 });
 function onPeopleClick(ev, openPM) {
+  // Keep the model switch separate from opening the bot conversation.
+  if (ev.target.closest('[data-bot-profile]')) {
+    if (!(state && state.ollama_expert)) return;
+    botProfile = botProfile === 'expert' ? 'default' : 'expert';
+    paintChats();
+    return;
+  }
   var act = ev.target.dataset && ev.target.dataset.act;
   var peer = (ev.target.dataset && ev.target.dataset.peer) || (ev.target.closest('[data-peer]') && ev.target.closest('[data-peer]').dataset.peer);
   if (!peer) return;
@@ -3196,37 +3477,34 @@ function releaseBot(form) {
   showBotWait(form, false);
   var submit = form && form.querySelector('button[data-t="send"]');
   if (submit) submit.disabled = false;
-  var input = form && composerText(form);
-  if (input) input.disabled = false;
 }
 function sendChat(which, form) {
   hideCmdPop();
   var field = composerText(form);
   var raw = field.value;
   var text = messageWithImage(which, raw);
-  if (!String(text || '').trim()) return;
+  if (!String(text || '').trim()) { keepComposerFocus(field); return; }
   var modCommand = peerActionCommand(raw);
   if (modCommand && modCommand.target && moderatorHere() && ['silence', 'kick', 'ban', 'unban', 'transfer'].indexOf(modCommand.action) >= 0) {
     var confirmText = (T.mod_cmd_confirm || '').replace('{action}', T[modCommand.action] || modCommand.action).replace('{target}', modCommand.target);
-    if (!confirm(confirmText)) return;
+    if (!confirm(confirmText)) { keepComposerFocus(field); return; }
   }
   var done = function () { field.value = ''; clearPending(which); tick(); };
   var command = isBotCommand(raw);
   var toBot = command || (which === 'pm' && selectedPM === 'bot');
-  if (botBusy && (toBot || form === botForm)) return;
+  if (botBusy && (toBot || form === botForm)) { keepComposerFocus(field); return; }
   if (toBot) {
-    if (pendingImage[which]) { notice(T.image_no_bot); return; }
+    if (pendingImage[which]) { notice(T.image_no_bot); keepComposerFocus(field); return; }
     var clearing = String(raw || '').trim().toLowerCase() === '/clear';
     botBusy = true;
     botForm = form;
     if (!clearing) showBotWait(form, true);
     var submit = form.querySelector('button[data-t="send"]');
     if (submit) submit.disabled = true;
-    field.disabled = true;
+    keepComposerFocus(field);
     var sent = raw;
     var stay = which === 'pm' && selectedPM === 'bot';
-    var profileSelect = document.getElementById('bot-model-profile');
-    var profile = which === 'pm' && selectedPM === 'bot' && profileSelect ? profileSelect.value : 'default';
+    var profile = which === 'pm' && selectedPM === 'bot' ? botProfile : 'default';
     var botRequest = {community: currentCommunity(), message: command ? raw.trim() : raw, profile: profile};
     var liveStream = !command && which === 'pm' && selectedPM === 'bot';
     botLive = null;
@@ -3253,6 +3531,7 @@ function sendChat(which, form) {
     ? {to: selectedPM, text: text, community: currentCommunity()}
     : {community: currentCommunity(), text: text};
   postJSON('/send', body).then(done).catch(function (e) { notice(e.message); });
+  keepComposerFocus(field);
 }
 var cmdPop = document.getElementById('cmd-pop');
 var cmdField = null;
@@ -3437,6 +3716,26 @@ document.getElementById('search-results').addEventListener('click', function (ev
   var openBtn = ev.target.closest && ev.target.closest('[data-open]');
   if (openBtn) {
     postJSON('/open-location', {path: openBtn.dataset.open}).catch(function (e) { notice(e.message); });
+    return;
+  }
+  var all = ev.target.closest && ev.target.closest('[data-queue-recent]');
+  if (all) {
+    ev.preventDefault();
+    var nodes = document.querySelectorAll('#search-recent [data-dl-queue]');
+    var chain = Promise.resolve();
+    for (var i = 0; i < nodes.length; i++) {
+      (function (node) {
+        chain = chain.then(function () {
+          return postJSON('/download', {peers: [node.dataset.dlQueue], name: node.dataset.name, size: Number(node.dataset.size)});
+        });
+      })(nodes[i]);
+    }
+    chain.then(function () { tick(); }).catch(function (e) { notice(e.message); tick(); });
+    return;
+  }
+  var queued = ev.target.closest && ev.target.closest('[data-dl-queue]');
+  if (queued) {
+    postJSON('/download', {peers: [queued.dataset.dlQueue], name: queued.dataset.name, size: Number(queued.dataset.size)}).then(function () { tick(); }).catch(function (e) { notice(e.message); });
     return;
   }
   var btn = ev.target.closest && ev.target.closest('[data-dl-peers]');

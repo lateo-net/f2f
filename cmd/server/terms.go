@@ -11,7 +11,7 @@ import (
 
 // maxTermsRunes is the cap on the public terms text.
 // A longer paste is ignored at startup so the info page stays small.
-const maxTermsRunes = 8000
+const maxTermsRunes = 8192
 
 // defaultTerms is the short text used when the config file omits "terms".
 // An explicit empty string disables the terms. The wording stays plain:

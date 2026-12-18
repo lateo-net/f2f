@@ -5,7 +5,7 @@
   "ollama_model": "ministral-3:3b",
   "mod_level": "warn",
   "mod_prompt": "Espace de travail. Ton professionnel et respectueux. Interdis : hors-sujet excessif, insultes, contenu NSFW, spam. Autorise : discussions techniques, feedback constructif, humour léger. Réponds uniquement YES ou NO.",
-  "index_ttl_hours": 48,
+  "index_ttl_hours": 128,
   "allow_create": true,
   "allow_private": true,
   "persist_indexes": true,

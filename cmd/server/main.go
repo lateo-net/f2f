@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -57,6 +56,7 @@ type Community struct {
 	indexes  map[string][]byte
 	indexTS  map[string]int64
 	wall     []byte
+	wallRev  uint64 // bumps when a wall record is added or hidden
 	peerSeq  int64
 	peerLog  []peerEvent // recent presence changes, capped
 	peerWake chan struct{}
@@ -97,10 +97,12 @@ type Server struct {
 	bl                  *blocklist.List
 	ipWhitelist         *blocklist.List // nil disables the administrator-configured source-IP whitelist
 	lockouts            map[string]*lockout
-	ipLimiter           map[string]*rate.Limiter
+	ipLimiter           map[string]*rate.Limiter // GET /v1/index, per address
+	indexPostLimiter    map[string]*rate.Limiter // POST /v1/index, per address
+	indexReplaceLimiter map[string]*rate.Limiter // a changed index, per member and community
 	modTextLimit        map[string]*rate.Limiter // POST /v1/moderate-text, separate from the index budget
 	expertBotLimit      map[string]*rate.Limiter // expensive expert generations, keyed by peer ID
-	expertBotSlots      chan struct{}            // keep concurrent large-model requests from exhausting the host
+	expertBotSlots      chan struct{}            // at most expertBotConcurrency expert generations; Ollama queues those
 	botGenerationLimit  map[string]*rate.Limiter // standard generations, keyed by peer ID
 	botSlots            chan struct{}            // bound standard generations sharing the default model
 	peerScore           map[string]int
@@ -129,6 +131,7 @@ type Server struct {
 	hookFail            map[string][]time.Time // address -> guessed tokens, last minute
 	verSeen             map[string]time.Time   // rejected presence already logged this minute
 	infoNext            map[string]time.Time   // peer -> next time /info may read the host
+	indexAsk            map[string]indexAsk    // community|peer -> next ask when that member has no index
 }
 
 // NewServer creates a server with the given configuration.
@@ -151,30 +154,32 @@ func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, bloc
 		expert = bot.New(ollamaURL, ollamaExpertModel)
 	}
 	s := &Server{
-		communities:        make(map[string]*Community),
-		ollama:             bot.New(ollamaURL, ollamaModel),
-		ollamaExpert:       expert,
-		ollamaExpertModel:  strings.TrimSpace(ollamaExpertModel),
-		botMemory:          make(map[string][]string),
-		store:              store,
-		metrics:            metrics,
-		modLevel:           modLevel,
-		lockouts:           make(map[string]*lockout),
-		ipLimiter:          make(map[string]*rate.Limiter),
-		writeLimiter:       make(map[string]*rate.Limiter),
-		wallPeerLimiter:    make(map[string]*rate.Limiter),
-		expertBotLimit:     make(map[string]*rate.Limiter),
-		expertBotSlots:     make(chan struct{}, 1),
-		botGenerationLimit: make(map[string]*rate.Limiter),
-		botSlots:           make(chan struct{}, 2),
-		peerScore:          make(map[string]int),
-		createCount:        make(map[string][]int64),
-		maxCreates:         5,
-		powChallenges:      make(map[string]time.Time),
-		allowCreate:        allowCreate,
-		persistIndexes:     persistIndexes,
-		indexTTLHours:      48,
-		dataDir:            filepath.Dir(dbPath),
+		communities:         make(map[string]*Community),
+		ollama:              bot.New(ollamaURL, ollamaModel),
+		ollamaExpert:        expert,
+		ollamaExpertModel:   strings.TrimSpace(ollamaExpertModel),
+		botMemory:           make(map[string][]string),
+		store:               store,
+		metrics:             metrics,
+		modLevel:            modLevel,
+		lockouts:            make(map[string]*lockout),
+		ipLimiter:           make(map[string]*rate.Limiter),
+		indexPostLimiter:    make(map[string]*rate.Limiter),
+		indexReplaceLimiter: make(map[string]*rate.Limiter),
+		writeLimiter:        make(map[string]*rate.Limiter),
+		wallPeerLimiter:     make(map[string]*rate.Limiter),
+		expertBotLimit:      make(map[string]*rate.Limiter),
+		expertBotSlots:      make(chan struct{}, expertBotConcurrency),
+		botGenerationLimit:  make(map[string]*rate.Limiter),
+		botSlots:            make(chan struct{}, 2),
+		peerScore:           make(map[string]int),
+		createCount:         make(map[string][]int64),
+		maxCreates:          defaultDailyCreates,
+		powChallenges:       make(map[string]time.Time),
+		allowCreate:         allowCreate,
+		persistIndexes:      persistIndexes,
+		indexTTLHours:       defaultIndexTTLHours,
+		dataDir:             filepath.Dir(dbPath),
 	}
 	s.reloadBlocklists(blockFile, extraLists, autoLevel1, allowPrivate)
 	s.ensureBuiltinTemplates()
@@ -367,6 +372,20 @@ func (s *Server) checkLockout(ip, cid string) (blocked bool, retryAfter time.Dur
 	return false, 0
 }
 
+// lockoutAfterFailures is the number of bad signatures, for one address and
+// one community, that starts a lockout. The lockout durations stay 5 min to 24 h.
+const lockoutAfterFailures = 8
+
+// expertBotConcurrency is how many expert generations may run together.
+// A further request is refused here. Ollama queues the ones that were admitted.
+const expertBotConcurrency = 4
+
+// maxBotMessageRunes bounds one assistant request. The HTTP body cap is larger.
+const maxBotMessageRunes = 8192
+
+// recordFailure counts a bad signature for one address and community.
+// Eight failures clear the counter and start a lockout. The lockout grows
+// from 5 minutes to 24 hours if the same pair keeps failing.
 func (s *Server) recordFailure(ip, cid string) {
 	key := ip + "|" + cid
 	s.mu.Lock()
@@ -378,7 +397,7 @@ func (s *Server) recordFailure(ip, cid string) {
 	}
 	lo.failures++
 	log.Printf("client auth failure from %s on community %s (count=%d)", ip, cid[:8], lo.failures)
-	if lo.failures >= 10 {
+	if lo.failures >= lockoutAfterFailures {
 		lo.level++
 		lo.failures = 0
 		// escalating: 5min, 15min, 1h, 6h, 24h...
@@ -406,10 +425,15 @@ func (s *Server) clearFailures(ip, cid string) {
 	s.mu.Unlock()
 }
 
+// defaultIndexTTLHours is how long this server keeps one client's encrypted
+// index when the configuration does not say otherwise. The clock starts at
+// the last accepted upload. Nothing stored on the clients is removed.
+const defaultIndexTTLHours = 128
+
 // cleanupIndexes expires indexes held by this server, in memory or in its SQLite store.
 func (s *Server) cleanupIndexes(ttlHours int) {
 	if ttlHours <= 0 {
-		ttlHours = 48
+		ttlHours = defaultIndexTTLHours
 	}
 	cutoff := time.Now().Add(-time.Duration(ttlHours) * time.Hour).Unix()
 	s.mu.Lock()
@@ -453,16 +477,20 @@ func (s *Server) purgeMetrics() {
 	}
 }
 
+// presenceTTL is how long a peer stays listed without a new heartbeat.
+const presenceTTL int64 = 96
+
 // cleanup drops peers that have not been seen recently and forgets expired
 // community-creation challenges.
 func (s *Server) cleanup() {
 	for range time.Tick(30 * time.Second) {
-		cutoff := time.Now().Unix() - 90
+		cutoff := time.Now().Unix() - presenceTTL
 		s.mu.RLock()
 		type gone struct {
-			c   *Community
-			cid string
-			id  string
+			c    *Community
+			cid  string
+			id   string
+			seen int64
 		}
 		var left []gone
 		activeBotPeers := make(map[string]bool)
@@ -471,7 +499,7 @@ func (s *Server) cleanup() {
 			for id, p := range c.peers {
 				if p.LastSeen < cutoff {
 					delete(c.peers, id)
-					left = append(left, gone{c, cid, id})
+					left = append(left, gone{c, cid, id, p.LastSeen})
 				} else {
 					activeBotPeers[id] = true
 				}
@@ -483,6 +511,18 @@ func (s *Server) cleanup() {
 		for peerID := range s.botGenerationLimit {
 			if !activeBotPeers[peerID] {
 				delete(s.botGenerationLimit, peerID)
+			}
+		}
+		for _, g := range left {
+			key := g.cid + "|" + g.id
+			next, keep := indexAskAfterLeave(s.indexAsk[key], g.seen)
+			if keep {
+				if s.indexAsk == nil {
+					s.indexAsk = map[string]indexAsk{}
+				}
+				s.indexAsk[key] = next
+			} else {
+				delete(s.indexAsk, key)
 			}
 		}
 		s.mu.Unlock()
@@ -555,13 +595,17 @@ type PresenceReq struct {
 	Signature   string `json:"signature"`
 }
 
-// clientIP returns the IP address of the TCP peer, without trusting proxy headers.
+// clientIP returns the visitor address used for blocklists and rate limits.
+// guardRequests stores a forwarded address in the request context when the
+// local WSGI wrapper proved it holds the proxy token. Every other caller
+// still sees the TCP peer, so a header alone never changes the address.
 func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil {
-		return strings.Trim(host, "[]")
+	if r != nil {
+		if ip, ok := r.Context().Value(clientIPContextKey{}).(string); ok && ip != "" {
+			return ip
+		}
 	}
-	return strings.Trim(r.RemoteAddr, "[]")
+	return tcpPeerIP(r)
 }
 
 // readBody reads at most max bytes.
@@ -577,10 +621,10 @@ func readBody(r io.Reader, max int64) (b []byte, tooBig bool, err error) {
 	return b, false, nil
 }
 
-// allowIndex enforces a per-address budget on /v1/index only.
-// Two requests per second, with a burst of eight, covers a client pushing
-// one index per community at startup and still refuses a fetch flood.
-// The search text itself never reaches the server.
+// allowIndex enforces a per-address budget on GET /v1/index only.
+// Two requests per second, with a burst of eight, covers a search that
+// downloads one community index and still refuses a fetch flood.
+// Uploads use allowIndexPost. The search text itself never reaches the server.
 func (s *Server) allowIndex(ip string) bool {
 	s.mu.Lock()
 	if s.ipLimiter == nil {
@@ -590,6 +634,54 @@ func (s *Server) allowIndex(ip string) bool {
 	if !ok {
 		lim = rate.NewLimiter(2, 8)
 		s.ipLimiter[ip] = lim
+	}
+	s.mu.Unlock()
+	return lim.Allow()
+}
+
+// indexPostInterval is the steady gap between index uploads from one address.
+// indexPostBurst lets a client send one index per community at startup.
+const (
+	indexPostInterval = 30 * time.Second
+	indexPostBurst    = 4
+)
+
+// indexReplaceInterval is the steady gap between different blobs from one
+// member in one community. An identical blob does not spend this budget:
+// it only refreshes the receipt time.
+const (
+	indexReplaceInterval = time.Minute
+	indexReplaceBurst    = 2
+)
+
+// allowIndexPost limits how often one address may upload an index.
+// The check happens before the body is read, so a loop cannot keep sending
+// a large blob. A burst still covers the communities pushed at startup.
+func (s *Server) allowIndexPost(ip string) bool {
+	return s.allowLimiter(&s.indexPostLimiter, ip, rate.Every(indexPostInterval), indexPostBurst)
+}
+
+// allowIndexReplace limits how often one member may replace the bytes of
+// their index in one community. The key is the member and the community,
+// so several addresses cannot take turns rewriting the same slot.
+func (s *Server) allowIndexReplace(peer, cid string) bool {
+	if peer == "" || cid == "" {
+		return false
+	}
+	return s.allowLimiter(&s.indexReplaceLimiter, peer+"|"+cid, rate.Every(indexReplaceInterval), indexReplaceBurst)
+}
+
+// allowLimiter returns a token from the named bucket, creating it on first use.
+// The map pointer is the server field, so a test with a zero Server still works.
+func (s *Server) allowLimiter(bucket *map[string]*rate.Limiter, key string, limit rate.Limit, burst int) bool {
+	s.mu.Lock()
+	if *bucket == nil {
+		*bucket = make(map[string]*rate.Limiter)
+	}
+	lim, ok := (*bucket)[key]
+	if !ok {
+		lim = rate.NewLimiter(limit, burst)
+		(*bucket)[key] = lim
 	}
 	s.mu.Unlock()
 	return lim.Allow()
@@ -687,6 +779,46 @@ func (s *Server) clientLimit() int {
 	return s.maxClients
 }
 
+// sameIndex reports whether blob is already the stored index for this member.
+// A read error is reported as not the same, so the caller tries a normal write.
+func (s *Server) sameIndex(c *Community, cid, peer string, blob []byte) bool {
+	if s.persistIndexes && s.store != nil {
+		prev, err := s.store.FileIndex(cid, peer)
+		return err == nil && bytes.Equal(prev, blob)
+	}
+	if c == nil {
+		return false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	prev, ok := c.indexes[peer]
+	return ok && bytes.Equal(prev, blob)
+}
+
+// touchIndex moves the receipt time forward without copying the blob.
+// The server TTL is based on that time. An identical upload keeps the copy
+// alive without spending the replacement budget.
+func (s *Server) touchIndex(c *Community, cid, peer string) {
+	if s.persistIndexes && s.store != nil {
+		if err := s.store.TouchFileIndex(cid, peer); err != nil {
+			log.Printf("index touch: %v", err)
+		}
+		return
+	}
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.indexes[peer]; !ok {
+		return
+	}
+	if c.indexTS == nil {
+		c.indexTS = make(map[string]int64)
+	}
+	c.indexTS[peer] = time.Now().Unix()
+}
+
 // putIndex stores one encrypted file index.
 // It refuses an empty blob, a new peer when the community already holds one
 // index per allowed client, and a write that would pass half of the RAM
@@ -721,42 +853,34 @@ func (s *Server) putIndex(c *Community, cid, peer string, blob []byte) int {
 	}
 	c.indexTS[peer] = time.Now().Unix()
 	s.indexBytes += delta
-	persist := s.persistIndexes
 	c.mu.Unlock()
 	s.mu.Unlock()
-	if persist && s.store != nil {
-		s.store.SaveFileIndex(cid, peer, stored)
-	}
 	s.reportIndexPressure(false)
 	return 0
 }
 
 // putIndexOnDisk stores one encrypted index in SQLite and drops the bytes.
 // The steady-state process no longer holds the blob, which is what frees RAM.
+// The client cap and the write share one transaction, so two first uploads
+// cannot both pass the cap.
 func (s *Server) putIndexOnDisk(cid, peer string, blob []byte) int {
-	n, err := s.store.CountFileIndexes(cid)
-	if err != nil {
-		log.Printf("index count: %v", err)
-		return http.StatusInternalServerError
-	}
-	exists, err := s.store.HasFileIndex(cid, peer)
-	if err != nil {
-		log.Printf("index lookup: %v", err)
-		return http.StatusInternalServerError
-	}
-	if !exists && n >= s.clientLimit() {
-		return http.StatusTooManyRequests
-	}
 	if int64(len(blob)) > indexBudget(readAvailableRAM(), 0) {
 		s.reportIndexPressure(true)
 		return http.StatusTooManyRequests
 	}
-	if err := s.store.SaveFileIndex(cid, peer, blob); err != nil {
+	ok, err := s.store.PutFileIndex(cid, peer, blob, s.clientLimit())
+	if err != nil {
 		log.Printf("index save: %v", err)
 		return http.StatusInternalServerError
 	}
+	if !ok {
+		return http.StatusTooManyRequests
+	}
 	return 0
 }
+
+// defaultDailyCreates is how many communities one address may create in a day.
+const defaultDailyCreates = 4
 
 // canCreate reports whether this IP is still under the daily community-creation cap.
 func (s *Server) canCreate(ip string) bool {
@@ -776,7 +900,7 @@ func (s *Server) canCreate(ip string) bool {
 	s.createCount[ip] = recent
 	limit := s.maxCreates
 	if limit <= 0 {
-		limit = 5
+		limit = defaultDailyCreates
 	}
 	return len(recent) < limit
 }
@@ -906,8 +1030,26 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 		pub:       pub,
 	})
 
-	// The header is the server's own version. A rejected presence never reaches this line.
+	// The version header is the server's own build. A rejected presence never
+	// reaches this line. The refresh header asks for this member's index when
+	// the stored copy is near expiry, or from time to time when there is none.
+	// It does not bypass the index upload limit.
 	w.Header().Set(version.Header, version.Current())
+	refresh, held := s.indexRefreshValue(c, req.CommunityID, req.PeerID)
+	if refresh != "" {
+		w.Header().Set(protocol.IndexRefreshHeader, refresh)
+	}
+	if held {
+		w.Header().Set(protocol.IndexHeldHeader, "1")
+	}
+	// The wall revision and the signal flag let the client skip empty reads.
+	// Zero and "0" are real values, so the headers are always set.
+	w.Header().Set(protocol.WallRevHeader, strconv.FormatUint(s.wallRevision(c), 10))
+	if s.peerHasSignal(c, req.PeerID) {
+		w.Header().Set(protocol.SignalHeader, "1")
+	} else {
+		w.Header().Set(protocol.SignalHeader, "0")
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1265,7 +1407,7 @@ func (s *Server) handleBot(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
-	if utf8.RuneCountInString(req.Message) > 8000 {
+	if utf8.RuneCountInString(req.Message) > maxBotMessageRunes {
 		http.Error(w, "message too long", http.StatusRequestEntityTooLarge)
 		return
 	}
@@ -1789,7 +1931,7 @@ func (s *Server) botDiag(cid, peerID string) string {
 	} else {
 		fmt.Fprintf(&b, "Ton dernier signal : il y a %d s.\n", age)
 		if age > diagStaleSeconds {
-			b.WriteString("Ce signal est en retard par rapport au rythme habituel (environ 5 s).\n")
+			b.WriteString("Ce signal est en retard par rapport au rythme habituel (environ 4 s).\n")
 		}
 	}
 	fmt.Fprintf(&b, "Présences : %d récente(s), %d en retard (plus de %d s).", fresh, late, diagStaleSeconds)
@@ -1797,7 +1939,7 @@ func (s *Server) botDiag(cid, peerID string) string {
 }
 
 // diagStaleSeconds is how long a heartbeat may sit before /diag calls it late.
-// Clients refresh presence about every 5 seconds.
+// Clients refresh presence about every 4 seconds.
 const diagStaleSeconds int64 = 15
 
 func (s *Server) callOllama(cid, peerID, msg string, hist []string, profile string) (string, error) {
@@ -2189,7 +2331,7 @@ func (s *Server) handleModerateText(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	// The text is capped with the wall prose (4000 runes) plus the signature fields.
+	// The text is capped with the wall prose (maxModerateRunes) plus the signature fields.
 	body, tooBig, err := readBody(r.Body, 48*1024)
 	if err != nil || tooBig {
 		http.Error(w, "bad request", http.StatusBadRequest)
@@ -2320,6 +2462,7 @@ type Config struct {
 	IPWhitelist         []string `json:"ip_whitelist,omitempty"`
 	AutoBluetackL1      bool     `json:"auto_bluetack_level1"`
 	Terms               string   `json:"terms"` // public terms; omitted uses defaultTerms, empty disables them
+	ProxyToken          string   `json:"proxy_token,omitempty"`
 }
 
 func loadConfig(path string) Config {
@@ -2327,7 +2470,7 @@ func loadConfig(path string) Config {
 		Listen:         ":8080",
 		DB:             "f2f.db",
 		OllamaModel:    "ministral-3:3b",
-		IndexTTLHours:  48,
+		IndexTTLHours:  defaultIndexTTLHours,
 		MaxClients:     defaultMaxClients,
 		ModPrompt:      "Refuse only explicit sex, violence, threats, and hate. Everything else is allowed, including announcements and jokes.",
 		AutoBluetackL1: false, // off by default (air-gap friendly)
@@ -2346,6 +2489,7 @@ func loadConfig(path string) Config {
 		log.Printf("config parse: %v (using defaults)", err)
 		return cfg
 	}
+	expandConfigPaths(&cfg)
 	log.Printf("loaded config from %s", path)
 	return cfg
 }
@@ -2434,11 +2578,12 @@ func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	// POST stores an encrypted file index, GET returns the community's blobs.
 	// Search queries are not sent here; this only bounds the stored accelerator.
-	if !s.allowIndex(clientIP(r)) {
-		http.Error(w, "rate limit", http.StatusTooManyRequests)
-		return
-	}
+	// Uploads have their own budget so a fetch flood and an upload flood do not share it.
 	if r.Method == http.MethodPost {
+		if !s.allowIndexPost(clientIP(r)) {
+			http.Error(w, "rate limit", http.StatusTooManyRequests)
+			return
+		}
 		s.mu.Lock()
 		budget := indexBudget(readAvailableRAM(), s.indexBytes)
 		s.mu.Unlock()
@@ -2486,12 +2631,27 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		if !s.admit(w, c, req.PeerID) {
 			return
 		}
+		// The same bytes only move the receipt time. They do not count as a
+		// replacement, and the blob is not copied again.
+		if s.sameIndex(c, req.CommunityID, req.PeerID, blob) {
+			s.touchIndex(c, req.CommunityID, req.PeerID)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if !s.allowIndexReplace(req.PeerID, req.CommunityID) {
+			http.Error(w, "rate limit", http.StatusTooManyRequests)
+			return
+		}
 		if code := s.putIndex(c, req.CommunityID, req.PeerID, blob); code != 0 {
 			http.Error(w, "index refused", code)
 			return
 		}
 		log.Printf("index received from %s in %s (%d bytes)", shortID(req.PeerID), shortID(req.CommunityID), len(blob))
 		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if !s.allowIndex(clientIP(r)) {
+		http.Error(w, "rate limit", http.StatusTooManyRequests)
 		return
 	}
 	// GET — requires the same signature proof as POST
@@ -2628,9 +2788,12 @@ func (s *Server) noteWallFetch(cid, ip string) {
 	}
 }
 
+// validateSecretStrength is the server check for a new community secret.
+// It requires 24 characters and a letter. The client also requires a digit
+// when the passphrase is shorter than 32 characters.
 func validateSecretStrength(secret string) error {
-	if len([]rune(secret)) < 18 {
-		return fmt.Errorf("secret too short (min 18)")
+	if len([]rune(secret)) < 24 {
+		return fmt.Errorf("secret too short (min 24)")
 	}
 	hasLetter := false
 	for _, r := range secret {
@@ -2957,6 +3120,9 @@ func main() {
 	if v := os.Getenv("F2F_LISTEN"); v != "" {
 		cfg.Listen = v
 	}
+	if v := os.Getenv("F2F_PROXY_TOKEN"); v != "" {
+		cfg.ProxyToken = strings.TrimSpace(v)
+	}
 	if v := os.Getenv("F2F_MOD_PROMPT"); v != "" {
 		cfg.ModPrompt = v
 	}
@@ -2973,6 +3139,16 @@ func main() {
 			cfg.IndexTTLHours = n
 		}
 	}
+	expandConfigPaths(&cfg)
+	cfg.ProxyToken = strings.TrimSpace(cfg.ProxyToken)
+	if cfg.ProxyToken != "" && !listenIsLocalOnly(cfg.Listen) {
+		log.Fatalf("proxy token requires a unix socket or a loopback listen address, got %s", cfg.Listen)
+	}
+	if dir := filepath.Dir(cfg.DB); dir != "" {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			log.Fatalf("database directory: %v", err)
+		}
+	}
 
 	var ipWhitelist *blocklist.List
 	if len(cfg.IPWhitelist) > 0 {
@@ -2984,7 +3160,7 @@ func main() {
 	}
 	s := NewServer(cfg.OllamaURL, cfg.OllamaModel, cfg.OllamaExpertModel, cfg.DB, cfg.ModLevel, cfg.Blocklist, cfg.Blocklists, cfg.AutoBluetackL1, cfg.AllowCreate, cfg.AllowPrivate, cfg.PersistIndexes)
 	if cfg.IndexTTLHours <= 0 {
-		cfg.IndexTTLHours = 48
+		cfg.IndexTTLHours = defaultIndexTTLHours
 	}
 	s.indexTTLHours = cfg.IndexTTLHours
 	s.cleanupIndexes(s.indexTTLHours)
@@ -3016,18 +3192,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	// Apply source-IP policy before routing any HTTP endpoint.
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := clientIP(r)
-		if s.ipWhitelist != nil && !s.ipWhitelist.Contains(ip) {
-			http.Error(w, "IP address is not allowed", http.StatusForbidden)
-			return
-		}
-		if s.bl != nil && s.bl.Contains(ip) {
-			http.Error(w, "blocked", http.StatusForbidden)
-			return
-		}
-		mux.ServeHTTP(w, r)
-	})
+	handler := guardRequests(s, cfg.ProxyToken, mux)
 
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "ok")
@@ -3061,9 +3226,12 @@ func main() {
 	mux.HandleFunc("/v1/templates", s.handleTemplates)
 	mux.HandleFunc("/v1/template", s.handleTemplateGet)
 
-	addr := cfg.Listen
-	log.Printf("f2f server on %s (mod=%s, db=%s)", addr, s.modLevel, cfg.DB)
-	log.Fatal(http.ListenAndServe(addr, handler))
+	ln, err := listenAddr(cfg.Listen)
+	if err != nil {
+		log.Fatalf("listen %s: %v", cfg.Listen, err)
+	}
+	log.Printf("f2f server on %s (mod=%s, db=%s)", cfg.Listen, s.modLevel, cfg.DB)
+	log.Fatal(http.Serve(ln, handler))
 }
 
 // configBanner is the rule that opens and closes the startup configuration block.
@@ -3116,6 +3284,11 @@ func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, 
 	}
 	log.Println(configBanner)
 	log.Printf("[config] listen %s", cfg.Listen)
+	forwarded := "off"
+	if strings.TrimSpace(cfg.ProxyToken) != "" {
+		forwarded = "on for the local reverse proxy"
+	}
+	log.Printf("[config] forwarded client IP %s", forwarded)
 	log.Printf("[config] database %s", cfg.DB)
 	log.Printf("[config] metrics %s.metrics", cfg.DB)
 	log.Printf("[config] %s", moderation)

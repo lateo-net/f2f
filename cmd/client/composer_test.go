@@ -5,6 +5,29 @@ import (
 	"testing"
 )
 
+// TestDeliveryUsesColorPills checks that a chat delivery state reuses the wall pills.
+// Pending is the amber wait pill, delivered is green, and expired is red.
+func TestDeliveryUsesColorPills(t *testing.T) {
+	if !strings.Contains(homePage, "function deliveryMark") || !strings.Contains(homePage, "deliveryMark(m.delivery_status)") {
+		t.Fatal("chat delivery should render a pill")
+	}
+	if !strings.Contains(homePage, "status === 'pending'") || !strings.Contains(homePage, "st = 'wait'") {
+		t.Fatal("a pending delivery should use the amber pill")
+	}
+	if !strings.Contains(homePage, "status === 'delivered'") || !strings.Contains(homePage, "st = 'ok'") {
+		t.Fatal("a delivered message should use the green pill")
+	}
+	if !strings.Contains(homePage, "status === 'expired'") || !strings.Contains(homePage, "st = 'off'") {
+		t.Fatal("an expired delivery should use the red pill")
+	}
+	if strings.Contains(homePage, `class="delivery-status">' + esc`) {
+		t.Fatal("delivery state should not be a text label")
+	}
+	if !strings.Contains(homePage, ".wall-sync, .delivery-status") || !strings.Contains(homePage, ".delivery-status.wait") || !strings.Contains(homePage, ".delivery-status.ok") || !strings.Contains(homePage, ".delivery-status.off") {
+		t.Fatal("delivery pills should share the wall sync colors")
+	}
+}
+
 // TestChatImageFormatsAndEmoticons checks the file picker and the emoticon control.
 func TestChatImageFormatsAndEmoticons(t *testing.T) {
 	if strings.Contains(homePage, "image/gif") {
@@ -59,7 +82,7 @@ func TestBotWaitLocksTheComposer(t *testing.T) {
 	if !strings.Contains(homePage, "#form-pm .bot-wait, #form-room .bot-wait") {
 		t.Fatal("the chat wait lines must not hide the wall one")
 	}
-	if !strings.Contains(homePage, "var botBusy = false") || !strings.Contains(homePage, "if (botBusy && (toBot || form === botForm)) return;") {
+	if !strings.Contains(homePage, "var botBusy = false") || !strings.Contains(homePage, "if (botBusy && (toBot || form === botForm))") {
 		t.Fatal("a second bot message must wait for the first")
 	}
 	if !strings.Contains(homePage, "function showBotWait") || !strings.Contains(homePage, "!state.ollama") {
@@ -70,6 +93,17 @@ func TestBotWaitLocksTheComposer(t *testing.T) {
 	}
 	if !strings.Contains(homePage, "function releaseBot") {
 		t.Fatal("the lock must be released when the request ends")
+	}
+	if !strings.Contains(homePage, "function keepComposerFocus") || strings.Contains(homePage, "field.disabled = true") {
+		t.Fatal("sending must leave the caret in the message field")
+	}
+	if strings.Count(homePage, "keepComposerFocus(") < 4 {
+		t.Fatal("chat sends should restore the caret")
+	}
+	wallAt := strings.Index(homePage, "document.getElementById('form-wall').addEventListener('submit'")
+	wallEnd := strings.Index(homePage[wallAt:], "document.getElementById('wall-older')")
+	if wallAt < 0 || wallEnd < 0 || strings.Contains(homePage[wallAt:wallAt+wallEnd], "keepComposerFocus") {
+		t.Fatal("the wall is not a chat")
 	}
 }
 

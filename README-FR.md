@@ -18,7 +18,7 @@ Projet né de ma nostalgie et inspiré de [WASTE](https://waste.sourceforge.net/
 
 ```bash
 # Serveur
-go run ./cmd/server -config examples/f2f-server.json
+go run ./cmd/server -config examples/self-hosted/f2f-server.json
 
 # Client
 go run ./cmd/client -daemon
@@ -38,7 +38,7 @@ L’intégration **Ollama** (bot) et le **système de templates UI** sont égale
 
 Avant un usage en production réelle :
 
-- Vérifier les secrets (18+ caractères)
+- Vérifier les secrets (24+ caractères)
 - Configurer `allow_private` selon l’environnement (LAN/air-gap vs Internet)
 - Mettre un reverse proxy (Nginx/Caddy) avec TLS
 - Surveiller les logs et `/v1/metrics`
@@ -49,6 +49,7 @@ Avant un usage en production réelle :
 | --- | --- |
 | `docs/PROTOCOL.md` | Protocole, isolation, chiffrement, endpoints |
 | `docs/INSTALL-SERVER.md` | Installation serveur + systemd |
+| `docs/SHARED-HOSTING.md` | Hébergement mutualisé (Passenger) et pièges de mise en œuvre |
 | `docs/INSTALL-CLIENT.md` | Installation client (tous OS) |
 | `docs/ADMIN-GUIDE.md` | Guide administrateur (config, modération, reverse proxy) |
 | `docs/USER-GUIDE.md` | Guide utilisateur (secrets, invitations, bonnes pratiques) |
@@ -57,7 +58,7 @@ Avant un usage en production réelle :
 | `docs/TEMPLATE-GUIDE.md` | Création de templates UI (globaux, sanitizés) |
 | `docs/BUILD.md` | Build et intégration continue |
 | `docs/TODO.md` | Roadmap |
-| `examples/f2f-server.json` | Exemple de configuration serveur |
+| `examples/self-hosted/f2f-server.json` | Exemple de configuration serveur |
 
 ## Principes
 

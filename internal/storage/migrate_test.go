@@ -103,7 +103,7 @@ func TestHookQueueKeepsNewest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != hookQueueCap || got[0] != "n5" || got[len(got)-1] != "n24" {
+	if len(got) != hookQueueCap || got[0] != "n5" || got[len(got)-1] != fmt.Sprintf("n%d", hookQueueCap+4) {
 		t.Fatalf("queue = %v", got)
 	}
 	again, err := s.TakeHooks("cid", 5)

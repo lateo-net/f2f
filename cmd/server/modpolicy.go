@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	maxModPromptRunes = 2000
+	maxModPromptRunes = 2048
 	maxModBody        = 16 * 1024
 )
 

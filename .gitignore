@@ -1,11 +1,8 @@
-*.db
-*.db.metrics
+/f2f.db*
 f2f-config.json
 f2f-index.json
-f2f-client
-f2f-server
-client
-server
+/f2f-client
+/f2f-server
 *.part
 *.exe
 .grok/
@@ -13,8 +10,8 @@ server
 .codex/
 .artifacts/
 *.tar.gz
-run/
-walls/
-downloads/
-builds/
+/walls/
+/downloads/
+/builds/
 **/pid
+**/__pycache__/**

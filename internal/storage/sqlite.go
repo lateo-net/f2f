@@ -11,9 +11,23 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"net/url"
+	"path/filepath"
 
 	_ "modernc.org/sqlite"
 )
+
+// sqliteBusyTimeoutMS is how long one connection waits when another holds the
+// write lock. SQLite's own default is 0, which fails at once with SQLITE_BUSY.
+// Five seconds covers a large index write. A lock held longer still fails,
+// and the caller can retry.
+const sqliteBusyTimeoutMS = 5000
+
+// sqlitePoolSize is how many connections this process may keep open.
+// WAL allows readers next to the single writer, so a long index read must
+// not be forced to be the only connection. The cap stops a request burst
+// from opening one connection each.
+const sqlitePoolSize = 8
 
 type Store struct {
 	db *sql.DB
@@ -21,7 +35,7 @@ type Store struct {
 
 // Open opens (or creates) the community database.
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", path)
+	db, err := openSQLite(path)
 	if err != nil {
 		return nil, err
 	}
@@ -31,6 +45,66 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// openSQLite opens one database so that a long read does not fail a concurrent
+// write. WAL keeps readers off the writer lock, busy_timeout makes the writer
+// wait instead of returning SQLITE_BUSY at once, and _txlock=immediate takes
+// the write lock at BEGIN. A deferred transaction would read under a shared
+// lock and then fail, or deadlock, when it tries to promote that lock.
+// An existing database is switched to WAL the first time it is opened.
+func openSQLite(path string) (*sql.DB, error) {
+	dsn, err := sqliteDSN(path)
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(sqlitePoolSize)
+	db.SetMaxIdleConns(sqlitePoolSize)
+	var mode string
+	if err := db.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if mode != "wal" {
+		db.Close()
+		return nil, fmt.Errorf("sqlite journal_mode %q", mode)
+	}
+	var busy int
+	if err := db.QueryRow(`PRAGMA busy_timeout`).Scan(&busy); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if busy != sqliteBusyTimeoutMS {
+		db.Close()
+		return nil, fmt.Errorf("sqlite busy_timeout %d", busy)
+	}
+	return db, nil
+}
+
+// sqliteDSN builds a file URI. A plain path cannot carry the lock settings,
+// and a path that contains '?' would be read as a query string.
+func sqliteDSN(path string) (string, error) {
+	if path == "" {
+		return "", fmt.Errorf("empty database path")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	slash := filepath.ToSlash(abs)
+	if slash == "" || slash[0] != '/' {
+		slash = "/" + slash
+	}
+	q := url.Values{}
+	q.Set("_busy_timeout", fmt.Sprintf("%d", sqliteBusyTimeoutMS))
+	q.Set("_journal_mode", "WAL")
+	q.Set("_txlock", "immediate")
+	u := url.URL{Scheme: "file", Path: slash, RawQuery: q.Encode()}
+	return u.String(), nil
 }
 
 // schemaVersion is the newest migration. Each step runs once and is recorded.
@@ -104,10 +178,10 @@ CREATE INDEX IF NOT EXISTS hook_events_by_community ON hook_events (community_id
 `
 
 // hookQueueCap is how many notices one community keeps. Older ones are dropped.
-const hookQueueCap = 20
+const hookQueueCap = 24
 
 // hookBodyCap refuses a notice that is already far past the clipped text.
-const hookBodyCap = 4000
+const hookBodyCap = 4096
 
 // migrate applies any missing schema steps. A database created before
 // schema_migrations is at version 0 and walks every step; CREATE IF NOT EXISTS
@@ -256,6 +330,42 @@ func (s *Store) SaveFileIndex(cid, peerID string, blob []byte) error {
 	return err
 }
 
+// PutFileIndex stores one encrypted index when the community is under limit.
+// Replacing this peer's index is allowed. accepted is false when a new peer
+// would pass limit. The check and the write share one immediate transaction,
+// so two simultaneous first uploads cannot both pass the cap.
+func (s *Store) PutFileIndex(cid, peerID string, blob []byte, limit int) (accepted bool, err error) {
+	if limit <= 0 {
+		return false, fmt.Errorf("index cap")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var others int
+	// Every stored index except this peer's. A peer who already has one
+	// does not consume a second slot by replacing it.
+	err = tx.QueryRow(`SELECT COUNT(*) FROM file_indexes WHERE community_id = ? AND peer_id != ?`, cid, peerID).Scan(&others)
+	if err != nil {
+		return false, err
+	}
+	if others >= limit {
+		return false, nil
+	}
+	_, err = tx.Exec(`INSERT INTO file_indexes (community_id, peer_id, blob, updated_at)
+		VALUES (?, ?, ?, strftime('%s','now'))
+		ON CONFLICT(community_id, peer_id) DO UPDATE SET blob=excluded.blob, updated_at=excluded.updated_at`,
+		cid, peerID, blob)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // CountFileIndexes returns how many encrypted indexes are stored for a community.
 func (s *Store) CountFileIndexes(cid string) (int, error) {
 	var n int
@@ -296,6 +406,35 @@ func (s *Store) PurgeFileIndexesBefore(cutoff int64) (int64, error) {
 	return n, err
 }
 
+// FileIndex returns one peer's stored blob.
+// A missing row returns nil and no error, so the caller can tell "absent" from a read failure.
+func (s *Store) FileIndex(cid, peerID string) ([]byte, error) {
+	var blob []byte
+	err := s.db.QueryRow(`SELECT blob FROM file_indexes WHERE community_id = ? AND peer_id = ?`, cid, peerID).Scan(&blob)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return blob, err
+}
+
+// FileIndexUpdatedAt returns the server receipt time of one index.
+// A missing row returns 0 and no error. The blob is not loaded.
+func (s *Store) FileIndexUpdatedAt(cid, peerID string) (int64, error) {
+	var ts int64
+	err := s.db.QueryRow(`SELECT updated_at FROM file_indexes WHERE community_id = ? AND peer_id = ?`, cid, peerID).Scan(&ts)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	return ts, err
+}
+
+// TouchFileIndex refreshes the receipt time of an existing row.
+// The blob is left as it is. A missing row is not an error.
+func (s *Store) TouchFileIndex(cid, peerID string) error {
+	_, err := s.db.Exec(`UPDATE file_indexes SET updated_at = strftime('%s','now') WHERE community_id = ? AND peer_id = ?`, cid, peerID)
+	return err
+}
+
 // HasFileIndex reports whether this peer already has a stored index.
 func (s *Store) HasFileIndex(cid, peerID string) (bool, error) {
 	var n int
@@ -315,9 +454,12 @@ func (s *Store) LoadFileIndexes(cid string) (map[string][]byte, error) {
 		var id string
 		var blob []byte
 		if err := rows.Scan(&id, &blob); err != nil {
-			continue
+			return nil, err
 		}
 		out[id] = blob
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

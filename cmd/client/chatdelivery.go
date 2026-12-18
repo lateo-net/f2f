@@ -20,10 +20,10 @@ import (
 const (
 	chatDeliveryTTL       = time.Hour
 	chatDeliveryRetry     = 15 * time.Second
-	maxChatOutboxMessages = 1000
+	maxChatOutboxMessages = 1024
 	maxChatOutboxBytes    = 8 << 20
 	maxChatOutboxFile     = 16 << 20
-	maxSeenDeliveries     = 10000
+	maxSeenDeliveries     = 16384
 	maxChatDeliveryBatch  = 10
 )
 

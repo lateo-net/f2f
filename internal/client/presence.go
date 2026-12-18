@@ -24,10 +24,26 @@ type PresencePayload struct {
 	Signature   string `json:"signature"`
 }
 
+// PresenceReply is what an accepted presence told this client.
+// Empty Refresh means the server is not asking for an index. WallRevSet and
+// SignalSet are false when those headers are absent, which keeps the older
+// polling schedule.
+type PresenceReply struct {
+	Version    string
+	Refresh    string
+	IndexHeld  bool
+	WallRev    string
+	WallRevSet bool
+	Signal     bool
+	SignalSet  bool
+}
+
 // SendPresence registers or heartbeats with the server for one community.
 // name is the nickname covered by the signature when it is not empty.
-// The returned version is the server's, and only when the presence was accepted.
-func SendPresence(serverURL, communityID, endpoint, name string, id *protocol.PeerIdentity) (string, error) {
+// The version is the server's, and only when the presence was accepted.
+// Refresh is "1" near expiry, "2" when the server has no index for this
+// client, and empty when the server is not asking.
+func SendPresence(serverURL, communityID, endpoint, name string, id *protocol.PeerIdentity) (PresenceReply, error) {
 	ts := time.Now().Unix()
 	pubB64 := base64.StdEncoding.EncodeToString(id.PublicKey)
 	payload := protocol.PresenceBody(endpoint, pubB64, name)
@@ -49,11 +65,29 @@ func SendPresence(serverURL, communityID, endpoint, name string, id *protocol.Pe
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := DoWithRetry(req, 3)
 	if err != nil {
-		return "", err
+		return PresenceReply{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNoContent {
-		return "", fmt.Errorf("presence failed: %s", resp.Status)
+		return PresenceReply{}, fmt.Errorf("presence failed: %s", resp.Status)
 	}
-	return strings.TrimSpace(resp.Header.Get(version.Header)), nil
+	var out PresenceReply
+	out.Version = strings.TrimSpace(resp.Header.Get(version.Header))
+	out.Refresh = strings.TrimSpace(resp.Header.Get(protocol.IndexRefreshHeader))
+	if out.Refresh != "1" && out.Refresh != "2" {
+		out.Refresh = ""
+	}
+	out.IndexHeld = strings.TrimSpace(resp.Header.Get(protocol.IndexHeldHeader)) == "1"
+	if rev := strings.TrimSpace(resp.Header.Get(protocol.WallRevHeader)); rev != "" {
+		out.WallRev = rev
+		out.WallRevSet = true
+	}
+	switch strings.TrimSpace(resp.Header.Get(protocol.SignalHeader)) {
+	case "1":
+		out.Signal = true
+		out.SignalSet = true
+	case "0":
+		out.SignalSet = true
+	}
+	return out, nil
 }

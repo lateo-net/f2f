@@ -129,6 +129,39 @@ func TestSanitizeMessageKeepsOneCleanImage(t *testing.T) {
 	}
 }
 
+// TestReencodeAvatarShrinks checks that a wide picture becomes a small profile image.
+func TestReencodeAvatarShrinks(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 800, 40))
+	for x := 0; x < 800; x++ {
+		src.SetNRGBA(x, 0, color.NRGBA{R: 20, G: 40, B: 200, A: 255})
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, src); err != nil {
+		t.Fatal(err)
+	}
+	buf.WriteString("<script>alert(1)</script>")
+	format, out, err := ReencodeAvatar(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if format != "png" && format != "jpeg" {
+		t.Fatalf("format %s", format)
+	}
+	if len(out) > AvatarBytes || bytes.Contains(out, []byte("<script>")) {
+		t.Fatalf("avatar is %d bytes and kept a payload", len(out))
+	}
+	img, _, err := image.Decode(bytes.NewReader(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img.Bounds().Dx() > AvatarEdge || img.Bounds().Dy() > AvatarEdge {
+		t.Fatalf("avatar size %v", img.Bounds())
+	}
+	if _, _, err := ReencodeAvatar([]byte("<svg xmlns='http://www.w3.org/2000/svg'/>")); err == nil {
+		t.Fatal("svg must be refused")
+	}
+}
+
 // pngIHDR builds a PNG header that only declares a size, for the limit check.
 func pngIHDR(w, h uint32) []byte {
 	payload := make([]byte, 13)

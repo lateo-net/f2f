@@ -27,7 +27,7 @@ const infoGap = 2 * time.Second
 // infoMaxLines and infoMaxRunes bound a table before it is sent to the chat.
 const (
 	infoMaxLines = 40
-	infoMaxRunes = 4000
+	infoMaxRunes = 4096
 )
 
 // runInfoCommand starts a fixed host tool. Tests replace it.

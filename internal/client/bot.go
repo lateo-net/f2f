@@ -15,8 +15,11 @@ import (
 	"f2f/internal/protocol"
 )
 
-const defaultBotRequestTimeout = 3 * time.Minute
-const expertBotRequestTimeout = 6 * time.Minute
+// defaultBotRequestTimeout is how long the client waits for the standard model.
+const defaultBotRequestTimeout = 4 * time.Minute
+
+// expertBotRequestTimeout is how long the client waits for the expert model.
+const expertBotRequestTimeout = 8 * time.Minute
 const maxBotReply = 8 << 20
 
 type BotRequest struct {

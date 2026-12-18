@@ -85,6 +85,43 @@ func (s *Server) handleWall(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// bumpWallRev advances the presence hint after a visible wall change.
+// A restart starts again at zero. Clients treat that as a new revision and
+// download once. The counter carries no ciphertext.
+func (s *Server) bumpWallRev(cid string) {
+	s.mu.RLock()
+	c := s.communities[cid]
+	s.mu.RUnlock()
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.wallRev++
+	c.mu.Unlock()
+}
+
+// wallRevision is the current wall hint for presence.
+// A nil community is zero, which is also the revision before any post.
+func (s *Server) wallRevision(c *Community) uint64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.wallRev
+}
+
+// peerHasSignal reports whether this peer has a signal waiting.
+// The payload stays in the signal queue. Presence only carries the flag.
+func (s *Server) peerHasSignal(c *Community, peer string) bool {
+	if c == nil || peer == "" {
+		return false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return len(c.signals[peer]) > 0
+}
+
 // legacyWall is the old single ciphertext, if one was stored before the chain.
 // A read error yields nil so the new records can still be served.
 func (s *Server) legacyWall(cid string) []byte {
@@ -241,6 +278,7 @@ func (s *Server) postWallRecord(w http.ResponseWriter, r *http.Request) {
 	case "full":
 		http.Error(w, "wall full", http.StatusRequestEntityTooLarge)
 	default:
+		s.bumpWallRev(req.CommunityID)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{"hash": hash, "tip": tip})
 	}
@@ -286,6 +324,7 @@ func (s *Server) dropWallRecord(w http.ResponseWriter, cid, peerID, hash string)
 			http.Error(w, "wall not stored", http.StatusInternalServerError)
 			return
 		}
+		s.bumpWallRev(cid)
 	}
 	tip, err := s.store.WallTip(cid)
 	if err != nil {

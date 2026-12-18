@@ -20,15 +20,25 @@ const (
 	MaxInput = 8 << 20
 	// MaxEdgeIn rejects a picture whose width or height exceeds this,
 	// so a tiny compressed file cannot expand into a huge bitmap.
-	MaxEdgeIn = 8000
+	MaxEdgeIn = 8192
 	// MaxPixels rejects a picture with more pixels than this, even when
 	// each side stays under MaxEdgeIn.
-	MaxPixels = 16_000_000
+	MaxPixels = 1 << 24
 	// MaxEdgeOut is the longest side of the picture that is actually sent.
 	MaxEdgeOut = 1280
 	// MaxBytes is the largest image stored in a message.
 	MaxBytes = 200 << 10
+	// maxProseRunes caps the text kept beside one image.
+	maxProseRunes = 4096
 )
+
+// AvatarEdge is the longest side of a profile picture shared with members.
+const AvatarEdge = 96
+
+// AvatarBytes is the largest profile picture stored or sent.
+// A chat image may be much larger. A profile is sent to every connected peer
+// and kept on their disk, so it stays small.
+const AvatarBytes = 32 << 10
 
 // Reencode decodes a JPEG or a PNG and returns the same format, rebuilt from pixels.
 // The longest side is at most MaxEdgeOut and the file is at most MaxBytes.
@@ -36,31 +46,9 @@ const (
 // bytes that were not part of the picture are dropped. A PNG keeps its
 // transparency. GIF, SVG and WebP are refused.
 func Reencode(data []byte) (format string, pixels []byte, err error) {
-	if len(data) == 0 {
-		return "", nil, errors.New("image vide")
-	}
-	if len(data) > MaxInput {
-		return "", nil, errors.New("image trop lourde")
-	}
-	if isGIF(data) {
-		return "", nil, errors.New("GIF refusé")
-	}
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	img, format, err := decodePicture(data)
 	if err != nil {
-		if errors.Is(err, image.ErrFormat) {
-			return "", nil, errors.New("format d'image non accepté (JPEG ou PNG)")
-		}
-		return "", nil, errors.New("image illisible")
-	}
-	if format != "jpeg" && format != "png" {
-		return "", nil, errors.New("format d'image non accepté (JPEG ou PNG)")
-	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > MaxEdgeIn || cfg.Height > MaxEdgeIn || cfg.Width*cfg.Height > MaxPixels {
-		return "", nil, errors.New("image trop grande")
-	}
-	img, format, err := image.Decode(bytes.NewReader(data))
-	if err != nil {
-		return "", nil, errors.New("image illisible")
+		return "", nil, err
 	}
 	if format == "png" {
 		pixels, err = encodePNG(img)
@@ -68,6 +56,64 @@ func Reencode(data []byte) (format string, pixels []byte, err error) {
 	}
 	pixels, err = encodeJPEG(img)
 	return "jpeg", pixels, err
+}
+
+// ReencodeAvatar builds a profile picture from a JPEG or a PNG.
+// The longest side is AvatarEdge. A PNG that still exceeds AvatarBytes is
+// written as a JPEG, so a photo can be shared. GIF, SVG and WebP are refused.
+func ReencodeAvatar(data []byte) (format string, pixels []byte, err error) {
+	img, format, err := decodePicture(data)
+	if err != nil {
+		return "", nil, err
+	}
+	img = fit(img, AvatarEdge)
+	if format == "png" {
+		var buf bytes.Buffer
+		enc := png.Encoder{CompressionLevel: png.BestCompression}
+		if err := enc.Encode(&buf, img); err == nil && buf.Len() <= AvatarBytes {
+			return "png", buf.Bytes(), nil
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 75}); err != nil {
+		return "", nil, err
+	}
+	if buf.Len() > AvatarBytes {
+		return "", nil, errors.New("avatar trop lourd")
+	}
+	return "jpeg", buf.Bytes(), nil
+}
+
+// decodePicture checks the bounds and returns the pixels of a JPEG or a PNG.
+// The format is the one the bytes actually are, after the header check.
+func decodePicture(data []byte) (image.Image, string, error) {
+	if len(data) == 0 {
+		return nil, "", errors.New("image vide")
+	}
+	if len(data) > MaxInput {
+		return nil, "", errors.New("image trop lourde")
+	}
+	if isGIF(data) {
+		return nil, "", errors.New("GIF refusé")
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		if errors.Is(err, image.ErrFormat) {
+			return nil, "", errors.New("format d'image non accepté (JPEG ou PNG)")
+		}
+		return nil, "", errors.New("image illisible")
+	}
+	if format != "jpeg" && format != "png" {
+		return nil, "", errors.New("format d'image non accepté (JPEG ou PNG)")
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > MaxEdgeIn || cfg.Height > MaxEdgeIn || cfg.Width*cfg.Height > MaxPixels {
+		return nil, "", errors.New("image trop grande")
+	}
+	img, format, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", errors.New("image illisible")
+	}
+	return img, format, nil
 }
 
 // isGIF reports a GIF header. Those files are refused before decoding,
@@ -191,7 +237,7 @@ func Marker(format string, pixels []byte) string {
 
 // SanitizeMessage keeps the prose and at most one image.
 // The image is decoded and re-encoded. A marker that is not a real picture,
-// or any further marker, is removed. The prose is capped at 4000 runes.
+// or any further marker, is removed. The prose is capped at maxProseRunes.
 func SanitizeMessage(text string) string {
 	var clean string
 	if i := strings.Index(text, "[[img:"); i >= 0 {
@@ -205,7 +251,7 @@ func SanitizeMessage(text string) string {
 			}
 		}
 	}
-	prose := clipRunes(strings.TrimSpace(stripImgSpans(text)), 4000)
+	prose := clipRunes(strings.TrimSpace(stripImgSpans(text)), maxProseRunes)
 	if clean == "" {
 		return prose
 	}

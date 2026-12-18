@@ -14,7 +14,7 @@ import (
 
 // maxTermsRunes matches the server cap. A larger body is ignored so the
 // client never asks the user to accept text the server would not publish.
-const maxTermsRunes = 8000
+const maxTermsRunes = 8192
 
 // termsDigest is the hex SHA-256 of the terms text, the same value the server
 // puts in terms_sha256. The client stores that hash once the user accepts.

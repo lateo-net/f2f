@@ -16,7 +16,7 @@ func TestFoldWallReplaysOnce(t *testing.T) {
 	const author = "aaaaaaaaaaaaaaaa"
 	const other = "bbbbbbbbbbbbbbbb"
 	const mod = "cccccccccccccccc"
-	msgBlob, err := index.EncryptWall(secret, ChatMsg{From: "pretend", Text: "salut", TS: 10})
+	msgBlob, err := index.EncryptWall(secret, ChatMsg{From: "pretend", Name: "Ada", Text: "salut", TS: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestFoldWallReplaysOnce(t *testing.T) {
 	add(author, "report", reportBlob)
 	add(other, "delete", deleteBlob)
 	got := foldWallChain(secret, mod, nil, page.Records)
-	if len(got) != 1 || got[0].From != author || got[0].Text != "salut" {
+	if len(got) != 1 || got[0].From != author || got[0].Name != "Ada" || got[0].Text != "salut" {
 		t.Fatalf("message: %+v", got)
 	}
 	if len(got[0].Reactions["ok"]) != 1 || got[0].Reactions["ok"][0] != other {

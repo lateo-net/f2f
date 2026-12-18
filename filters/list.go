@@ -21,7 +21,7 @@ const (
 	listPrefix   = "badwords-"
 	maxListBytes = 256 << 10
 	maxPhraseLen = 6
-	maxPhrases   = 5000
+	maxPhrases   = 8192
 )
 
 //go:embed badwords-*

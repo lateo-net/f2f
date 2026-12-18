@@ -1,0 +1,22 @@
+{
+  "listen": "unix:$HOME/f2f/f2f.sock",
+  "db": "$HOME/f2f/f2f.db",
+  "ollama_url": "",
+  "ollama_model": "ministral-3:3b",
+  "ollama_expert_model": "muse-glimmer:30b",
+  "ollama_decision_model": "d1:3b",
+  "mod_level": "off",
+  "mod_prompt": "Cette communauté est familiale. Pas de contenu sexuel, violent ou haineux. On peut plaisanter mais sans blesser. Réponds uniquement YES ou NO.",
+  "index_ttl_hours": 128,
+  "max_clients": 32,
+  "allow_create": true,
+  "allow_private": false,
+  "persist_indexes": false,
+  "review_reported": false,
+  "filter_words": true,
+  "terms": "====================\n\nf2f sert à échanger avec des personnes que tu connais.\n\nLe mur et les fichiers sont chiffrés avec le secret de la communauté. Le serveur ne peut pas les lire.\n\nTu choisis ce que tu publies et ce que tu partages. Ne partage pas de secrets (clefs, jetons, documents sensibles).\n\nReste respectueux et tolérant.\n\nAccepter signifie que tu as lu et compris ce texte.",
+  "blocklist": "$HOME/f2f/blocklist.txt",
+  "auto_bluetack_level1": false,
+  "blocklists": [],
+  "ip_whitelist": []
+}

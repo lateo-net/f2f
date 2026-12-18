@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"time"
+
+	"f2f/internal/protocol"
 )
 
 // wallEmojiNames are the only reactions a wall post accepts.
@@ -33,9 +35,15 @@ func wallEmojiOK(name string) bool {
 }
 
 // cleanWallMessages drops reaction keys and peer ids the wall does not accept.
+// A nickname that is too long or contains a control character is cleared.
 func cleanWallMessages(msgs []ChatMsg) {
 	for i := range msgs {
 		msgs[i].Reactions = cleanReactions(msgs[i].Reactions)
+		name, ok := protocol.CleanNickname(msgs[i].Name)
+		if !ok {
+			name = ""
+		}
+		msgs[i].Name = name
 	}
 }
 

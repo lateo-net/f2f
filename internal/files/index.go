@@ -30,7 +30,16 @@ func IndexDir(dir string) ([]FileMeta, error) {
 // IndexDirUntil walks dir like IndexDir. stop is checked before each file.
 // When stop returns true, the walk ends with ErrPaused and the files already seen.
 func IndexDirUntil(dir string, stop func() bool) ([]FileMeta, error) {
+	metas, _, err := IndexDirSkipped(dir, stop)
+	return metas, err
+}
+
+// IndexDirSkipped walks dir like IndexDirUntil.
+// skipped counts sensitive directories and files that were not opened.
+// A file inside a skipped directory is not counted again and is not hashed.
+func IndexDirSkipped(dir string, stop func() bool) ([]FileMeta, int, error) {
 	var out []FileMeta
+	skipped := 0
 	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if stop != nil && stop() {
 			return ErrPaused
@@ -42,9 +51,19 @@ func IndexDirUntil(dir string, stop func() bool) ([]FileMeta, error) {
 			if strings.HasPrefix(info.Name(), ".") && path != dir {
 				return filepath.SkipDir
 			}
+			// Skip before any child is opened. The share root is included:
+			// a folder named secrets must not contribute its files.
+			if skipDir, _ := IndexSkip(dir, path, info); skipDir {
+				skipped++
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if strings.HasPrefix(info.Name(), ".") {
+			return nil
+		}
+		if _, skipFile := IndexSkip(dir, path, info); skipFile {
+			skipped++
 			return nil
 		}
 		f, err := os.Open(path)
@@ -66,7 +85,7 @@ func IndexDirUntil(dir string, stop func() bool) ([]FileMeta, error) {
 		})
 		return nil
 	})
-	return out, err
+	return out, skipped, err
 }
 
 // OpenRange opens a file and seeks to offset, returning a reader limited to length

@@ -48,11 +48,11 @@ Le texte libre (`{"text":"…"}`) reste le moyen de choisir soi-même la phrase,
 
 ## Limites
 
-- 12 avis acceptés par communauté et par heure. Au-delà, la forge reçoit 429 et rien n’est ajouté. Le compteur est en mémoire : un redémarrage du serveur le remet à zéro.
-- 20 avis en attente au plus. Les plus anciens sont écartés.
+- 16 avis acceptés par communauté et par heure. Au-delà, la forge reçoit 429 et rien n’est ajouté. Le compteur est en mémoire : un redémarrage du serveur le remet à zéro.
+- 24 avis en attente au plus. Les plus anciens sont écartés.
 - Environ 30 essais ratés par minute et par adresse IP. Un jeton deviné au hasard répond 404, puis 429.
 - Le serveur voit le texte de l’avis jusqu’à ce que le client du modérateur le copie sur le mur chiffré. Il n’écrit ni le jeton ni ce texte dans ses logs. Il ne garde que l’empreinte SHA-256 du jeton.
-- Si le client s’arrête entre la récupération de l’avis et sa publication, l’avis est perdu. S’il est fermé, les avis attendent dans la limite des 20.
+- Si le client s’arrête entre la récupération de l’avis et sa publication, l’avis est perdu. S’il est fermé, les avis attendent dans la limite des 24.
 
 ## Ce qui ne transite pas
 

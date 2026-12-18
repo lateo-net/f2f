@@ -44,6 +44,9 @@ func TestDarkCSSIsAccepted(t *testing.T) {
 	if !strings.Contains(b.CSS, ".tok-k { color: #8ab4f8; }") || !strings.Contains(b.CSS, ".tok-s { color: #81c995; }") || !strings.Contains(b.CSS, ".tok-c { color: #9aa0a6; }") {
 		t.Fatal("dark theme should keep code colors readable")
 	}
+	if !strings.Contains(b.CSS, ".wall-sync, .delivery-status") || !strings.Contains(b.CSS, ".delivery-status.wait") || !strings.Contains(b.CSS, ".delivery-status.ok") || !strings.Contains(b.CSS, ".delivery-status.off") {
+		t.Fatal("dark theme should share the delivery pills with the wall")
+	}
 	light, ok := Lookup("light")
 	if !ok || light.CSS != "" || light.Name != "light" {
 		t.Fatalf("light = %#v", light)

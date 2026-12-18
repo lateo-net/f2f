@@ -23,7 +23,7 @@ Designed to be simple to deploy and usable on both the Internet and air-gapped n
 
 ```bash
 # Server
-go run ./cmd/server -config examples/f2f-server.json
+go run ./cmd/server -config examples/self-hosted/f2f-server.json
 
 # Client
 go run ./cmd/client -daemon
@@ -37,6 +37,7 @@ go run ./cmd/client -daemon
 | --- | --- |
 | docs/PROTOCOL.md | Protocol and endpoints |
 | docs/INSTALL-SERVER.md | Server installation |
+| docs/SHARED-HOSTING.md | Shared hosting (Passenger) and setup pitfalls |
 | docs/INSTALL-CLIENT.md | Client installation |
 | docs/ADMIN-GUIDE.md | Administrator guide |
 | docs/USER-GUIDE.md | User guide |

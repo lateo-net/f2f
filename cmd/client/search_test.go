@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"f2f/internal/files"
@@ -92,6 +94,127 @@ func TestSearchKindKeepsMatchingFiles(t *testing.T) {
 	}
 	if peerHitOK(files.FileMeta{Name: "a.mp3", Size: 1}, "a", "image", 0) {
 		t.Fatal("audio hit should not pass an image filter")
+	}
+}
+
+// TestSearchDropsSensitiveNames checks that credential-like names and paths
+// stay out of local results and of offers from other members.
+func TestSearchDropsSensitiveNames(t *testing.T) {
+	c, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.fileIdx["docs/readme.txt"] = files.FileMeta{Name: "docs/readme.txt", Size: 1, Path: "/tmp/docs/readme.txt"}
+	c.fileIdx["docs/tokens.json"] = files.FileMeta{Name: "docs/tokens.json", Size: 1, Path: "/tmp/docs/tokens.json"}
+	c.fileIdx["docs/secretary.txt"] = files.FileMeta{Name: "docs/secretary.txt", Size: 1}
+	c.fileIdx["notes.txt"] = files.FileMeta{Name: "notes.txt", Size: 1, Path: "/tmp/secrets/notes.txt"}
+	got := c.searchLocal("txt", "")
+	names := map[string]bool{}
+	for _, m := range got {
+		names[m.Name] = true
+	}
+	if !names["docs/readme.txt"] || !names["docs/secretary.txt"] || names["notes.txt"] || len(got) != 2 {
+		t.Fatalf("hits %+v", got)
+	}
+	if len(c.searchLocal("token", "")) != 0 {
+		t.Fatal("tokens.json should not be returned")
+	}
+	if peerHitOK(files.FileMeta{Name: "api/tokens.json", Size: 1}, "token", "", 0) {
+		t.Fatal("a sensitive name should not be offered")
+	}
+	if !peerHitOK(files.FileMeta{Name: "secretary.txt", Size: 1}, "secret", "", 0) {
+		t.Fatal("secretary should stay searchable")
+	}
+}
+
+// TestReindexDropsSensitiveNames checks that an incremental pass removes a
+// sensitive file already in the index and does not hash a sensitive directory.
+func TestReindexDropsSensitiveNames(t *testing.T) {
+	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
+	c, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "keep.txt"), []byte("a"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "tokens.txt"), []byte("b"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "secrets"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "secrets", "note.txt"), []byte("c"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	c.config.SharedDirs = []SharedDir{{Path: dir}}
+	c.fileIdx["keep.txt"] = files.FileMeta{Name: "keep.txt", Path: filepath.Join(dir, "keep.txt")}
+	c.fileIdx["tokens.txt"] = files.FileMeta{Name: "tokens.txt", Path: filepath.Join(dir, "tokens.txt")}
+	c.fileIdx["secrets/note.txt"] = files.FileMeta{Name: "secrets/note.txt", Path: filepath.Join(dir, "secrets", "note.txt")}
+	c.mu.Unlock()
+	c.reindexIncremental()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if _, ok := c.fileIdx["keep.txt"]; !ok || len(c.fileIdx) != 1 {
+		t.Fatalf("index %+v", c.fileIdx)
+	}
+}
+
+// TestLoadIndexDropsSensitiveNames checks that a cache from before the filter
+// is rewritten without the sensitive rows, and that the log path is not this test's job.
+func TestLoadIndexDropsSensitiveNames(t *testing.T) {
+	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
+	c, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := map[string]files.FileMeta{
+		"keep.txt":   {Name: "keep.txt", Path: "/tmp/keep.txt"},
+		"tokens.txt": {Name: "tokens.txt", Path: "/tmp/tokens.txt"},
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := statePath("f2f-index.json")
+	if err := os.WriteFile(path, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !c.loadIndex() {
+		t.Fatal("cache should load")
+	}
+	c.mu.RLock()
+	_, kept := c.fileIdx["keep.txt"]
+	_, dropped := c.fileIdx["tokens.txt"]
+	c.mu.RUnlock()
+	if !kept || dropped {
+		t.Fatalf("index %+v", c.fileIdx)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(saved), "tokens") {
+		t.Fatal("sensitive name still in the cache")
+	}
+}
+
+// TestHandleGetRefusesSensitiveName checks that a leftover index row is not sent.
+func TestHandleGetRefusesSensitiveName(t *testing.T) {
+	c, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.fileIdx["tokens.txt"] = files.FileMeta{Name: "tokens.txt", Path: "/tmp/tokens.txt", Size: 4}
+	payload, err := json.Marshal(files.GetReq{Name: "tokens.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.handleGet("peer0123", payload)
+	if len(c.uploads) != 0 {
+		t.Fatalf("upload started: %+v", c.uploads)
 	}
 }
 

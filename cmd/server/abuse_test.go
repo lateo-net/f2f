@@ -451,6 +451,82 @@ func TestAllowIndexBurstThenRefuses(t *testing.T) {
 	}
 }
 
+// TestAllowIndexPostThenReplace checks that uploads are budgeted apart from downloads,
+// and that one member cannot replace the same community index without a pause.
+func TestAllowIndexPostThenReplace(t *testing.T) {
+	s := &Server{}
+	for i := 0; i < indexPostBurst; i++ {
+		if !s.allowIndexPost("192.0.2.1") {
+			t.Fatalf("upload %d should pass the burst", i)
+		}
+	}
+	if s.allowIndexPost("192.0.2.1") {
+		t.Fatal("an upload past the burst should be refused")
+	}
+	if !s.allowIndexPost("192.0.2.2") {
+		t.Fatal("another address should have its own upload budget")
+	}
+	if !s.allowIndex("192.0.2.1") {
+		t.Fatal("a download should keep the separate fetch budget")
+	}
+	for i := 0; i < indexReplaceBurst; i++ {
+		if !s.allowIndexReplace("peer", "cid") {
+			t.Fatalf("replacement %d should pass", i)
+		}
+	}
+	if s.allowIndexReplace("peer", "cid") {
+		t.Fatal("a further replacement should wait")
+	}
+	if !s.allowIndexReplace("peer", "other") {
+		t.Fatal("another community should have its own replacement budget")
+	}
+	if s.allowIndexReplace("", "cid") {
+		t.Fatal("an empty member should be refused")
+	}
+}
+
+// TestSameIndexRefreshesTimeWithoutCopying checks that an identical blob
+// does not grow the stored bytes and still moves the receipt time.
+func TestSameIndexRefreshesTimeWithoutCopying(t *testing.T) {
+	s := &Server{}
+	blob := []byte{1, 2, 3}
+	c := &Community{indexes: map[string][]byte{"a": append([]byte(nil), blob...)}, indexTS: map[string]int64{"a": 10}}
+	s.indexBytes = int64(len(blob))
+	if !s.sameIndex(c, "cid", "a", blob) {
+		t.Fatal("identical bytes should be recognized")
+	}
+	s.touchIndex(c, "cid", "a")
+	if s.indexBytes != int64(len(blob)) || c.indexTS["a"] < time.Now().Unix()-2 {
+		t.Fatalf("bytes %d time %d", s.indexBytes, c.indexTS["a"])
+	}
+	if s.sameIndex(c, "cid", "a", []byte{9}) {
+		t.Fatal("a different blob should not match")
+	}
+
+	st, err := storage.Open(filepath.Join(t.TempDir(), "f2f.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	disk := &Server{store: st, persistIndexes: true}
+	if err := st.SaveFileIndex("cid", "peer", blob); err != nil {
+		t.Fatal(err)
+	}
+	if !disk.sameIndex(nil, "cid", "peer", blob) {
+		t.Fatal("stored bytes should match")
+	}
+	if err := st.TouchFileIndex("cid", "peer"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.FileIndex("cid", "peer")
+	if err != nil || !bytes.Equal(got, blob) {
+		t.Fatalf("blob after touch: %v %v", got, err)
+	}
+	if disk.sameIndex(nil, "cid", "peer", []byte{9}) {
+		t.Fatal("a different stored blob should not match")
+	}
+}
+
 // TestReadBodyStopsPastMax checks that an oversized body is flagged
 // without being returned as a successful read.
 func TestReadBodyStopsPastMax(t *testing.T) {

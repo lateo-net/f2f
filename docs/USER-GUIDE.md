@@ -36,13 +36,13 @@ Si l’admin a désactivé les créations, un message clair s’affiche.
 
 ### Secret fort (obligatoire)
 
-Le client **et le serveur** refusent les secrets trop faibles.
+Le client **et le serveur** refusent un secret de moins de 24 caractères, ou sans lettre.
 
 Règles :
-- **Minimum 18 caractères** (24+ recommandé pour les passphrases)
+- **Minimum 24 caractères** (32+ recommandé pour les passphrases)
 - Doit contenir des lettres
 - Les **espaces sont acceptés et encouragés** (passphrases)
-- Les chiffres sont recommandés (obligatoires si la passphrase fait moins de 24 caractères)
+- Les chiffres sont recommandés (obligatoires, côté client, si la passphrase fait moins de 32 caractères)
 
 **Privilégie les passphrases** : plus faciles à retenir et souvent plus entropiques qu’un mot de passe court complexe.
 
@@ -71,15 +71,15 @@ Envoie-le uniquement à des personnes de confiance.
 
 ### Langue
 - Défaut : **français** (fr_FR)
-- Changement dans la section **Langue** de l’interface (Français / English)
+- Changement dans la section **Langue** de l’interface (Français / English). Le menu applique le choix tout de suite et recharge la page.
 
 ### Templates (expérimental)
 
 Fonctionnalité **expérimentale** et optionnelle.
 - Section **Apparence**, distincte de la langue
-- Liste déroulante remplie en interrogeant le serveur. **light** est l’apparence d’origine. **dark** est un thème sombre fourni pour l’essayer. Les archives envoyées s’ajoutent à cette liste.
+- Liste déroulante remplie en interrogeant le serveur. **light** est l’apparence d’origine. **dark** est un thème sombre fourni pour l’essayer. Les archives envoyées s’ajoutent à cette liste. Le menu applique le choix tout de suite et recharge la page.
 - À côté : formulaire d’**upload d’archive** (`.zip` contenant `index.html` et/ou `style.css`, et éventuellement des images PNG, JPEG ou GIF citées dans le CSS par `url(fichier.png)`)
-- Le template sélectionné est appliqué immédiatement (CSS injecté dans l’interface)
+- Après le rechargement, le CSS du template est injecté dans l’interface. L’envoi d’une archive garde son bouton.
 - Les templates sont **globaux** sur le serveur (non liés à une communauté)
 - Le serveur vérifie strictement le contenu
 - Voir `TEMPLATE-GUIDE.md`
@@ -93,23 +93,24 @@ Dans **Paramètres**, parcours les dossiers avec la liste et le bouton **Dossier
 - Le choix d’une communauté est facultatif : sans choix, le dossier est partagé dans toutes tes communautés ; avec un choix, il n’est visible que dans celle-ci.
 - Les dossiers système, la racine du disque et les raccourcis qui sortent du dossier courant sont refusés. Un disque amovible peut être partagé depuis son point de montage dans `/run/media`.
 - Partager tout le dossier personnel demande confirmation. Les fichiers cachés ne sont pas indexés. Le dossier de configuration (clé et secrets) est toujours exclu.
+- Un fichier ou un dossier dont le nom contient, comme mot, `secret`, `credential`, `token`, `password` ou `passwd` (avec un `s` de pluriel) n’est pas indexé. Le chemin est examiné de la même façon. Un mot plus long reste visible : `secretary` et `tokenizer` ne sont pas concernés.
 - **Ne plus partager** retire le dossier de l’index et des résultats proposés aux autres membres.
 
 ### Indexer et rechercher
 
-Le client conserve l’index local dans `f2f-index.json`, à côté de la configuration. Il vérifie les changements toutes les cinq minutes par défaut et ne retraite que les fichiers ajoutés, modifiés ou supprimés. **Pause** suspend le parcours ; **Reprendre** le relance. Le choix est conservé après redémarrage.
+Le client conserve l’index local dans `f2f-index.json`, à côté de la configuration. Toutes les huit minutes, il compare les noms, les tailles et les dates des fichiers déjà indexés, sans les relire. Une indexation incrémentale ne part que si quelque chose a changé, et jamais pendant qu’une autre indexation est déjà en cours. **Pause** suspend le parcours ; **Reprendre** le relance. Le choix est conservé après redémarrage.
 
-L’index est envoyé au serveur au démarrage, à l’ajout d’un dossier et quand tu cesses de le partager. Il est chiffré : le serveur ne voit pas les noms de fichiers ni la requête de recherche.
+L’index part une fois à chaque démarrage du client, même si les noms publiés sont déjà connus : le serveur peut avoir perdu sa copie. Un ajout de dossier ou l’arrêt d’un partage le renvoie seulement quand ces noms ont changé. Le serveur peut aussi le redemander pendant que le client reste ouvert : dans les 8 dernières heures avant l’échéance de la copie (128 h par défaut), au plus un envoi toutes les 8 minutes, et si ce client n’a encore rien déposé, une fois après environ 2 heures puis au plus une fois toutes les 8 heures. Ces demandes sont étalées pour ne pas partir toutes en même temps, et elles se taisent quand la mémoire des index est pleine. Si le serveur a encore la copie au démarrage et que l’index local est celui du dernier envoi accepté, le gros envoi est sauté. Un index plus récent part quand même : la copie du serveur peut dater d’avant ce changement. Le mur et les signaux ne sont relus que lorsqu’ils ont changé. Un blob identique ne fait que renouveler la date côté serveur. Il est chiffré : le serveur ne voit pas les noms de fichiers ni la requête de recherche.
 
-Les résultats distinguent les fichiers locaux et ceux proposés par les membres. Les résultats distants identiques sont regroupés et indiquent le nombre de sources ayant répondu. Le client peut répartir un téléchargement entre huit sources directes au plus ; ce nombre ne garantit pas qu’elles resteront disponibles.
+Les résultats distinguent trois listes : les fichiers de cet ordinateur, ceux proposés tout de suite par les membres connectés, et ceux vus récemment dans les index déposés sur le serveur. Le texte cherché n’est pas envoyé au serveur : le client télécharge ces index chiffrés et les lit chez lui. Un fichier de la troisième liste propose un téléchargement si le membre qui l’a publié est en ligne. **Mettre en file** l’ajoute aux réceptions même s’il est absent : le transfert attend une place libre et que ce membre soit de nouveau joignable en direct. **Tout mettre en file** fait de même pour toute la liste. Un membre seulement joignable par le relais ne peut pas envoyer le fichier. Les résultats identiques proposés en direct sont regroupés et indiquent le nombre de sources ayant répondu. Le client peut répartir un téléchargement entre huit sources directes au plus ; ce nombre ne garantit pas qu’elles resteront disponibles.
 
-Une recherche demande au moins deux caractères. Le menu de filtre permet de limiter les résultats aux images, fichiers audio, vidéos, documents ou archives.
+Une recherche demande au moins deux caractères. Le menu de filtre permet de limiter les résultats aux images, fichiers audio, vidéos, documents ou archives. Les noms qui contiennent `secret`, `credential`, `token`, `password` ou `passwd` (pluriel compris) n’apparaissent pas, y compris lorsqu’un autre membre les propose encore.
 
 ### Recevoir et suivre les transferts
 
-La section **Téléchargements** choisit le dossier de destination, proposé par défaut sous `Downloads/f2f`. Le dossier personnel entier et le dossier de configuration ne peuvent pas servir de destination. **Partager ce dossier** est décoché par défaut ; si tu l’actives, les fichiers reçus seront proposés dans toutes tes communautés après leur indexation.
+La section **Téléchargements** choisit le dossier de destination, proposé par défaut sous `Downloads/f2f`. Le dossier personnel entier et le dossier de configuration ne peuvent pas servir de destination. **Utiliser ce dossier** est le seul bouton d’enregistrement de la section : il est placé au-dessus des réglages qui s’appliquent tout seuls. **Partager ce dossier** est décoché par défaut ; si tu l’actives, les fichiers reçus seront proposés dans toutes tes communautés après leur indexation. La même section fixe combien de transferts partent en même temps : 4 téléchargements et 2 envois par défaut, entre 1 et 32. Au-delà, les fichiers attendent. Baisser la limite n’arrête pas un transfert déjà commencé. Le débit montant des envois est illimité par défaut : **0** et **-1** gardent cette absence de limite. Une limite se règle en Mo/s, au moins 1 et au plus 1024, et elle est partagée par tous les envois en cours. Elle ralentit les octets encore à envoyer. Le partage, le nombre de transferts et le débit sont enregistrés quand le champ est quitté ou quand les flèches changent la valeur. Pendant la saisie, le rafraîchissement de la page laisse le chiffre en cours.
 
-L’onglet **Transferts** sépare les réceptions et les envois. Clique sur le nom d’un téléchargement terminé pour ouvrir son dossier. Les téléchargements peuvent reprendre après une interruption et utiliser plusieurs sources.
+L’onglet **Transferts** sépare les réceptions et les envois. Une réception en cours ou en attente peut être mise en pause ou supprimée. La pause libère la place : les fichiers suivants continuent, et le fichier en pause ne reprend que si tu le demandes. Clique sur le nom d’un téléchargement terminé pour ouvrir son dossier. Un téléchargement interrompu revient en file quand le membre est de nouveau relié. Plusieurs sources directes restent possibles, dans la limite des téléchargements simultanés.
 
 ### État du réseau
 
@@ -119,7 +120,7 @@ Les commandes du bot `/peers`, `/status` et `/diag` affichent les pairs en ligne
 
 ### Pseudonyme et participants
 
-Dans **Paramètres**, tu peux choisir un pseudonyme de 32 caractères au plus. Il est signé et partagé avec les autres membres ; un champ vide affiche ton identifiant court. Les membres distants ont un avatar à initiales généré localement. Un clic sur un participant ouvre son chat privé.
+Dans **Paramètres**, tu peux choisir un pseudonyme de 32 caractères au plus. Il est signé et partagé avec les autres membres ; un champ vide affiche ton identifiant court. Le mur garde ce nom dans le message chiffré : les autres le voient même si tu n'es plus en ligne. Une image de profil JPEG ou PNG est réduite (96 pixels, 32 Ko au plus) puis envoyée aux membres connectés, en direct ou par le relais chiffré. Tant qu'ils ne l'ont pas reçue, ils voient des initiales. Un clic sur un participant ouvre son chat privé. La taille maximale d’un fichier privé, en Mo, est enregistrée quand le champ est quitté ou quand les flèches changent la valeur. Un nombre vide ou négatif est refusé. Pendant la saisie, le rafraîchissement laisse le chiffre en cours.
 
 ### Chat room
 
@@ -129,7 +130,7 @@ Le salon échange des messages entre les membres de la communauté. Les clients 
 
 Le chat privé permet d’échanger avec un membre ou avec le bot. Son cadre occupe la hauteur disponible sous le titre et les onglets ; la colonne des messages défile indépendamment. Si le serveur utilise Ollama, le badge **LLM** indique si le modèle est prêt. Une question libre reçoit une réponse générale ; pour les questions sur f2f, l’assistant s’appuie sur les guides compilés dans le serveur. La réponse apparaît progressivement et le champ de saisie reste désactivé jusqu’à la fin. Il n’invente pas les commandes absentes de ces guides.
 
-Si l’administrateur a défini un `ollama_expert_model`, le chat avec le bot propose les profils **Standard** et **Expert**. Le modèle expert ne sert qu’aux questions libres dans ce chat. Les commandes et la modération utilisent le modèle standard ; le premier appel expert peut durer plusieurs minutes. Le modèle décisionnel indiqué dans la configuration est réservé à un usage futur et n’est pas chargé.
+Si l’administrateur a défini un `ollama_expert_model`, le switch placé dans la case du bot à côté du badge LLM bascule entre les profils **Standard** et **Expert**. Le libellé à côté du switch indique le profil actif, qui s’applique aux questions libres suivantes dans ce chat. Le modèle expert ne sert qu’à ces questions ; les commandes et la modération utilisent le modèle standard. Le premier appel expert peut durer plusieurs minutes. Le modèle décisionnel indiqué dans la configuration est réservé à un usage futur et n’est pas chargé.
 
 `/help` affiche les commandes dans la langue de l’interface. Une saisie commençant par `/` propose les commandes ; Entrée ou Tab complète la suggestion sélectionnée. `/clear` vide la conversation locale avec le bot et son contexte récent côté serveur. Les autres chats et le mur ne sont pas concernés.
 
@@ -137,9 +138,11 @@ Tout membre peut utiliser `/mute <cible>` et `/unmute <cible>` pour couper ou r�
 
 ### Remise des messages et historique
 
-En cas de coupure, le client retente la remise d’un message pendant **une heure au maximum**. Son état apparaît sous le message : en attente, remis ou expiré. Les identifiants et accusés de réception évitent les doublons.
+En cas de coupure, le client retente la remise d’un message pendant **une heure au maximum**, toutes les 15 secondes, en direct puis par le relais chiffré. Une pastille à côté de l’auteur reprend les couleurs du mur. Le libellé apparaît au survol.
 
-Dans **Paramètres**, **Conserver les messages en attente sur disque (chiffrés)** permet de retrouver cette file après l’arrêt du client. L’option est désactivée par défaut et ne conserve que les messages en attente. Le chiffrement utilise la clé d’identité locale ; une copie du dossier de configuration contient aussi cette clé. L’historique complet des conversations n’est pas restauré après un redémarrage.
+Dans le salon, les destinataires sont les membres présents au moment de l’envoi. Quelqu’un d’absent à cet instant n’est pas dans la liste et ne reçoit pas le message plus tard. La pastille reste ambre tant qu’il manque au moins un accusé de cette liste. Elle passe au vert quand chacun de ces membres a accusé réception. S’il en manque encore au bout d’une heure, elle passe au rouge, même si les autres ont déjà reçu le message. À deux clients, la liste ne contient que l’autre personne. Seul dans le salon, il n’y a pas de pastille : le message reste local. Le chat privé suit la même règle avec un seul destinataire. Les identifiants et accusés de réception évitent les doublons.
+
+Dans **Paramètres**, **Conserver les messages en attente sur disque (chiffrés)** permet de retrouver cette file après l’arrêt du client. La case s’enregistre dès qu’elle change. L’option est désactivée par défaut et ne conserve que les messages en attente. Le chiffrement utilise la clé d’identité locale ; une copie du dossier de configuration contient aussi cette clé. L’historique complet des conversations n’est pas restauré après un redémarrage.
 
 ### Rédiger un message
 

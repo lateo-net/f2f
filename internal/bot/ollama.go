@@ -22,8 +22,15 @@ import (
 const maxOllamaResponse = 8 << 20
 const maxOllamaTagsResponse = 4 << 20
 const maxOllamaPSResponse = 1 << 20
-const defaultGenerationTimeout = 2 * time.Minute
-const shortGenerationTimeout = 90 * time.Second
+
+// defaultGenerationTimeout bounds a standard model call.
+const defaultGenerationTimeout = 4 * time.Minute
+
+// longGenerationTimeout bounds an expert call, including the time to load the model.
+const longGenerationTimeout = 8 * time.Minute
+
+// shortGenerationTimeout bounds a wall review. It stays under a full generation.
+const shortGenerationTimeout = 128 * time.Second
 
 var ollamaTransport = func() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -123,7 +130,7 @@ func (c *Connector) Generate(prompt string) (string, error) {
 
 // GenerateLong allows time for an administrator-configured large model to load.
 func (c *Connector) GenerateLong(prompt string) (string, error) {
-	return c.generate(prompt, nil, 5*time.Minute)
+	return c.generate(prompt, nil, longGenerationTimeout)
 }
 
 // GenerateStream returns text fragments as Ollama produces them.
@@ -141,9 +148,9 @@ func (c *Connector) GenerateLongStream(prompt string, onChunk func(string) error
 	return c.GenerateLongStreamContext(context.Background(), prompt, onChunk)
 }
 
-// GenerateLongStreamContext streams a long completion with caller cancellation and a five-minute cap.
+// GenerateLongStreamContext streams a long completion with caller cancellation and an eight-minute cap.
 func (c *Connector) GenerateLongStreamContext(parent context.Context, prompt string, onChunk func(string) error) (string, error) {
-	return c.generateStream(parent, prompt, 5*time.Minute, onChunk)
+	return c.generateStream(parent, prompt, longGenerationTimeout, onChunk)
 }
 
 // GenerateShort asks for a few tokens at temperature zero.

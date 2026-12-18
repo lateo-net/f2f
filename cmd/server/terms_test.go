@@ -44,6 +44,21 @@ func TestTermsHashOmitsTheBody(t *testing.T) {
 	}
 }
 
+// TestOmittedIndexTTLUsesTheDefault checks that a config without index_ttl_hours
+// keeps the built-in server retention.
+func TestOmittedIndexTTLUsesTheDefault(t *testing.T) {
+	if defaultIndexTTLHours != 128 {
+		t.Fatalf("default %d", defaultIndexTTLHours)
+	}
+	path := filepath.Join(t.TempDir(), "server.json")
+	if err := os.WriteFile(path, []byte(`{"listen":":9"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadConfig(path).IndexTTLHours; got != defaultIndexTTLHours {
+		t.Fatalf("omitted ttl %d", got)
+	}
+}
+
 // TestDefaultTermsWhenTheKeyIsAbsent checks that a missing terms key keeps the
 // short built-in text, and that an explicit empty string turns the terms off.
 func TestDefaultTermsWhenTheKeyIsAbsent(t *testing.T) {
@@ -61,7 +76,7 @@ func TestDefaultTermsWhenTheKeyIsAbsent(t *testing.T) {
 	if got := loadConfig(path).Terms; got != "" {
 		t.Fatalf("empty should disable terms: %q", got)
 	}
-	example, err := os.ReadFile(filepath.Join("..", "..", "examples", "f2f-server.json"))
+	example, err := os.ReadFile(filepath.Join("..", "..", "examples", "self-hosted", "f2f-server.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +84,8 @@ func TestDefaultTermsWhenTheKeyIsAbsent(t *testing.T) {
 	if err := json.Unmarshal(example, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Terms != defaultTerms {
-		t.Fatalf("example terms differ:\n%q", cfg.Terms)
+	text, hash, tooLong := prepareTerms(cfg.Terms)
+	if tooLong || text == "" || hash == "" {
+		t.Fatalf("self-hosted example terms: tooLong=%v text=%q", tooLong, text)
 	}
 }

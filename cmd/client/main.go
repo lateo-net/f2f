@@ -92,6 +92,9 @@ type Config struct {
 	GitBranch         string            `json:"git_branch,omitempty"`
 	GitAutoCheck      bool              `json:"git_auto_check,omitempty"`
 	PersistChatOutbox bool              `json:"persist_chat_outbox,omitempty"`
+	MaxDownloads      int               `json:"max_downloads,omitempty"`  // 0 means defaultMaxDownloads
+	MaxUploads        int               `json:"max_uploads,omitempty"`    // 0 means defaultMaxUploads
+	UploadMBps        int               `json:"upload_mbps,omitempty"`    // 0 means unlimited; a set cap is mebibytes per second, at least 1
 	TermsAccepted     string            `json:"terms_accepted,omitempty"` // hex SHA-256 of the server terms this user accepted
 	// Experimental distributed backup
 	BackupOffers []BackupOffer `json:"backup_offers,omitempty"`
@@ -106,6 +109,11 @@ type Client struct {
 	identity        *protocol.PeerIdentity
 	config          Config
 	peers           map[string][]PeerView
+	profiles        map[string]peerProfile // peer -> name and picture, kept after they leave
+	profileAt       map[string]time.Time   // peer -> last profile accepted
+	profileSent     map[string]string      // peer -> hash of the profile last sent
+	linkCommunity   map[string]string      // peer -> community used to reach them
+	profileRev      uint64                 // bumps when a stored name or picture changes
 	conns           map[string]*session.SecureConn
 	dialing         map[string]bool // community + peer keys currently being connected
 	relayMode       map[string]bool
@@ -117,9 +125,19 @@ type Client struct {
 	downloads       map[string]*Download
 	uploads         map[string]*Download
 	searchResults   map[string][]SearchHit
+	networkIdx      map[string][]networkFile // community id -> names from the server index
+	networkIdxAt    map[string]time.Time
 	chatOutbox      []ChatDelivery
 	seenDeliveries  map[string]time.Time
 	outboxSaveMu    sync.Mutex
+	indexPushMu     sync.Mutex           // serializes the record of what was last uploaded
+	indexRefreshAt  map[string]time.Time // community|kind -> last upload started because the server asked
+	wallAnnounced   map[string]string    // community -> wall revision last seen on presence
+	wallSynced      map[string]string    // community -> revision of the last successful download
+	sawWallRev      bool                 // presence carried a wall revision
+	signalWait      map[string]bool      // community -> server has a signal queued
+	signalBusy      map[string]bool      // community -> a signal read is already running
+	sawSignalHint   bool                 // presence carried the signal flag
 	searchStatus    string
 	searchQuery     string
 	searchKind      string
@@ -132,6 +150,7 @@ type Client struct {
 	gitAutoWake     chan struct{}
 	peerScores      map[string]int64
 	rateGlobal      *rate.Limiter
+	rateGlobalBps   int64 // byte rate of rateGlobal; rebuilt when the cap changes
 	ratePerPeer     map[string]*rate.Limiter
 	ln              net.Listener
 	pm              map[string][]ChatMsg
@@ -185,10 +204,20 @@ type Download struct {
 	Offset   int64  `json:"offset"`
 	Total    int64  `json:"total"`
 	Speed    int64  `json:"speed"`  // bytes/s (approx)
-	Status   string `json:"status"` // "active", "paused", "done", "error"
+	Status   string `json:"status"` // "queued", "active", "paused", "done", "error"
 	Path     string `json:"path"`
 	Started  int64  `json:"started"`
 	LastData int64  `json:"last_data"`
+	// End is the exclusive offset of a partial request. Zero means read through EOF.
+	End int64 `json:"-"`
+	// Length is the upload range. Zero means through EOF.
+	Length int64 `json:"-"`
+	// LocalPath is the file an upload reads. It is not sent to the browser.
+	LocalPath string `json:"-"`
+	// QueuedAt orders the waiting list. A paused transfer is skipped, not a roadblock.
+	QueuedAt int64 `json:"-"`
+	// Gen identifies one send of an upload. A newer GET retires the previous send.
+	Gen int64 `json:"-"`
 }
 
 type SearchHit struct {
@@ -197,11 +226,13 @@ type SearchHit struct {
 	Hash   string `json:"hash"`
 	PeerID string `json:"peer_id"`
 	Local  bool   `json:"local,omitempty"`
+	Seen   bool   `json:"seen,omitempty"` // copied from a recent server index, not a live offer
 	Path   string `json:"path,omitempty"` // only set for a file indexed on this computer
 }
 
 type ChatMsg struct {
 	From           string              `json:"from"`
+	Name           string              `json:"name,omitempty"` // nickname at send time; wall readers keep it offline
 	Text           string              `json:"text"`
 	TS             int64               `json:"ts"`
 	PM             bool                `json:"pm"`
@@ -305,15 +336,30 @@ func (c *Client) loadIndex() bool {
 	if err := json.Unmarshal(b, &idx); err != nil {
 		return false
 	}
+	// A cache written before this filter can still name a secret file.
+	// Drop those rows and rewrite the cache. The log keeps only the count.
+	dropped := 0
+	for name, meta := range idx {
+		if files.SensitiveMeta(name, meta) {
+			delete(idx, name)
+			dropped++
+		}
+	}
 	c.mu.Lock()
 	c.fileIdx = idx
-	if len(idx) >= 20000 {
+	if len(idx) >= trigramThreshold {
 		c.trigramIdx = make(map[string][]string)
 		for name := range idx {
 			c.updateTrigram(name)
 		}
 	}
 	c.mu.Unlock()
+	if dropped > 0 {
+		log.Printf("local index: dropped %d sensitive name(s)", dropped)
+		if err := c.saveIndex(); err != nil {
+			log.Printf("save index: %v", err)
+		}
+	}
 	log.Printf("loaded %d files from local index cache", len(idx))
 	return true
 }
@@ -379,6 +425,7 @@ func (c *Client) reindexIncremental() {
 	seen := make(map[string]bool)
 	changed := false
 	paused := false
+	skipped := 0
 
 	for _, sd := range dirs {
 		if c.indexStop() {
@@ -390,12 +437,24 @@ func (c *Client) reindexIncremental() {
 				return files.ErrPaused
 			}
 			if err != nil || info == nil || info.IsDir() {
-				if info != nil && info.IsDir() && strings.HasPrefix(info.Name(), ".") && path != sd.Path {
-					return filepath.SkipDir
+				if info != nil && info.IsDir() {
+					if strings.HasPrefix(info.Name(), ".") && path != sd.Path {
+						return filepath.SkipDir
+					}
+					// Not marked seen, so the cleanup below deletes a stale row.
+					// SkipDir also avoids opening the files inside.
+					if skipDir, _ := files.IndexSkip(sd.Path, path, info); skipDir {
+						skipped++
+						return filepath.SkipDir
+					}
 				}
 				return nil
 			}
 			if strings.HasPrefix(info.Name(), ".") {
+				return nil
+			}
+			if _, skipFile := files.IndexSkip(sd.Path, path, info); skipFile {
+				skipped++
 				return nil
 			}
 			rel, _ := filepath.Rel(sd.Path, path)
@@ -437,6 +496,9 @@ func (c *Client) reindexIncremental() {
 		if changed {
 			c.saveIndex()
 		}
+		if skipped > 0 {
+			log.Printf("index skipped %d sensitive path(s)", skipped)
+		}
 		log.Println("index paused")
 		return
 	}
@@ -453,6 +515,9 @@ func (c *Client) reindexIncremental() {
 	if changed {
 		log.Println("incremental index update")
 		c.saveIndex()
+	}
+	if skipped > 0 {
+		log.Printf("index skipped %d sensitive path(s)", skipped)
 	}
 }
 
@@ -478,10 +543,11 @@ func (c *Client) reindex() {
 	}
 
 	type result struct {
-		metas []files.FileMeta
-		err   error
-		path  string
-		comm  string
+		metas   []files.FileMeta
+		err     error
+		path    string
+		comm    string
+		skipped int
 	}
 	jobs := make(chan SharedDir, len(dirs))
 	results := make(chan result, len(dirs))
@@ -500,8 +566,8 @@ func (c *Client) reindex() {
 		go func() {
 			defer wg.Done()
 			for sd := range jobs {
-				metas, err := files.IndexDirUntil(sd.Path, c.indexStop)
-				results <- result{metas, err, sd.Path, sd.Community}
+				metas, skipped, err := files.IndexDirSkipped(sd.Path, c.indexStop)
+				results <- result{metas, err, sd.Path, sd.Community, skipped}
 			}
 		}()
 	}
@@ -515,7 +581,9 @@ func (c *Client) reindex() {
 
 	next := make(map[string]files.FileMeta)
 	paused := false
+	skipped := 0
 	for r := range results {
+		skipped += r.skipped
 		if errors.Is(r.err, files.ErrPaused) {
 			paused = true
 			continue
@@ -525,10 +593,16 @@ func (c *Client) reindex() {
 			continue
 		}
 		for _, m := range r.metas {
+			if files.SensitiveMeta(m.Name, m) {
+				continue
+			}
 			m.Community = r.comm
 			next[m.Name] = m
 		}
 		log.Printf("indexed %d files from %s (community=%s)", len(r.metas), r.path, r.comm)
+	}
+	if skipped > 0 {
+		log.Printf("index skipped %d sensitive path(s)", skipped)
 	}
 	if paused {
 		log.Println("index paused")
@@ -632,6 +706,13 @@ func (c *Client) loadConfig() error {
 		cfg.RecentPeers = make(map[string]string)
 	}
 	cfg.GitRemote = gitRemoteOrDefault(cfg.GitRemote)
+	// -1 in a hand-edited file means unlimited, the same as an empty value.
+	// A value above the settings ceiling is cut so the limiter can be built.
+	if cfg.UploadMBps < 0 {
+		cfg.UploadMBps = 0
+	} else if cfg.UploadMBps > maxUploadMBps {
+		cfg.UploadMBps = maxUploadMBps
+	}
 	if clean, err := cleanDownloadDir(cfg.DownloadDir); err == nil {
 		cfg.DownloadDir = clean
 	} else {
@@ -703,7 +784,7 @@ func (c *Client) logStartupConfig() {
 	}
 	poll := cfg.IndexPollSeconds
 	if poll <= 0 {
-		poll = 300
+		poll = int(indexPollInterval / time.Second)
 	}
 	index := "running"
 	if cfg.IndexPaused {
@@ -763,6 +844,7 @@ func (c *Client) logStartupConfig() {
 	log.Printf("[config] max file size %s", formatByteSize(cfg.MaxFileSize))
 	log.Printf("[config] rate limit global %s", formatRate(cfg.RateLimitGlobal))
 	log.Printf("[config] rate limit per peer %s", formatRate(cfg.RateLimitPerPeer))
+	log.Printf("[config] upload rate %s", formatRate(uploadBytesPerSecond(cfg)))
 	log.Printf("[config] index poll %ds", poll)
 	log.Printf("[config] index %s", index)
 	log.Printf("[config] git %s branch %s auto %s", cfg.GitRemote, branch, auto)
@@ -954,11 +1036,13 @@ func copyWalls(src, dest string) {
 	}
 }
 
+// validateSecret rejects a community secret that is too easy to guess.
+// It requires 24 characters and a letter. Below 32 characters it also requires a digit.
+// Spaces are accepted: a long passphrase is the intended form.
 func validateSecret(secret string) error {
-	if len([]rune(secret)) < 18 {
-		return fmt.Errorf("secret trop court (minimum 18 caractères)")
+	if len([]rune(secret)) < 24 {
+		return fmt.Errorf("secret trop court (minimum 24 caractères)")
 	}
-	// Passphrases with spaces are encouraged and accepted
 	var hasLetter, hasDigit bool
 	for _, r := range secret {
 		switch {
@@ -971,9 +1055,8 @@ func validateSecret(secret string) error {
 	if !hasLetter {
 		return fmt.Errorf("le secret doit contenir des lettres")
 	}
-	// Digits optional for long passphrases, but recommended
-	if !hasDigit && len([]rune(secret)) < 24 {
-		return fmt.Errorf("ajoute des chiffres ou allonge la passphrase (24+ caractères)")
+	if !hasDigit && len([]rune(secret)) < 32 {
+		return fmt.Errorf("ajoute des chiffres ou allonge la passphrase (32+ caractères)")
 	}
 	return nil
 }
@@ -1345,22 +1428,40 @@ func (c *Client) removeSharedDir(path, community string) {
 	c.pushIndexes()
 }
 
-// applyRateLimit waits according to global and per-peer limits.
+// applyRateLimit waits so outgoing file bytes stay within the configured caps.
+// The settings cap is shared by every send and is measured in mebibytes per
+// second. Zero leaves that cap off; a positive rate_limit_global from the
+// configuration file is then used as bytes per second. A per-peer cap, when
+// one is set, applies as well. The limiter is rebuilt when the rate changes,
+// so a save takes effect on the next chunk. A frame larger than the burst
+// cannot wait: the 1 MiB/s floor keeps a 512 KiB chunk inside that burst.
 func (c *Client) applyRateLimit(peerID string, n int) {
 	if n <= 0 {
 		return
 	}
 	c.mu.Lock()
-	if c.config.RateLimitGlobal > 0 && c.rateGlobal == nil {
-		c.rateGlobal = rate.NewLimiter(rate.Limit(c.config.RateLimitGlobal), int(c.config.RateLimitGlobal))
+	bps := uploadBytesPerSecond(c.config)
+	if bps <= 0 {
+		c.rateGlobal = nil
+		c.rateGlobalBps = 0
+	} else if c.rateGlobal == nil || c.rateGlobalBps != bps {
+		c.rateGlobal = rate.NewLimiter(rate.Limit(bps), limiterBurst(bps))
+		c.rateGlobalBps = bps
 	}
 	if c.config.RateLimitPerPeer > 0 {
+		if c.ratePerPeer == nil {
+			c.ratePerPeer = map[string]*rate.Limiter{}
+		}
 		if _, ok := c.ratePerPeer[peerID]; !ok {
-			c.ratePerPeer[peerID] = rate.NewLimiter(rate.Limit(c.config.RateLimitPerPeer), int(c.config.RateLimitPerPeer))
+			peerBps := c.config.RateLimitPerPeer
+			c.ratePerPeer[peerID] = rate.NewLimiter(rate.Limit(peerBps), limiterBurst(peerBps))
 		}
 	}
 	g := c.rateGlobal
-	p := c.ratePerPeer[peerID]
+	var p *rate.Limiter
+	if c.ratePerPeer != nil {
+		p = c.ratePerPeer[peerID]
+	}
 	c.mu.Unlock()
 	if g != nil {
 		g.WaitN(context.Background(), n)
@@ -1478,7 +1579,13 @@ func (c *Client) handleIncoming(conn net.Conn) {
 	c.mu.Lock()
 	c.conns[peerID] = sec
 	delete(c.relayMode, peerID)
+	if c.linkCommunity == nil {
+		c.linkCommunity = map[string]string{}
+	}
+	c.linkCommunity[peerID] = communityID
+	server := c.config.ServerURL
 	c.mu.Unlock()
+	go c.shareProfileWith(peerID, communityID, sec, server)
 	go c.sendPendingChatToPeer(peerID)
 	go c.resumePending()
 	c.messageLoop(sec, peerID, communityID)
@@ -1489,14 +1596,18 @@ func (c *Client) messageLoop(sec *session.SecureConn, remotePeer, communityID st
 		sec.Close()
 		c.mu.Lock()
 		delete(c.conns, remotePeer)
-		// mark downloads from this peer as interrupted
+		// An active download must not keep its slot after the peer is gone.
+		// Interrupted waits until the peer returns; it does not block the queue.
 		for _, dl := range c.downloads {
-			if dl.PeerID == remotePeer && dl.Status == "active" {
+			if dl != nil && dl.PeerID == remotePeer && dl.Status == "active" {
 				dl.Status = "interrupted"
+				dl.Speed = 0
 			}
 		}
 		c.mu.Unlock()
-		log.Printf("connection to %s closed, will retry via refresh", remotePeer[:8])
+		log.Printf("connection to %s closed, will retry via refresh", shortID(remotePeer))
+		c.promoteDownloads()
+		c.promoteUploads()
 	}()
 	for {
 		msg, err := sec.ReadMessage()
@@ -1533,8 +1644,15 @@ func safeAvatarData(s string) string {
 	return s
 }
 
+// maxSanitizedBytes limits one displayed line. The cut is by bytes.
+const maxSanitizedBytes = 2048
+
+// maxLocalWallMessages is how many wall lines this client keeps.
+// The server chain is the durable record; this slice is the local view.
+const maxLocalWallMessages = 2048
+
+// sanitize drops control characters and cuts a line at maxSanitizedBytes.
 func sanitize(text string) string {
-	// strip control chars and limit length to prevent injection
 	var b strings.Builder
 	for _, r := range text {
 		if r == '\n' || r == '\r' || r == '\t' || (r >= 32 && r != 127) {
@@ -1542,8 +1660,8 @@ func sanitize(text string) string {
 		}
 	}
 	s := b.String()
-	if len(s) > 2000 {
-		s = s[:2000]
+	if len(s) > maxSanitizedBytes {
+		s = s[:maxSanitizedBytes]
 	}
 	return strings.TrimSpace(s)
 }
@@ -1577,6 +1695,8 @@ func (c *Client) handleMessage(from, communityID string, raw []byte) {
 	switch typ {
 	case "CHAT", "PM":
 		c.handleChat(from, communityID, raw)
+	case "PROFILE":
+		c.handleProfile(from, payload)
 	case "WALL":
 		c.handleWall(from, communityID, raw)
 	case "SEARCH":
@@ -1687,9 +1807,8 @@ func (c *Client) handleWall(from, communityID string, raw []byte) {
 	}
 	c.mu.Lock()
 	c.wall[communityID] = append(c.wall[communityID], msg)
-	// keep last 2000 on the permanent wall
-	if len(c.wall[communityID]) > 2000 {
-		c.wall[communityID] = c.wall[communityID][len(c.wall[communityID])-2000:]
+	if len(c.wall[communityID]) > maxLocalWallMessages {
+		c.wall[communityID] = c.wall[communityID][len(c.wall[communityID])-maxLocalWallMessages:]
 	}
 	c.mu.Unlock()
 	c.saveWall(communityID)
@@ -1717,12 +1836,14 @@ func (c *Client) postWall(communityID, text string) error {
 		conns[k] = v
 	}
 	relaySecret := ""
+	nick := ""
 	for _, comm := range c.config.Communities {
 		if comm.ID == communityID {
 			relaySecret = comm.Secret
 			break
 		}
 	}
+	nick = c.config.Nickname
 	server := c.config.ServerURL
 	relayPeers := make([]string, 0, len(c.relayMode))
 	for peer, on := range c.relayMode {
@@ -1749,19 +1870,14 @@ func (c *Client) postWall(communityID, text string) error {
 	// store locally too. The queue is filled before return so a following
 	// synchronous pushWall (leave, transfer) waits for this notice.
 	c.mu.Lock()
-	msg := ChatMsg{
-		From:    c.identity.ID,
-		Text:    text,
-		TS:      time.Now().Unix(),
-		PM:      false,
-		Pending: true,
-	}
+	msg := wallWireMessage(c.identity.ID, text, nick, time.Now().Unix())
+	msg.Pending = true
 	c.wall[communityID] = append(c.wall[communityID], msg)
-	if len(c.wall[communityID]) > 2000 {
-		c.wall[communityID] = c.wall[communityID][len(c.wall[communityID])-2000:]
+	if len(c.wall[communityID]) > maxLocalWallMessages {
+		c.wall[communityID] = c.wall[communityID][len(c.wall[communityID])-maxLocalWallMessages:]
 	}
 	c.bumpWallRev(communityID)
-	plain, _ := json.Marshal(ChatMsg{From: msg.From, Text: msg.Text, TS: msg.TS})
+	plain, _ := json.Marshal(wallWireMessage(msg.From, msg.Text, msg.Name, msg.TS))
 	c.enqueueWallJob(communityID, wallJob{Kind: "msg", Plain: plain, Rev: c.wallRev[communityID]})
 	c.mu.Unlock()
 	c.saveWall(communityID)
@@ -1800,8 +1916,8 @@ func (c *Client) setWallLoading(communityID string, on bool) {
 // request finishes, including when the server has nothing stored yet.
 // A line is written only when the tip hash differs from the previous copy.
 // Pending local posts are flushed first, so a queue left by a refused write
-// is tried again after presence.
-func (c *Client) syncWall(communityID, secret string, offset int) {
+// is tried again after presence. It returns false when the download did not succeed.
+func (c *Client) syncWall(communityID, secret string, offset int) bool {
 	c.setWallLoading(communityID, true)
 	defer c.setWallLoading(communityID, false)
 	if secret != "" {
@@ -1811,25 +1927,26 @@ func (c *Client) syncWall(communityID, secret string, offset int) {
 	resp, err := httpClient.Get(url)
 	if err != nil {
 		c.noteWallMiss(communityID, offset)
-		return
+		return false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		c.noteWallMiss(communityID, offset)
-		return
+		return false
 	}
 	// The chain cap is 48 MiB of ciphertext. Stop past that so a huge body is not buffered.
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 52<<20))
 	if err != nil {
 		c.noteWallMiss(communityID, offset)
-		return
+		return false
 	}
 	var out wallDownload
 	if json.Unmarshal(body, &out) != nil {
 		c.noteWallMiss(communityID, offset)
-		return
+		return false
 	}
 	c.absorbWall(communityID, secret, offset, out)
+	return true
 }
 
 // wallWindow picks the wall messages to show.
@@ -2286,6 +2403,41 @@ func (c *Client) dedupByHash(hits []SearchHit) []SearchHit {
 	return out
 }
 
+// peerResultCount counts files offered live by other members.
+// A file indexed on this computer, and a name only copied from a server index,
+// are shown beside that list and are not part of this count.
+func peerResultCount(hits []SearchHit) int {
+	n := 0
+	for _, h := range hits {
+		if h.Local || h.Seen {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
+// trimSearchResults keeps every local hit, every recently seen name, and the newest live offers.
+// Those two lists sit outside the peer budget, so a long offer list cannot push them off.
+func trimSearchResults(hits []SearchHit) []SearchHit {
+	if peerResultCount(hits) <= maxKeptPeerHits {
+		return hits
+	}
+	kept := make([]SearchHit, 0, len(hits))
+	peer := make([]SearchHit, 0, len(hits))
+	for _, h := range hits {
+		if h.Local || h.Seen {
+			kept = append(kept, h)
+			continue
+		}
+		peer = append(peer, h)
+	}
+	if len(peer) > maxKeptPeerHits {
+		peer = peer[len(peer)-maxKeptPeerHits:]
+	}
+	return append(kept, peer...)
+}
+
 func (c *Client) handleSearchResp(from string, payload []byte) {
 	var resp files.SearchResp
 	if err := json.Unmarshal(payload, &resp); err != nil {
@@ -2313,9 +2465,7 @@ func (c *Client) handleSearchResp(from string, payload []byte) {
 		})
 		kept++
 	}
-	if len(c.searchResults[key]) > 500 {
-		c.searchResults[key] = c.searchResults[key][len(c.searchResults[key])-500:]
-	}
+	c.searchResults[key] = trimSearchResults(c.searchResults[key])
 	if kept > 0 {
 		c.searchStatus = "ok"
 	}
@@ -2414,36 +2564,14 @@ func openDownloadFolder(dir string) error {
 	return cmd.Start()
 }
 
-func (c *Client) startDownload(peerID, name string, total int64) {
-	key := peerID + "|" + name
-	partPath := c.downloadPartPath(name)
-
-	var offset int64
-	if info, err := os.Stat(partPath); err == nil {
-		offset = info.Size()
+// startDownload queues one incoming file.
+// A free slot and a direct connection start it; otherwise it waits.
+// The bool is false when the name is refused or the waiting list is full.
+func (c *Client) startDownload(peerID, name string, total int64) bool {
+	if !validHexID(peerID) || !acceptTransferName(name) || total < 0 {
+		return false
 	}
-
-	c.mu.Lock()
-	c.downloads[key] = &Download{
-		Name:    name,
-		PeerID:  peerID,
-		Offset:  offset,
-		Total:   total,
-		Status:  "active",
-		Path:    partPath,
-		Started: time.Now().Unix(),
-	}
-	c.mu.Unlock()
-
-	req := files.GetReq{Name: name, Offset: offset}
-	b, _ := files.Encode("GET", req)
-	c.mu.RLock()
-	sec, ok := c.conns[peerID]
-	c.mu.RUnlock()
-	if ok {
-		c.writeLimited(peerID, sec, b)
-		log.Printf("started download %s from %s at offset %d", name, peerID[:8], offset)
-	}
+	return c.enqueueDownload(peerID, name, total, -1, 0)
 }
 
 func (c *Client) scoreOf(peerID string) int64 {
@@ -2479,62 +2607,61 @@ func (c *Client) sortPeersByScore(peers []string) []string {
 	return out
 }
 
-func (c *Client) startMultiDownload(name string, total int64, peers []string) {
-	if len(peers) == 0 {
-		return
+// startMultiDownload queues one range per peer.
+// Each range uses one download slot. Peers past the limit wait.
+// The bool is false when nothing was queued or the waiting list refused a range.
+func (c *Client) startMultiDownload(name string, total int64, peers []string) bool {
+	if !acceptTransferName(name) || total < 0 || len(peers) == 0 {
+		return false
 	}
-	// prefer faster peers
 	peers = c.sortPeersByScore(peers)
-	partPath := c.downloadPartPath(name)
-
-	// simple equal split
 	chunk := total / int64(len(peers))
 	if chunk < 1 {
 		chunk = total
 	}
-
+	accepted := false
+	refused := false
 	for i, peerID := range peers {
+		if !validHexID(peerID) {
+			refused = true
+			continue
+		}
 		start := int64(i) * chunk
 		length := chunk
 		if i == len(peers)-1 {
-			length = total - start // last peer takes the remainder
+			length = total - start
 		}
 		if length <= 0 {
 			continue
 		}
-		key := peerID + "|" + name
-		c.mu.Lock()
-		c.downloads[key] = &Download{
-			Name:    name,
-			PeerID:  peerID,
-			Offset:  start,
-			Total:   total,
-			Status:  "active",
-			Path:    partPath,
-			Started: time.Now().Unix(),
-		}
-		c.mu.Unlock()
-
-		req := files.GetReq{Name: name, Offset: start, Length: length}
-		b, _ := files.Encode("GET", req)
-		c.mu.RLock()
-		sec, ok := c.conns[peerID]
-		c.mu.RUnlock()
-		if ok {
-			sec.WriteMessage(b)
-			log.Printf("multi-source: %s [%d-%d] from %s", name, start, start+length, peerID[:8])
+		if c.enqueueDownload(peerID, name, total, start, start+length) {
+			accepted = true
+			log.Printf("multi-source queued: %s [%d-%d] from %s", name, start, start+length, shortID(peerID))
+		} else {
+			refused = true
 		}
 	}
+	return accepted && !refused
 }
 
 // searchQueryMin and searchQueryMax bound every search, local or from a peer.
 // An empty query used to return the whole library.
+// searchInterval spaces those searches. trigramThreshold is the library size
+// at which name search switches to the trigram index.
 const (
 	searchQueryMin     = 2
 	searchQueryMax     = 64
-	maxSearchHits      = 100
+	maxSearchHits      = 256
 	maxDownloadSources = 8
-	searchInterval     = 5 * time.Second
+	searchInterval     = 4 * time.Second
+	trigramThreshold   = 20480
+	// minPeerHitsBeforeSlow is how many files other members must already
+	// have offered before slower peers are left unasked. A file on this
+	// computer is shown, but it is not one of these results.
+	minPeerHitsBeforeSlow = 5
+	// maxKeptPeerHits is how many offers from other members stay on screen.
+	// Local files stay beside them and are not part of this budget.
+	maxKeptPeerHits = 500
 )
 
 // acceptSearchQuery keeps a short trimmed query.
@@ -2590,6 +2717,10 @@ func peerHitOK(f files.FileMeta, query, kind string, maxSize int64) bool {
 	if f.Name == "" || len(f.Name) > 512 || strings.ContainsRune(f.Name, '\n') {
 		return false
 	}
+	// An older client may still offer a name this filter now refuses.
+	if files.SensitiveMeta(f.Name, f) {
+		return false
+	}
 	if f.Size < 0 {
 		return false
 	}
@@ -2605,7 +2736,7 @@ func peerHitOK(f files.FileMeta, query, kind string, maxSize int64) bool {
 	return containsFold(f.Name, query)
 }
 
-// allowPeerSearch lets one member ask at most once every five seconds.
+// allowPeerSearch lets one member ask at most once every four seconds.
 func (c *Client) allowPeerSearch(from string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -2628,11 +2759,13 @@ func (c *Client) searchLocal(query, kind string) []files.FileMeta {
 	if strings.TrimSpace(query) == "" {
 		return nil
 	}
-	// Use inverted index only for large libraries
-	const trigramThreshold = 20000
+	// Use inverted index only for large libraries.
 	if len(c.fileIdx) < trigramThreshold {
 		var matches []files.FileMeta
 		for name, meta := range c.fileIdx {
+			if files.SensitiveMeta(name, meta) {
+				continue
+			}
 			if containsFold(name, query) && (kind == "" || fileKind(name) == kind) {
 				matches = append(matches, meta)
 			}
@@ -2654,7 +2787,7 @@ func (c *Client) searchLocal(query, kind string) []files.FileMeta {
 	need := len(tris)
 	for name, n := range counts {
 		if n >= need && containsFold(name, query) && (kind == "" || fileKind(name) == kind) {
-			if m, ok := c.fileIdx[name]; ok {
+			if m, ok := c.fileIdx[name]; ok && !files.SensitiveMeta(name, m) {
 				matches = append(matches, m)
 			}
 		}
@@ -2700,10 +2833,14 @@ func (c *Client) handleSearch(from string, payload []byte) {
 	}
 }
 
-// handleGet sends a requested file to a peer and records the outgoing transfer.
+// handleGet queues a file another member asked for.
+// The bytes leave in runUpload when an upload slot is free, so this read loop stays short.
 func (c *Client) handleGet(from string, payload []byte) {
 	var req files.GetReq
 	if err := json.Unmarshal(payload, &req); err != nil {
+		return
+	}
+	if !acceptTransferName(req.Name) || req.Offset < 0 || req.Length < 0 {
 		return
 	}
 	c.mu.RLock()
@@ -2712,59 +2849,26 @@ func (c *Client) handleGet(from string, payload []byte) {
 	if !ok {
 		return
 	}
-	rc, _, err := files.OpenRange(meta.Path, req.Offset, req.Length)
-	if err != nil {
-		c.noteUpload(from, req.Name, req.Offset, meta.Size, "error", 0)
+	// A row left over from an older index must not be sent.
+	if files.SensitiveMeta(req.Name, meta) {
 		return
 	}
-	defer rc.Close()
-
-	c.noteUpload(from, req.Name, req.Offset, meta.Size, "active", 0)
-	buf := make([]byte, 512*1024) // 512 KiB chunks
-	offset := req.Offset
-	for {
-		n, err := rc.Read(buf)
-		if n > 0 {
-			frame := files.EncodeBinaryData(req.Name, offset, buf[:n], false)
-			c.mu.RLock()
-			sec, ok := c.conns[from]
-			c.mu.RUnlock()
-			if ok {
-				c.writeLimited(from, sec, frame)
-			}
-			offset += int64(n)
-			c.noteUpload(from, req.Name, offset, meta.Size, "active", n)
-		}
-		if err != nil {
-			status := "done"
-			if err != io.EOF {
-				status = "error"
-			}
-			frame := files.EncodeBinaryData(req.Name, offset, nil, true)
-			c.mu.RLock()
-			if sec, ok := c.conns[from]; ok {
-				sec.WriteMessage(frame)
-			}
-			c.mu.RUnlock()
-			c.noteUpload(from, req.Name, offset, meta.Size, status, 0)
-			break
-		}
+	if c.admitUpload(from, req.Name, meta.Path, req.Offset, req.Length, meta.Size) {
+		go c.runUpload(from, req.Name)
 	}
 }
 
-// noteUpload records progress of a file this peer is sending to someone else.
-func (c *Client) noteUpload(peerID, name string, offset, total int64, status string, justWrote int) {
+// noteUpload records progress of a file this peer is already sending.
+// A missing row is ignored: creating one here would bypass the upload limit.
+// gen must match the row, so a send retired by a newer GET cannot mark it done or failed.
+func (c *Client) noteUpload(peerID, name string, offset, total int64, status string, justWrote int, gen int64) {
 	key := peerID + "|" + name
 	now := time.Now().Unix()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.uploads == nil {
-		c.uploads = map[string]*Download{}
-	}
-	up, ok := c.uploads[key]
-	if !ok {
-		up = &Download{Name: name, PeerID: peerID, Started: now, Total: total}
-		c.uploads[key] = up
+	up := c.uploads[key]
+	if up == nil || up.Status != "active" || up.Gen != gen {
+		return
 	}
 	up.Offset = offset
 	if total > 0 {
@@ -2782,42 +2886,40 @@ func (c *Client) noteUpload(peerID, name string, offset, total int64, status str
 	}
 }
 
+// handleBinaryData writes one block of a download this client asked for.
+// A deleted or paused row is left alone, so a late block cannot recreate it or finish it.
+// A block that does not continue at the current offset is ignored: it belongs to the
+// stream that was paused, and the resumed request fills from the bytes already kept.
 func (c *Client) handleBinaryData(from, name string, offset int64, data []byte, eof bool) {
 	key := from + "|" + name
 	c.mu.Lock()
-	dl, ok := c.downloads[key]
-	if !ok {
-		dir := c.config.DownloadDir
+	dl := c.downloads[key]
+	if dl == nil || dl.Status != "active" || (len(data) > 0 && offset != dl.Offset) {
 		c.mu.Unlock()
-		partPath := partFile(dir, name)
-		c.mu.Lock()
-		if existing, exists := c.downloads[key]; exists {
-			dl = existing
-		} else {
-			dl = &Download{
-				Name:    name,
-				PeerID:  from,
-				Path:    partPath,
-				Status:  "active",
-				Started: time.Now().Unix(),
-			}
-			c.downloads[key] = dl
-		}
-	}
-	c.mu.Unlock()
-
-	f, err := os.OpenFile(dl.Path, os.O_CREATE|os.O_WRONLY, 0644)
-	if err != nil {
 		return
 	}
-	defer f.Close()
-	if offset > 0 {
-		f.Seek(offset, io.SeekStart)
-	}
+	path := dl.Path
+	expect := dl.Offset
+	c.mu.Unlock()
+
 	if len(data) > 0 {
-		f.Write(data)
+		if err := writeDownloadChunk(path, offset, data); err != nil {
+			return
+		}
 		now := time.Now().Unix()
 		c.mu.Lock()
+		dl = c.downloads[key]
+		if dl == nil {
+			c.mu.Unlock()
+			if strings.HasSuffix(path, ".part") {
+				os.Remove(path)
+			}
+			return
+		}
+		if dl.Status != "active" || dl.Offset != expect {
+			c.mu.Unlock()
+			return
+		}
 		dl.Offset = offset + int64(len(data))
 		if dl.LastData > 0 {
 			dt := now - dl.LastData
@@ -2827,7 +2929,6 @@ func (c *Client) handleBinaryData(from, name string, offset int64, data []byte, 
 		}
 		dl.LastData = now
 		if dl.Speed > 0 {
-			// update peer score (exponential moving average)
 			prev := c.peerScores[from]
 			if prev == 0 {
 				c.peerScores[from] = dl.Speed
@@ -2837,60 +2938,76 @@ func (c *Client) handleBinaryData(from, name string, offset int64, data []byte, 
 		}
 		c.mu.Unlock()
 	}
-	if eof {
-		final := strings.TrimSuffix(dl.Path, ".part")
-		os.Rename(dl.Path, final)
-		c.mu.Lock()
-		dl.Status = "done"
-		dl.Path = final
-		c.mu.Unlock()
-		log.Printf("download complete: %s from %s", name, from[:8])
-		c.notify("Téléchargement terminé", name)
+	if !eof {
+		return
 	}
+	c.mu.Lock()
+	dl = c.downloads[key]
+	// The end frame must land on the next byte we still need. An earlier stream
+	// can finish past a hole left by a pause; that end does not close the file.
+	end := offset
+	if len(data) > 0 {
+		end = offset + int64(len(data))
+	}
+	if dl == nil || dl.Status != "active" || dl.Offset != end {
+		c.mu.Unlock()
+		return
+	}
+	final := strings.TrimSuffix(path, ".part")
+	dl.Status = "done"
+	dl.Path = final
+	dl.Speed = 0
+	c.mu.Unlock()
+	if path != final {
+		os.Rename(path, final)
+	}
+	log.Printf("download complete: %s from %s", name, shortID(from))
+	c.notify("Téléchargement terminé", name)
+	c.promoteDownloads()
 }
 
 func containsFold(s, sub string) bool {
 	return strings.Contains(strings.ToLower(s), strings.ToLower(sub))
 }
 
-func (c *Client) watchSharedDirs() {
-	interval := 300
-	c.mu.RLock()
-	if c.config.IndexPollSeconds > 0 {
-		interval = c.config.IndexPollSeconds
-	}
-	c.mu.RUnlock()
-	ticker := time.NewTicker(time.Duration(interval) * time.Second)
-	defer ticker.Stop()
-	known := make(map[string]int)
-	for range ticker.C {
-		if c.indexStop() {
-			continue
-		}
-		c.mu.RLock()
-		dirs := append([]SharedDir(nil), c.config.SharedDirs...)
-		c.mu.RUnlock()
-		changed := false
-		for _, sd := range dirs {
-			metas, err := files.IndexDir(sd.Path)
-			if err != nil {
-				continue
-			}
-			if known[sd.Path] != len(metas) {
-				known[sd.Path] = len(metas)
-				changed = true
-			}
-		}
-		if changed {
-			log.Println("shared directory change detected, incremental reindex")
-			c.reindexIncremental()
-		}
-	}
+// pushIndexes uploads one encrypted index per joined community.
+// Presence is sent first: the server refuses an index from a peer it has not seen.
+// A list already accepted during this run is not sent again. Startup uses
+// pushIndexesAtStart so a restart still delivers the index the server may have dropped.
+// A refused upload is not recorded, so the next call tries again.
+func (c *Client) pushIndexes() {
+	c.pushIndexesOnce(false)
 }
 
-func (c *Client) pushIndexes() {
-	// Presence is the only way onto the server. Index writes are refused before that.
+// pushIndexesAtStart uploads each joined community once per process start.
+// The server may have dropped its in-memory copy, so a known fingerprint is
+// sent again. The upload is skipped only when presence says a copy is still
+// held and the current names match the last upload that server accepted.
+// A newer local index is sent even when that held copy is an older list.
+func (c *Client) pushIndexesAtStart() {
+	held := c.sendPresence(false)
+	c.pushIndexesFrom(true, "", held)
+}
+
+// pushIndexesOnce uploads each community index.
+// startup forces that send. Otherwise a fingerprint already accepted is skipped,
+// so adding a folder that does not change the published names does not upload again.
+// Presence is sent without honoring a refresh header: this function is already
+// the upload, and reading the header here would start a second one.
+func (c *Client) pushIndexesOnce(startup bool) {
 	c.sendAllPresence()
+	c.pushIndexesFrom(startup, "", nil)
+}
+
+// pushIndexesFrom uploads joined communities.
+// only limits the send to one community when it is not empty.
+// force sends even when the published names match the last accepted upload.
+// held lists communities for which the server still has a copy. That copy
+// may be older than the local index. The upload is skipped only when the
+// current fingerprint matches the last accepted upload, including on a
+// forced startup send. A different fingerprint is uploaded.
+// The caller has already announced presence, or does so itself.
+func (c *Client) pushIndexesFrom(force bool, only string, held map[string]bool) {
 	c.mu.RLock()
 	server := c.config.ServerURL
 	comms := append([]CommunityConfig(nil), c.config.Communities...)
@@ -2899,47 +3016,70 @@ func (c *Client) pushIndexes() {
 		metas = append(metas, m)
 	}
 	c.mu.RUnlock()
+	pushed := c.readIndexPush()
 	for _, comm := range comms {
-		blob, err := index.EncryptFileIndex(comm.Secret, metas)
+		if comm.ID == "" || (only != "" && comm.ID != only) {
+			continue
+		}
+		list := metasForCommunity(metas, comm)
+		sum := indexFingerprint(list)
+		if held[comm.ID] && !indexPushDue(pushed[comm.ID], sum) {
+			log.Printf("index still on server for %s, not pushed", shortID(comm.ID))
+			continue
+		}
+		if !force && !indexPushDue(pushed[comm.ID], sum) {
+			log.Printf("index unchanged for %s, not pushed", shortID(comm.ID))
+			continue
+		}
+		blob, err := index.EncryptFileIndex(comm.Secret, list)
 		if err != nil {
 			continue
 		}
-		go func(cid string, b []byte) {
-			ts := time.Now().Unix()
-			b64 := base64.StdEncoding.EncodeToString(b)
-			sig := c.identity.Sign(cid, c.identity.ID, ts, []byte(b64))
-			body := map[string]any{
-				"community_id": cid,
-				"peer_id":      c.identity.ID,
-				"blob":         b64,
-				"timestamp":    ts,
-				"signature":    base64.StdEncoding.EncodeToString(sig),
-				"public_key":   base64.StdEncoding.EncodeToString(c.identity.PublicKey),
-			}
-			jb, _ := json.Marshal(body)
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, server+"/v1/index", bytes.NewReader(jb))
-			if err != nil {
-				log.Printf("index push: %v", err)
-				return
-			}
-			req.Header.Set("Content-Type", "application/json")
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				log.Printf("index push: %v", err)
-				return
-			}
-			resp.Body.Close()
-			if resp.StatusCode != http.StatusNoContent {
-				log.Printf("index push refused: %s", resp.Status)
-			}
-		}(comm.ID, blob)
+		go c.postIndex(server, comm.ID, sum, blob)
 	}
 }
 
+// postIndex sends one encrypted index and records the fingerprint only on success.
+// The status line is logged without the blob, so a refusal does not reveal file names.
+func (c *Client) postIndex(server, cid, sum string, blob []byte) {
+	ts := time.Now().Unix()
+	b64 := base64.StdEncoding.EncodeToString(blob)
+	sig := c.identity.Sign(cid, c.identity.ID, ts, []byte(b64))
+	body := map[string]any{
+		"community_id": cid,
+		"peer_id":      c.identity.ID,
+		"blob":         b64,
+		"timestamp":    ts,
+		"signature":    base64.StdEncoding.EncodeToString(sig),
+		"public_key":   base64.StdEncoding.EncodeToString(c.identity.PublicKey),
+	}
+	jb, err := json.Marshal(body)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server+"/v1/index", bytes.NewReader(jb))
+	if err != nil {
+		log.Printf("index push: %v", err)
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		log.Printf("index push: %v", err)
+		return
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		log.Printf("index push refused: %s", resp.Status)
+		return
+	}
+	c.markIndexPushed(cid, sum)
+}
+
 // heartbeatInterval is how often the client refreshes the server link and the peer list.
-const heartbeatInterval = 5 * time.Second
+const heartbeatInterval = 4 * time.Second
 
 // wallSyncInterval keeps the encrypted wall download slower than the heartbeat,
 // so a short heartbeat does not reload the wall on every tick.
@@ -2957,7 +3097,7 @@ func (c *Client) heartbeatLoop() {
 	var lastWall time.Time
 	beat := func() {
 		c.probeServer()
-		c.sendAllPresence()
+		c.sendPresence(true)
 		c.refreshModerator()
 		c.refreshModPolicies()
 		c.refreshWallPosts()
@@ -2969,7 +3109,11 @@ func (c *Client) heartbeatLoop() {
 		c.mu.RUnlock()
 		if up && (lastWall.IsZero() || time.Since(lastWall) >= wallSyncInterval) {
 			lastWall = time.Now()
-			go c.syncAllWalls()
+			// Presence carries the wall revision once the server is new enough.
+			// Until that header has been seen, keep the timed download.
+			if !c.wallHintsSeen() {
+				go c.syncAllWalls()
+			}
 			go c.pullWorkflowHooks()
 		}
 	}
@@ -2991,20 +3135,43 @@ func (c *Client) syncAllWalls() {
 
 // sendAllPresence tells the server this client is still here.
 // A failed call is not logged: probeServer records connected or disconnected.
+// A refresh header on this path is ignored. The heartbeat uses sendPresence
+// so an upload does not start a second upload from its own presence.
 func (c *Client) sendAllPresence() {
+	c.sendPresence(false)
+}
+
+// sendPresence tells the server this client is still here.
+// honorRefresh uploads the index when the server asks, and applies the wall
+// and signal hints. A renewal ("1") waits indexRefreshGap. A missing index
+// ("2") waits indexMissingRefreshGap. The returned set lists communities
+// whose index the server still holds. A failed call is not logged.
+func (c *Client) sendPresence(honorRefresh bool) map[string]bool {
 	c.mu.RLock()
 	comms := append([]CommunityConfig(nil), c.config.Communities...)
 	endpoint := advertisedListenAddr(c.config.ListenAddr)
 	server := c.config.ServerURL
 	name := c.config.Nickname
 	c.mu.RUnlock()
+	held := map[string]bool{}
 	for _, comm := range comms {
-		ver, err := client.SendPresence(server, comm.ID, endpoint, name, c.identity)
+		reply, err := client.SendPresence(server, comm.ID, endpoint, name, c.identity)
 		if err != nil {
 			continue
 		}
-		c.noteServerVersion(ver)
+		c.noteServerVersion(reply.Version)
+		if reply.IndexHeld {
+			held[comm.ID] = true
+		}
+		if honorRefresh && reply.Refresh != "" {
+			c.noteIndexRefresh(comm.ID, reply.Refresh)
+		}
+		if honorRefresh {
+			c.noteWallRev(comm, reply)
+			c.noteSignal(comm, reply)
+		}
 	}
+	return held
 }
 
 // noteServerVersion logs the server build once, and again only if it changes.
@@ -3159,15 +3326,22 @@ func (c *Client) refreshPeers() {
 		c.mu.Lock()
 		c.peers[comm.ID] = views
 		changed := false
+		profileChanged := false
 		for _, p := range views {
 			if c.config.RecentPeers[p.PeerID] != p.Endpoint {
 				c.config.RecentPeers[p.PeerID] = p.Endpoint
 				changed = true
 			}
+			if c.notePresenceProfile(p.PeerID, comm.ID, p.Name) {
+				profileChanged = true
+			}
 		}
 		c.mu.Unlock()
 		if changed {
 			c.saveConfig()
+		}
+		if profileChanged {
+			c.saveProfiles()
 		}
 		c.autoConnectCommunity(comm.ID)
 	}
@@ -3224,7 +3398,12 @@ func (c *Client) connectPeer(cid, peerID, endpoint, secret, server, key string) 
 	if err != nil {
 		c.mu.Lock()
 		c.relayMode[peerID] = true
+		if c.linkCommunity == nil {
+			c.linkCommunity = map[string]string{}
+		}
+		c.linkCommunity[peerID] = cid
 		c.mu.Unlock()
+		go c.shareProfileWith(peerID, cid, nil, server)
 		if signalErr := client.SendSignal(server, cid, peerID, "DIAL "+advertisedListenAddr(c.config.ListenAddr), c.identity); signalErr != nil {
 			log.Printf("automatic connection to %s failed; relay signal: %v", peerID[:8], signalErr)
 		}
@@ -3238,39 +3417,45 @@ func (c *Client) connectPeer(cid, peerID, endpoint, secret, server, key string) 
 	}
 	c.conns[peerID] = sec
 	delete(c.relayMode, peerID)
+	if c.linkCommunity == nil {
+		c.linkCommunity = map[string]string{}
+	}
+	c.linkCommunity[peerID] = cid
 	c.mu.Unlock()
 	log.Printf("automatic P2P connection established with %s in community %s", peerID[:8], cid[:8])
+	go c.shareProfileWith(peerID, cid, sec, server)
 	go c.sendPendingChatToPeer(peerID)
 	go c.resumePending()
 	go c.messageLoop(sec, peerID, cid)
 }
 
+// reassignStalled moves a stalled active download to a faster connected peer.
+// The send happens after the lock is released: writeLimited needs that same lock.
+// An interrupted row becomes queued when no slot is free, so it does not jump the limit.
 func (c *Client) reassignStalled() {
 	now := time.Now().Unix()
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	// collect currently connected peers
 	var connected []string
-	for id := range c.conns {
-		connected = append(connected, id)
+	for id, sec := range c.conns {
+		if sec != nil && !c.relayMode[id] {
+			connected = append(connected, id)
+		}
 	}
 	if len(connected) == 0 {
+		c.mu.Unlock()
 		return
 	}
-
+	var jobs []downloadJob
+	limit := transferSlots(c.config.MaxDownloads, defaultMaxDownloads)
 	for key, dl := range c.downloads {
-		if dl.Status != "active" && dl.Status != "interrupted" {
+		if dl == nil || (dl.Status != "active" && dl.Status != "interrupted") {
 			continue
 		}
-		// stalled if no data for > 45s or peer no longer connected
 		_, stillConnected := c.conns[dl.PeerID]
-		stalled := !stillConnected || (dl.LastData > 0 && now-dl.LastData > 45)
+		stalled := !stillConnected || c.relayMode[dl.PeerID] || (dl.LastData > 0 && now-dl.LastData > 45)
 		if !stalled {
 			continue
 		}
-
-		// find the fastest other peer
 		var newPeer string
 		var best int64 = -1
 		for _, id := range connected {
@@ -3289,71 +3474,56 @@ func (c *Client) reassignStalled() {
 		if newPeer == "" {
 			continue
 		}
-
-		// reassign remaining range
-		old := dl.PeerID
 		remainingStart := dl.Offset
 		remainingLen := dl.Total - remainingStart
+		if dl.End > dl.Offset {
+			span := dl.End - dl.Offset
+			if span < remainingLen {
+				remainingLen = span
+			}
+		}
 		if remainingLen <= 0 {
 			continue
 		}
-
+		if dl.Status != "active" && countTransfer(c.downloads, "active") >= limit {
+			dl.Status = "queued"
+			dl.QueuedAt = time.Now().UnixNano()
+			continue
+		}
+		old := dl.PeerID
 		delete(c.downloads, key)
-		newKey := newPeer + "|" + dl.Name
 		dl.PeerID = newPeer
 		dl.Status = "active"
 		dl.LastData = now
-		c.downloads[newKey] = dl
-
-		req := files.GetReq{Name: dl.Name, Offset: remainingStart, Length: remainingLen}
-		b, _ := files.Encode("GET", req)
-		if sec, ok := c.conns[newPeer]; ok {
-			sec.WriteMessage(b)
-			log.Printf("reassigned %s [%d..] from %s → %s", dl.Name, remainingStart, old[:8], newPeer[:8])
-		}
+		dl.Offset = remainingStart
+		dl.End = remainingStart + remainingLen
+		c.downloads[newPeer+"|"+dl.Name] = dl
+		jobs = append(jobs, downloadJob{
+			peer: newPeer, name: dl.Name, offset: remainingStart, length: remainingLen, conn: c.conns[newPeer],
+		})
+		log.Printf("reassigned %s [%d..] from %s → %s", dl.Name, remainingStart, shortID(old), shortID(newPeer))
+	}
+	c.mu.Unlock()
+	for _, job := range jobs {
+		c.sendDownloadGET(job)
 	}
 }
 
+// resumePending starts queued downloads and uploads whose peers are connected again.
+// A paused download stays paused. An interrupted one returns to the tail of the queue.
 func (c *Client) resumePending() {
-	c.mu.RLock()
-	var pending []*Download
+	c.mu.Lock()
+	now := time.Now().UnixNano()
 	for _, dl := range c.downloads {
-		if dl.Status != "done" && dl.Status != "active" {
-			pending = append(pending, dl)
+		if dl != nil && dl.Status == "interrupted" {
+			dl.Status = "queued"
+			dl.QueuedAt = now
+			dl.Speed = 0
 		}
 	}
-	// also check active ones that have been silent for > 60s
-	now := time.Now().Unix()
-	for _, dl := range c.downloads {
-		if dl.Status == "active" && now-dl.LastData > 60 {
-			pending = append(pending, dl)
-		}
-	}
-	c.mu.RUnlock()
-
-	for _, dl := range pending {
-		// is the peer currently known / connected?
-		c.mu.RLock()
-		_, connected := c.conns[dl.PeerID]
-		online := false
-		for _, peers := range c.peers {
-			for _, p := range peers {
-				if p.PeerID == dl.PeerID {
-					online = true
-					break
-				}
-			}
-		}
-		c.mu.RUnlock()
-
-		if connected || online {
-			log.Printf("auto-resuming %s from %s (offset %d)", dl.Name, dl.PeerID[:8], dl.Offset)
-			c.mu.Lock()
-			dl.Status = "active"
-			c.mu.Unlock()
-			c.startDownload(dl.PeerID, dl.Name, dl.Total)
-		}
-	}
+	c.mu.Unlock()
+	c.promoteDownloads()
+	c.promoteUploads()
 }
 
 // ensureUIToken creates the local UI secret on first run and stores it.
@@ -3473,6 +3643,7 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		go c.sendAllPresence()
+		go c.announceProfile()
 		w.WriteHeader(http.StatusNoContent)
 	case "/index-pause":
 		if r.Method != http.MethodPost {
@@ -3773,6 +3944,8 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 		c.mu.Unlock()
 		log.Printf("search %q: %d local hit(s), %d peer(s), %d indexed file(s)", q, len(local), peers, indexed)
 
+		c.replaceSeenHits(q, kind)
+		go c.refreshNetworkIndexes(q, kind)
 		if peers == 0 {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -3792,10 +3965,10 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 		go func() {
 			time.Sleep(800 * time.Millisecond)
 			c.mu.RLock()
-			n := len(c.searchResults["latest"])
+			n := peerResultCount(c.searchResults["latest"])
 			still := c.searchQuery == q
 			c.mu.RUnlock()
-			if !still || n >= 5 {
+			if !still || n >= minPeerHitsBeforeSlow {
 				return
 			}
 			c.mu.RLock()
@@ -3856,6 +4029,10 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "bad json", http.StatusBadRequest)
 			return
 		}
+		if !acceptTransferName(req.Name) || req.Size < 0 {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
 		if len(req.Peers) > 1 {
 			// Use only distinct, connected direct sources and cap fan-out so a
 			// crafted local request cannot create unbounded transfer workers.
@@ -3863,7 +4040,7 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 			seen := make(map[string]bool, len(req.Peers))
 			peers := make([]string, 0, min(len(req.Peers), maxDownloadSources))
 			for _, id := range req.Peers {
-				if id == "" || seen[id] || c.relayMode[id] {
+				if !validHexID(id) || seen[id] || c.relayMode[id] {
 					continue
 				}
 				if _, connected := c.conns[id]; !connected {
@@ -3880,15 +4057,24 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "no connected direct sources", http.StatusServiceUnavailable)
 				return
 			}
+			var accepted bool
 			if len(peers) > 1 {
-				c.startMultiDownload(req.Name, req.Size, peers)
+				accepted = c.startMultiDownload(req.Name, req.Size, peers)
 			} else {
-				c.startDownload(peers[0], req.Name, req.Size)
+				accepted = c.startDownload(peers[0], req.Name, req.Size)
+			}
+			if !accepted {
+				http.Error(w, "trop de téléchargements", http.StatusTooManyRequests)
+				return
 			}
 		} else {
 			peer := req.Peer
 			if peer == "" && len(req.Peers) == 1 {
 				peer = req.Peers[0]
+			}
+			if !validHexID(peer) {
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
 			}
 			c.mu.RLock()
 			if c.relayMode[peer] {
@@ -3897,9 +4083,14 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			c.mu.RUnlock()
-			c.startDownload(peer, req.Name, req.Size)
+			if !c.startDownload(peer, req.Name, req.Size) {
+				http.Error(w, "trop de téléchargements", http.StatusTooManyRequests)
+				return
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
+	case "/download-control":
+		c.handleDownloadControl(w, r)
 	case "/hook":
 		c.handleHook(w, r)
 	case "/mod-policy":
@@ -4245,8 +4436,14 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 			// fallback: mark as relay mode and signal
 			c.mu.Lock()
 			c.relayMode[req.Peer] = true
+			if c.linkCommunity == nil {
+				c.linkCommunity = map[string]string{}
+			}
+			c.linkCommunity[req.Peer] = cid
+			server := c.config.ServerURL
 			c.mu.Unlock()
-			if signalErr := client.SendSignal(c.config.ServerURL, cid, req.Peer, "DIAL "+advertisedListenAddr(c.config.ListenAddr), c.identity); signalErr != nil {
+			go c.shareProfileWith(req.Peer, cid, nil, server)
+			if signalErr := client.SendSignal(server, cid, req.Peer, "DIAL "+advertisedListenAddr(c.config.ListenAddr), c.identity); signalErr != nil {
 				http.Error(w, fmt.Sprintf("direct failed (%v); relay signaling failed (%v)", err, signalErr), http.StatusBadGateway)
 				return
 			}
@@ -4256,7 +4453,13 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 		c.mu.Lock()
 		c.conns[req.Peer] = sec
 		delete(c.relayMode, req.Peer)
+		if c.linkCommunity == nil {
+			c.linkCommunity = map[string]string{}
+		}
+		c.linkCommunity[req.Peer] = cid
+		server := c.config.ServerURL
 		c.mu.Unlock()
+		go c.shareProfileWith(req.Peer, cid, sec, server)
 		go c.sendPendingChatToPeer(req.Peer)
 		go c.resumePending()
 		go c.messageLoop(sec, req.Peer, cid)
@@ -4350,56 +4553,19 @@ func claimTarget(msg string) (name string, isClaim bool) {
 }
 
 func (c *Client) signalLoop() {
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
-	for range ticker.C {
-		c.mu.RLock()
-		comms := append([]CommunityConfig(nil), c.config.Communities...)
-		server := c.config.ServerURL
-		c.mu.RUnlock()
-		for _, comm := range comms {
-			msgs, err := client.PollSignals(server, comm.ID, c.identity)
-			if err != nil {
-				continue
-			}
-			for _, m := range msgs {
-				payload, _ := m["payload"].(string)
-				if strings.HasPrefix(payload, "RELAY ") {
-					from, _ := m["from"].(string)
-					encoded := strings.TrimPrefix(payload, "RELAY ")
-					ciphertext, decodeErr := base64.StdEncoding.DecodeString(encoded)
-					if decodeErr != nil {
-						log.Printf("invalid relay payload from %s", from[:8])
-						continue
-					}
-					plain, decryptErr := session.DecryptRelay(comm.Secret, comm.ID, ciphertext)
-					if decryptErr != nil {
-						log.Printf("could not decrypt relay payload from %s", from[:8])
-						continue
-					}
-					c.handleMessage(from, comm.ID, plain)
-					continue
-				}
-				if len(payload) > 5 && payload[:5] == "DIAL " {
-					endpoint := payload[5:]
-					from, _ := m["from"].(string)
-					log.Printf("received DIAL request to %s", endpoint)
-					sec, err := client.DialPeer(endpoint, comm.Secret, c.identity, comm.ID)
-					if err != nil {
-						log.Printf("dial back failed: %v", err)
-						c.mu.Lock()
-						c.relayMode[from] = true
-						c.mu.Unlock()
-						continue
-					}
-					c.mu.Lock()
-					c.conns[from] = sec
-					delete(c.relayMode, from)
-					c.mu.Unlock()
-					go c.sendPendingChatToPeer(from)
-					go c.resumePending()
-					go c.messageLoop(sec, from, comm.ID)
-				}
+	tick := time.NewTicker(15 * time.Second)
+	slow := time.NewTicker(8 * time.Minute)
+	defer tick.Stop()
+	defer slow.Stop()
+	for {
+		select {
+		case <-tick.C:
+			// With the presence flag, this tick only reads communities that
+			// have something queued. Without it, every community is read.
+			c.pollSignals(true)
+		case <-slow.C:
+			if c.signalHintsSeen() {
+				c.pollSignals(false)
 			}
 		}
 	}
@@ -4462,6 +4628,7 @@ func main() {
 	if err := c.loadConfig(); err != nil && !os.IsNotExist(err) {
 		log.Printf("load config: %v", err)
 	}
+	c.loadProfiles()
 	if err := c.loadChatOutbox(); err != nil {
 		log.Printf("load pending chat messages: %v", err)
 	}
@@ -4495,6 +4662,7 @@ func main() {
 	mux.HandleFunc("/search-results", c.handleUI)
 	mux.HandleFunc("/downloads", c.handleUI)
 	mux.HandleFunc("/download", c.handleUI)
+	mux.HandleFunc("/download-control", c.handleUI)
 	mux.HandleFunc("/open-location", c.handleUI)
 	mux.HandleFunc("/add-community", c.handleUI)
 	mux.HandleFunc("/add-dir", c.handleUI)
@@ -4567,7 +4735,7 @@ func main() {
 	go c.peerEventLoop()
 	go c.watchSharedDirs()
 	if c.loadIndex() {
-		go c.pushIndexes()
+		go c.pushIndexesAtStart()
 	} else if !c.indexPaused.Load() {
 		go c.reindex()
 	}

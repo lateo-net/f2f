@@ -131,7 +131,7 @@ func TestStartupConfigBlock(t *testing.T) {
 		"[config] share /tmp/notes (famille)",
 		"[config] max file size 50 MiB",
 		"[config] rate limit global off",
-		"[config] index poll 300s",
+		"[config] index poll 480s",
 		"[config] index running",
 		"[config] git " + defaultGitRemote + " branch main auto off",
 	} {

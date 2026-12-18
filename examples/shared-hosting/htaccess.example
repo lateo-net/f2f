@@ -1,0 +1,12 @@
+# Copy this file to $HOME/f2f/.htaccess and replace USER.
+# Passenger must stay open for an expert generation (8 minutes).
+# GET /v1/peer-events also stays open for 20s.
+PassengerEnabled on
+PassengerAppRoot /home/USER/f2f
+PassengerStartupFile wrapper_wsgi.py
+PassengerPython /usr/bin/python3
+PassengerMaxRequestTime 480
+# One process serves one request. Two communities each hold
+# GET /v1/peer-events for 20s, so the pool must cover those waits
+# plus a presence and a probe at the same time.
+PassengerMaxPoolSize 4

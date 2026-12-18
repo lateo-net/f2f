@@ -17,7 +17,7 @@ Ils sont **globaux** sur le serveur (non liés à une communauté).
 ### Depuis l’interface client (recommandé)
 
 1. Section **Apparence** (distincte de la section Langue)
-2. La liste est remplie depuis le serveur. **light** est l’apparence d’origine du client (aucun CSS ajouté). **dark** est un thème sombre inclus pour essayer la fonction. Choisis une entrée, puis applique.
+2. La liste est remplie depuis le serveur. **light** est l’apparence d’origine du client (aucun CSS ajouté). **dark** est un thème sombre inclus pour essayer la fonction. Le choix s’applique tout de suite et recharge la page.
 3. À côté : indique un nom et sélectionne une archive `.zip` contenant :
    - `index.html` (optionnel)
    - `style.css` (optionnel)

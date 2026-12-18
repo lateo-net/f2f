@@ -18,7 +18,7 @@ const (
 	hookTextRunes   = 500
 	hookNameRunes   = 80
 	hookURLMax      = 200
-	hookRatePerHour = 12
+	hookRatePerHour = 16
 	hookFailPerMin  = 30
 	hookBodyMax     = 64 * 1024
 	hookFailMapMax  = 4096

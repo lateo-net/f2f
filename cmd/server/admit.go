@@ -16,7 +16,7 @@ var (
 	maxWallRequest  int64 = 1 << 20
 	maxWallRecord         = 700 << 10
 	maxWallChain    int64 = 48 << 20
-	maxWallCount          = 4000
+	maxWallCount          = 4096
 	maxRelayBody    int64 = 2 << 20
 	maxSignalBody   int64 = 256 << 10
 	maxPresenceBody int64 = 16 << 10

@@ -9,7 +9,7 @@ import (
 	"golang.org/x/time/rate"
 )
 
-const maxModerateRunes = 4000
+const maxModerateRunes = 4096
 
 // validModerateText accepts the prose a client asks the model to judge.
 // The cap matches the wall prose. A missing encoding or a NUL is refused.

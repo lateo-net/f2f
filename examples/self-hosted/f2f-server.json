@@ -3,11 +3,11 @@
   "db": "/var/lib/f2f/f2f.db",
   "ollama_url": "",
   "ollama_model": "ministral-3:3b",
-  "ollama_expert_model": "",
-  "ollama_decision_model": "",
+  "ollama_expert_model": "muse-glimmer:30b",
+  "ollama_decision_model": "d1:3b",
   "mod_level": "off",
   "mod_prompt": "Cette communauté est familiale. Pas de contenu sexuel, violent ou haineux. On peut plaisanter mais sans blesser. Réponds uniquement YES ou NO.",
-  "index_ttl_hours": 48,
+  "index_ttl_hours": 128,
   "max_clients": 32,
   "allow_create": true,
   "terms": "====================\n\nf2f permet de créer, en toute sécurité, des communautés d'intérêt partagé.\n\nTu peux appartenir à plusieurs communautés simultanément.\n\nFonctionnalités : annonces, discussions privées, discussions de groupe, partage de fichiers.\n\nTout est chiffré avec un secret de communauté, seuls les membres de ladite communauté peuvent en consulter le contenu. Même le serveur ne peut rien lire.\n\nReste professionnel, responsable, respectueux et tolérant.\n\nAccepter signifie que tu as lu et compris ce texte.",
@@ -16,9 +16,9 @@
   "allow_private": true,
   "persist_indexes": false,
   "blocklist": "/etc/f2f/blocklist.txt",
-  "ip_whitelist": [],
   "auto_bluetack_level1": false,
   "blocklists": [
     "http://list.iblocklist.com/?list=ydxerpxkpcfqjaybcssw&fileformat=p2p&archiveformat=gz"
-  ]
+  ],
+  "ip_whitelist": []
 }

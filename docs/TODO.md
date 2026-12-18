@@ -21,8 +21,9 @@ Légende :
 - [x] PoW à la création de communauté (26 bits, défi serveur à usage unique, expire en 3 min)
 - [x] Limite de créations par IP (5/jour)
 - [x] `allow_create` (admin peut interdire les créations)
-- [x] Index chiffrés + compressés, TTL serveur 48 h (paramétrable ; aucune expiration côté client)
+- [x] Index chiffrés + compressés, TTL serveur 128 h (paramétrable ; aucune expiration côté client). Le serveur redemande l’index sur la présence dans les 8 dernières heures (le client répond au plus toutes les 8 minutes), et toutes les 8 heures si le client présent n’en a pas déposé (après 2 heures plus un décalage d’au plus une heure, pendant 8 minutes ; le client répond au plus toutes les 8 heures). Un pair absent pendant la fenêtre est redemandé à son retour. La demande se tait si la mémoire des index est pleine. `X-F2f-Index-Held` évite le renvoi au démarrage seulement si cette copie est celle du dernier dépôt accepté. Le mur et les signaux ne sont relus que s’ils ont changé.
 - [x] Persistance optionnelle des index (`persist_indexes`, défaut false)
+- [x] Indexes persistants : SQLite en WAL, attente de 5 s sur le verrou, transactions d’écriture immédiates. Une lecture d’index ne fait plus échouer une écriture du mur, d’un webhook ou d’un autre index. Le plafond d’un index par client est vérifié dans la même transaction.
 - [x] Signature obligatoire sur `GET /v1/index`
 - [x] Mur permanent chiffré
 - [x] Limiter les risques de malveillance sur le mur
@@ -32,6 +33,8 @@ Légende :
 - [x] Logs à la réception d’un index, à la connexion d’un client et aux changements de présence
 - [x] Modifications de statut des pairs poussées aux clients
 - [x] Migration de la base SQLite
+- [x] En complément de la logique de blocklist, ajouter une logique de whitelist IP configurable côté serveur
+- [x] Bot Ollama — assistance standard et experte, disponibilité du modèle vérifiée, délais bornés et reprise après indisponibilité.
 
 ### Client
 - [x] Daemon + tray + UI localhost:1337 (token)
@@ -41,9 +44,9 @@ Légende :
 - [x] Mur : pastille de synchro avec le serveur
 - [x] Mur : relecture par le LLM avant publication ; une politique active refuse la publication si le modèle configuré est indisponible.
 - [x] Mur & PM : Indicateur d'attente dans le formulaire, si évaluation LLM. 
-- [x] Recherche (trigrammes > 20k, priorité pairs rapides, requête 2–64 caractères, 100 réponses, 5 s entre deux demandes)
+- [x] Recherche (trigrammes > 20 480, priorité pairs rapides, requête 2–64 caractères, 256 réponses, 4 s entre deux demandes)
 - [x] Téléchargement multi-sources, reprise, score de pairs, bascule
-- [x] Indexation parallèle, poll 5 min, push au démarrage / ajout
+- [x] Indexation parallèle, vérification toutes les 8 min (noms, tailles, dates, sans hachage si rien n'a changé), push au démarrage / ajout
 - [x] Persistance locale de l’index (`f2f-index.json`, dossier de configuration du compte)
 - [x] Index incrémental (mtime + taille)
 - [x] i18n (fr_FR défaut, en_US)
@@ -55,9 +58,10 @@ Légende :
 - [x] Départ du modérateur : avis sur le mur, rôle repris avec `/claim`. La communauté n’est pas orpheline
 - [x] Pause de l’indexation
 - [x] Filtres de recherche par type de fichier
-- [x] Recherche : fichiers locaux et fichiers proposés par les pairs séparés
+- [x] Recherche : fichiers locaux et fichiers proposés par les pairs séparés. Les fichiers locaux ne comptent pas dans le seuil qui décide d’interroger les pairs lents
 - [x] Pseudonyme
 - [x] Lectures du serveur réservées au modérateur : `/info part`, `/info mem`, `/info gpu`, `/info load`, `/info temp`, `/info llm`
+- [x] Bot/LLM : modèle expert facultatif défini par l’admin, sélectionnable dans le chat du bot
 
 ### Commun
 - [x] Protocole Ed25519 + AES-GCM
@@ -70,18 +74,16 @@ Légende :
 
 ## À faire — Serveur
 
+- [~] Fonctionnement sur hébergement mutualisé : `examples/shared-hosting/wrapper_wsgi.py` démarre le binaire, le joint par une socket Unix privée et lui transmet l’adresse du visiteur avec un jeton. Reste à faire : plus d’un processus Python (`PassengerMaxPoolSize 4`), puis vérifier qu’une présence ne part plus en `timeout` et que `POST /v1/index` écrit `index received`. Si l’hébergeur refuse plusieurs processus, ne plus occuper le seul worker avec deux `GET /v1/peer-events` de 20 s.
 - [ ] Script d'assistance à la configuration
-- [x] En complément de la logique de blocklist, ajouter une logique de whitelist IP configurable côté serveur
-- [ ] Débug les indexes persistants / locks SQLite
-- [x] Bot Ollama — assistance standard et experte, disponibilité du modèle vérifiée, délais bornés et reprise après indisponibilité.
 - [ ] Brancher l’analyse périodique des anomalies sur le modèle décisionnel ; elle n’est pas encore implémentée.
-- [ ] Étudier un modèle décisionnel Ollama dédié à la modération (ex. `d1:3b` / System One) : intégration, évaluation et calibrage avant activation. Le champ `ollama_decision_model` est réservé dans la configuration et visible par `/info llm`.
+- [ ] Envisager l'utilisation d'un modèle décisionnel Ollama optionnel, dédié à la modération (ex : `d1:3b` / System One) : intégration, évaluation et calibrage avant activation. Le champ `ollama_decision_model` est réservé dans la configuration et visible par `/info llm`.
+- [ ] Envisager l'utilisation d'un modèle type Guard/Guardian dédié à la modération (ex : `granite3-guardian:2b`) : intégration, évaluation et calibrage avant activation. On pourrait ajouter un champ `ollama_guard_model` pour cette configuration.
 - [~] Templates UI globaux (**expérimental**) — sanitization, validation ZIP, CSS appliqué. Optionnel.
-- [~] Durcissements du mur : quotas mémoire hors recherche — plafonds généreux sur présence, signal, relais et mur ; le mur est une chaîne d’ajouts (48 Mio / 4 000 enregistrements) et non plus un blob remplaçable ; la file partagée de signalisation et relais garde jusqu’à 32 messages
+- [~] Durcissements du mur : quotas mémoire hors recherche — plafonds généreux sur présence, signal, relais et mur ; le mur est une chaîne d’ajouts (48 Mio / 4 096 enregistrements) et non plus un blob remplaçable ; la file partagée de signalisation et relais garde jusqu’à 32 messages
 
 ## À faire — Client
 
-- [x] Bot/LLM : modèle expert facultatif défini par l’admin, sélectionnable dans le chat du bot
 - [ ] Templates : autoriser d'autres tags (ex: fieldset)
 - [~] Sélection + upload de templates (CSS appliqué) — **expérimental**
 - [ ] Support IPv6 complet dans les connexions P2P (actuellement blocklist seulement)

@@ -14,8 +14,10 @@ type MetricsStore struct {
 }
 
 // OpenMetrics opens the separate metrics database.
+// It uses the same lock settings as the community database: a metrics
+// insert must not fail because a read of recent samples still holds a connection.
 func OpenMetrics(path string) (*MetricsStore, error) {
-	db, err := sql.Open("sqlite", path)
+	db, err := openSQLite(path)
 	if err != nil {
 		return nil, err
 	}

@@ -54,9 +54,10 @@ func Merge(remote []map[string]string) []map[string]string {
 // imports, expressions and URLs so the template sanitizer accepts it.
 const darkCSS = `
 :root { color-scheme: dark; }
+:root { --bot-switch-active: #8ab4f8; }
 body { background: #1c1e22; color: #e8eaed; }
 h1, h2, h3, label, strong { color: #e8eaed; }
-.help, .meta, .person small, .post .who time, .msg .who time, .delivery-status { color: #b8c0cc; }
+.help, .meta, .person small, .post .who time, .msg .who time { color: #b8c0cc; }
 .msg .who, .post .who { background: #1e2228; color: #e8eaed; border-color: #4a5260; }
 a, .rich a, #notice, .browser li button { color: #8ab4f8; }
 .banner.ok { background: #163326; border-color: #2d6a4f; color: #e8eaed; }
@@ -75,16 +76,18 @@ button.ghost, a.ghost, button.pick, .person { background: #2a2e35; color: #e8eae
 .reacts button.mine { color: #e8eaed; background: #1e3a5f; border-color: #8ab4f8; }
 .person.active { background: #1e3a5f; }
 .person.active button.pick { background: #1e3a5f; }
+.bot-model-toggle { --switch-track: #5c6570; --switch-active: #8ab4f8; --switch-knob: #1c1e22; }
+.bot-model-toggle:hover { background: rgba(138, 180, 248, .12); }
 .llm { color: #b8c0cc; }
 .llm i { background: #6b7280; }
 .llm.on, .llm.on i { color: #81c995; background: #81c995; }
 .llm.on { background: transparent; }
 .bot-wait { color: #e8eaed; }
 .spin { border-color: #4a5260; border-top-color: #8ab4f8; }
-.wall-sync { background: #6b7280; }
-.wall-sync.ok { background: #81c995; }
-.wall-sync.wait { background: #fdd663; }
-.wall-sync.off { background: #f28b82; }
+.wall-sync, .delivery-status { background: #6b7280; }
+.wall-sync.ok, .delivery-status.ok { background: #81c995; }
+.wall-sync.wait, .delivery-status.wait { background: #fdd663; }
+.wall-sync.off, .delivery-status.off { background: #f28b82; }
 #cmd-pop { background: #262a31; color: #e8eaed; border-color: #4a5260; }
 #cmd-pop button.on { background: #1e3a5f; }
 #cmd-pop span { color: #b8c0cc; }

@@ -28,13 +28,13 @@ sudo chown f2f:f2f /var/lib/f2f
 ## Configuration
 
 ```bash
-sudo cp examples/f2f-server.json /etc/f2f/server.json
+sudo cp examples/self-hosted/f2f-server.json /etc/f2f/server.json
 sudo nano /etc/f2f/server.json
 ```
 
 Principaux champs :
-- `listen` : adresse d’écoute (défaut `:8080`)
-- `db` : chemin SQLite
+- `listen` : adresse d’écoute (défaut `:8080`). `unix:/chemin/f2f.sock` ouvre une socket privée, utilisée par l’hébergement mutualisé
+- `db` : chemin SQLite. `listen`, `db` et `blocklist` acceptent `$VAR` et `~`
 - `ollama_url` : vide = bot sans génération LLM
 - `ollama_model` : nom du modèle connu d’Ollama. Sans cette clé, le serveur prend `ministral-3:3b`. En production, l’administrateur peut choisir `gemma4:e4b` ou un modèle plus grand (jusqu’à environ 20 milliards de paramètres) dont la fenêtre de contexte couvre le prompt.
 - `ollama_expert_model` : tag de modèle présent dans Ollama, défini par l’administrateur et sélectionnable par un membre dans le chat privé du bot. Vide ou identique à `ollama_model`, le choix expert est désactivé.
@@ -50,6 +50,7 @@ Les variables d’environnement (surchargent le fichier) :
 - `F2F_CONFIG` — chemin du fichier JSON
 - `F2F_LISTEN`
 - `F2F_DB`
+- `F2F_PROXY_TOKEN` — jeton du wrapper WSGI. Vide : les en-têtes d’adresse visiteur sont ignorés
 - `F2F_MOD` (off|warn|censor|ban)
 - `F2F_MOD_PROMPT` — prompt de politique personnalisé
 - `F2F_BLOCKLIST`
@@ -62,7 +63,7 @@ Aucune option en ligne de commande n’est nécessaire (sauf `-config`).
 ## Service systemd (Linux)
 
 ```bash
-sudo cp examples/f2f-server.service.example.txt /etc/systemd/system/f2f-server.service
+sudo cp examples/self-hosted/f2f-server.service.example.txt /etc/systemd/system/f2f-server.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now f2f-server
 ```
@@ -70,7 +71,7 @@ sudo systemctl enable --now f2f-server
 ## Service rc.d (FreeBSD)
 
 ```bash
-sudo cp examples/f2f-server.rc.example.txt /usr/local/etc/rc.d/f2f
+sudo cp examples/self-hosted/f2f-server.rc.example.txt /usr/local/etc/rc.d/f2f
 sudo chmod +x /usr/local/etc/rc.d/f2f
 sudo pw useradd f2f -s /usr/sbin/nologin -d /nonexistent
 sudo mkdir -p /usr/local/etc/f2f /var/lib/f2f
@@ -103,3 +104,55 @@ sudo systemctl start f2f-server
 ```
 
 La base SQLite conserve créateurs et bans.
+
+## Hébergement mutualisé
+
+Le déroulé, les droits et les messages du wrapper sont dans [SHARED-HOSTING.md](SHARED-HOSTING.md).
+
+Quand le compte n’a pas systemd et n’écoute pas sur un port public, le serveur web du compte (Passenger, mod_wsgi, ou un équivalent) exécute `examples/shared-hosting/wrapper_wsgi.py`. Le chargement du module démarre `f2f-server` s’il est arrêté. Chaque requête vérifie à nouveau qu’il répond, puis lui est transmise.
+
+Le binaire n’est pas exposé. L’exemple `f2f-hosted-server.json` écoute sur `unix:$HOME/f2f/f2f.sock` (mode `0600`). Le loopback est un bogon : une connexion directe du wrapper, sans adresse visiteur, serait refusée. Le wrapper envoie donc `REMOTE_ADDR` dans `X-F2F-Client-IP`, avec le jeton `F2F_PROXY_TOKEN`.
+
+Le serveur n’honore ces en-têtes que si les trois conditions sont vraies :
+
+- `F2F_PROXY_TOKEN` est défini et identique
+- la connexion arrive par la socket Unix, ou par `127.0.0.1` / `::1`
+- `X-F2F-Client-IP` est une adresse IP
+
+Une connexion venue d’ailleurs ignore les en-têtes, même si le jeton est présent. Sans jeton, le comportement ne change pas : l’adresse TCP reste la seule source, et le loopback IPv4 reste bloqué. Un jeton configuré avec `listen` sur toutes les interfaces empêche le démarrage.
+
+Le jeton n’est pas journalisé. S’il n’est pas dans l’environnement, le wrapper le crée dans `$HOME/f2f/proxy.token` (mode `0600`). Le cron et le processus WSGI lisent ce fichier, donc ils démarrent le binaire avec le même secret.
+
+Si `REMOTE_ADDR` est déjà une adresse de visiteur, elle est utilisée telle quelle : le client ne peut pas la forger. Si le pair WSGI est le proxy local de l’hébergeur (loopback ou RFC1918), le wrapper prend la dernière valeur de `X-Forwarded-For`, celle que ce proxy a ajoutée.
+
+Limites utiles pour les tests :
+
+- `GET /v1/peer-events` reste ouvert jusqu’à 20 secondes. Une génération experte peut durer 8 minutes. `F2F_PROXY_TIMEOUT` vaut 8 minutes par défaut (au plus 10).
+- Le corps d’une requête est plafonné à 32 Mio (`F2F_MAX_BODY`, au plus 64 Mio).
+- Les réponses sont transmises par morceaux. Un hébergeur qui les met en mémoire tampon les délivre d’un bloc, ce qui suffit pour les tests.
+- `auto_bluetack_level1` est laissé à `false` : le téléchargement bloquerait l’ouverture de la socket. On peut l’activer ensuite.
+
+```bash
+mkdir -p "$HOME/f2f"
+cp examples/shared-hosting/wrapper_wsgi.py \
+   examples/shared-hosting/f2f-hosted-server.json \
+   examples/shared-hosting/f2f_cron.sh \
+   "$HOME/f2f/"
+go build -ldflags="-s -w $(bash scripts/version-ldflags.sh)" -o "$HOME/f2f/f2f-server" ./cmd/server
+chmod 711 "$HOME/f2f"
+chmod 700 "$HOME/f2f/f2f_cron.sh" "$HOME/f2f/f2f-server"
+```
+
+L’hébergeur réécrit `passenger_wsgi.py`. Laisse sa copie : elle charge `wrapper_wsgi.py`. Le détail est dans [SHARED-HOSTING.md](SHARED-HOSTING.md).
+
+Le dossier doit rester traversable (`711`). Un dossier en `700` produit l’erreur Passenger #2, même sans `Passengerfile.json` : Apache ne peut pas entrer, et Passenger cite ce nom quand même. Les commandes et les autres pièges sont dans [SHARED-HOSTING.md](SHARED-HOSTING.md). Le jeton, le journal et la base restent en `0600` : le serveur web n’a pas besoin de les lire.
+
+Pointe l’application vers ce dossier. Avec Passenger, `htaccess.example` se copie en `.htaccess` (remplace `USER`). Le délai de l’exemple est de 8 minutes, ce qui couvre l’attente des pairs et une génération experte. Le callable WSGI s’appelle `application`. `Passengerfile.json` est facultatif. L’URL publique inclut le préfixe du dossier (`https://le-domaine/f2f`).
+
+Le client f2f utilise cette URL publique comme adresse de serveur, préfixe compris. La tâche suivante remet le binaire en route si l’hébergeur le tue entre deux visites :
+
+```cron
+* * * * * $HOME/f2f/f2f_cron.sh
+```
+
+Journal : `$HOME/f2f/f2f.log`. Un `502` indique que le binaire est absent, non exécutable, ou qu’il ignore le jeton. `allow_private` est `false` dans l’exemple : les visiteurs doivent avoir une adresse publique routable. Les bogons, dont le loopback, restent refusés.

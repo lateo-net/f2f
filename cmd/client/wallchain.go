@@ -368,7 +368,7 @@ func (c *Client) seedWallQueue(id string, present map[string]bool, rebuild bool)
 			continue
 		}
 		plain, err := json.Marshal(ChatMsg{
-			From: m.From, Text: m.Text, TS: m.TS, PM: m.PM,
+			From: m.From, Name: m.Name, Text: m.Text, TS: m.TS, PM: m.PM,
 			Reactions: m.Reactions, Reported: m.Reported, Reports: m.Reports,
 		})
 		if err != nil {

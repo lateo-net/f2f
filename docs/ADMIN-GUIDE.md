@@ -18,7 +18,7 @@ Résumé :
 ```bash
 go build -ldflags="-s -w $(bash scripts/version-ldflags.sh)" -o f2f-server ./cmd/server
 sudo cp f2f-server /usr/local/bin/
-sudo cp examples/f2f-server.service.example.txt /etc/systemd/system/f2f-server.service
+sudo cp examples/self-hosted/f2f-server.service.example.txt /etc/systemd/system/f2f-server.service
 sudo systemctl enable --now f2f-server
 ```
 
@@ -38,7 +38,7 @@ Aucun flag métier n’est nécessaire (seul `-config` ou `F2F_CONFIG`).
   "ollama_expert_model": "",
   "ollama_decision_model": "",
   "mod_level": "warn",
-  "index_ttl_hours": 48,
+  "index_ttl_hours": 128,
   "max_clients": 32,
   "allow_create": true,
   "filter_words": true,
@@ -51,11 +51,11 @@ Aucun flag métier n’est nécessaire (seul `-config` ou `F2F_CONFIG`).
 
 ### Conditions d’utilisation
 
-Le champ `terms` contient un texte public de **8 000 caractères au plus**. Il est servi sans authentification par `GET /v1/terms` : n’y place aucun secret.
+Le champ `terms` contient un texte public de **8 192 caractères au plus**. Il est servi sans authentification par `GET /v1/terms` : n’y place aucun secret.
 
 Comportement :
 
-- Sans champ `terms`, le serveur publie les conditions par défaut décrites dans `examples/f2f-server.json`.
+- Sans champ `terms`, le serveur publie un court texte intégré (échange entre connaissances, pas de secrets). `examples/self-hosted/f2f-server.json` en montre un autre.
 - `"terms": ""` désactive les conditions. Tout autre texte remplace le texte par défaut.
 - Un changement de texte change son empreinte SHA-256 et demande une nouvelle acceptation au client livré avec f2f.
 - Un client modifié peut ignorer cette fenêtre ; le serveur n’impose pas l’acceptation sur les autres routes.
@@ -72,11 +72,12 @@ La configuration est relue au démarrage. Après une modification, redémarre le
 | `F2F_DB` | Chemin SQLite |
 | `F2F_MOD` | `off` \| `warn` \| `censor` \| `ban` |
 | `F2F_MOD_PROMPT` | Prompt de politique personnalisé |
-| `F2F_INDEX_TTL_HOURS` | Durée de vie des copies d’index conservées par le serveur, en heures (défaut 48). N’efface ni les index sur les clients ni les fichiers partagés. |
+| `F2F_INDEX_TTL_HOURS` | Durée de vie des copies d’index conservées par le serveur, en heures (défaut 128). N’efface ni les index sur les clients ni les fichiers partagés. |
 | `F2F_MAX_CLIENTS` | Clients autorisés dans une communauté (défaut 32). Un index de fichiers par client. |
 | `F2F_ALLOW_CREATE` | `0` ou `false` pour interdire la création de communautés |
 | `F2F_BLOCKLIST` | Fichier blocklist local |
 | `F2F_IP_WHITELIST` | Plages CIDR IPv4/IPv6 autorisées, séparées par des virgules ; `none` désactive la whitelist |
+| `F2F_PROXY_TOKEN` | Jeton du wrapper d’hébergement mutualisé. Vide : aucun en-tête d’adresse visiteur n’est lu. Le jeton n’est pas journalisé |
 | `F2F_AUTO_BLUETACK` | `1` ou `true` pour activer Level1 |
 | `OLLAMA_URL` | URL Ollama (vide = bot sans LLM) |
 | `OLLAMA_MODEL` | Modèle Ollama |
@@ -93,7 +94,7 @@ Pour les conserver sur disque et **ne plus les garder en mémoire vive** (redém
 ```json
 "persist_indexes": true
 ```
-Le fichier SQLite porte alors les blobs. Une lecture les charge le temps de la réponse, puis les relâche. Quand la mémoire des index en RAM approche de la limite, le bot le rappelle au créateur de la communauté (`/status`).
+Le fichier SQLite porte alors les blobs. Une lecture les charge le temps de la réponse, puis les relâche. La base est en mode WAL : une lecture d’index peut avoir lieu en même temps qu’une écriture (autre index, mur, webhook). Si le verrou d’écriture est déjà pris, la connexion attend jusqu’à 5 secondes au lieu d’échouer tout de suite. Quand la mémoire des index en RAM approche de la limite, le bot le rappelle au créateur de la communauté (`/status`).
 
 ### Ranges IP privés (air-gap)
 
@@ -118,14 +119,16 @@ Quand elle est active, toute requête HTTP dont l’adresse TCP source n’appar
 - Une plage mal formée ou une liste de plus de 4 096 plages empêche le démarrage.
 - `F2F_IP_WHITELIST` accepte des CIDR séparés par des virgules.
 - Une variable vide ou `none` désactive la liste du fichier JSON.
-- Les en-têtes `X-Forwarded-For` ne sont pas utilisés. Derrière un proxy, préserve l’adresse source ou autorise l’adresse du proxy avec prudence.
+- Les en-têtes `X-Forwarded-For` ne sont pas utilisés. Derrière un proxy qui peut conserver l’adresse source, préserve cette adresse ou autorise l’adresse du proxy avec prudence.
+- L’hébergement mutualisé ne peut pas conserver l’adresse TCP : le wrapper est toujours en local. Avec `F2F_PROXY_TOKEN`, le serveur lit `X-F2F-Client-IP` seulement sur une socket Unix ou un loopback, et seulement si le jeton correspond. Le détail est dans [Hébergement mutualisé](INSTALL-SERVER.md#hébergement-mutualisé).
 
 Les exemples de configuration sont dans le dossier `examples/` :
 
-- `examples/f2f-server.json`
-- `examples/nginx.conf` (air-gap / mTLS)
-- `examples/Caddyfile` (Internet)
-- `examples/f2f-server.service.example.txt`
+- `examples/self-hosted/f2f-server.json`
+- `examples/self-hosted/nginx.conf` (air-gap / mTLS)
+- `examples/self-hosted/Caddyfile` (Internet)
+- `examples/self-hosted/f2f-server.service.example.txt`
+- `examples/shared-hosting/` (wrapper WSGI, cron, configuration socket Unix)
 
 ### Templates d’interface
 
@@ -144,13 +147,13 @@ Ou : `F2F_ALLOW_CREATE=0`
 
 Les clients affichent alors « Création de communautés interdite par l’admin ».
 
-Quand la création est autorisée, une même adresse IP peut créer au plus **5 communautés par jour**. Chaque création exige en plus un proof-of-work de 26 bits, sur un défi émis par le serveur, à usage unique et valable 3 minutes. Le calcul est fait par le client (souvent de l’ordre de quelques secondes à une vingtaine de secondes). Un client qui réenvoie un vieux résultat est refusé.
+Quand la création est autorisée, une même adresse IP peut créer au plus **4 communautés par jour**. Chaque création exige en plus un proof-of-work de 26 bits, sur un défi émis par le serveur, à usage unique et valable 3 minutes. Le calcul est fait par le client (souvent de l’ordre de quelques secondes à une vingtaine de secondes). Un client qui réenvoie un vieux résultat est refusé.
 
 ### Index de recherche
 
 La recherche elle-même ne passe pas par le serveur : le texte cherché reste entre les clients. Le serveur ne stocke que l’index chiffré qui sert d’accélérateur.
 
-`POST` et `GET /v1/index` sont limités à **2 requêtes par seconde** et par adresse (rafale de 8).
+`GET /v1/index` est limité à **2 requêtes par seconde** et par adresse (rafale de 8). `POST /v1/index` est limité à part, avant la lecture du corps : **une requête toutes les 30 secondes** et par adresse (rafale de 4). Un contenu différent de l’index déjà stocké est en plus limité à **un remplacement par minute** pour un même membre dans une communauté (rafale de 2). Un envoi identique ne réécrit pas le blob : il renouvelle seulement sa date de réception. Le serveur demande cet envoi dans la réponse de présence (`X-F2f-Index-Refresh`). La valeur `1`, pendant les 8 dernières heures avant expiration, est honorée au plus une fois toutes les 8 minutes. La valeur `2`, pour un client présent sans index, attend 2 heures plus un décalage d’au plus une heure, puis se répète au plus toutes les 8 heures pendant 8 minutes de présence ; le client y répond au plus une fois toutes les 8 heures. Un pair qui a manqué cette fenêtre est sollicité une fois à son retour. Ni `1` ni `2` n’est envoyé tant que le budget mémoire des index est haut ou plein. `X-F2f-Index-Held: 1` évite qu’un redémarrage renvoie une copie encore présente seulement lorsque l’index local est celui du dernier dépôt accepté. Un index différent est renvoyé. `X-F2f-Wall-Rev` et `X-F2f-Signal` évitent les lectures de mur et de signaux lorsqu’ils n’ont pas changé.
 
 `max_clients` (défaut **32**, ou `F2F_MAX_CLIENTS`) est le nombre de clients autorisés dans une communauté. Le serveur conserve au plus un index par client autorisé, et refuse un client de plus à la présence.
 
@@ -210,7 +213,7 @@ Un membre peut quitter (`POST /v1/community/leave`, payload signé `leave`). S�
 
 L’intégration Ollama est facultative. Sans `ollama_url`, le bot reste disponible pour ses commandes, mais ne génère pas de réponses LLM.
 
-Le serveur vérifie au démarrage que l’API répond et que les modèles standard et expert figurent dans `/api/tags`, puis répète la vérification chaque minute, même si le service ou les modèles étaient indisponibles au démarrage. Il journalise les transitions. Les générations standard peuvent durer jusqu’à 2 minutes, les relectures courtes jusqu’à 90 secondes et le profil expert jusqu’à 5 minutes. Les clients attendent jusqu’à 3 minutes pour le modèle standard, 100 secondes pour une relecture du mur et 6 minutes pour le modèle expert. Le modèle standard accepte deux générations simultanées ; un membre ne peut en lancer qu’une toutes les 5 secondes. L’exemple Nginx garde la connexion de lecture ouverte 6 minutes. En cas d’erreur ou de dépassement du délai, le chat standard affiche une réponse de secours explicite ; le profil expert indique que la génération a échoué. Les commandes locales restent accessibles.
+Le serveur vérifie au démarrage que l’API répond et que les modèles standard et expert figurent dans `/api/tags`, puis répète la vérification chaque minute, même si le service ou les modèles étaient indisponibles au démarrage. Il journalise les transitions. Les générations standard peuvent durer jusqu’à 4 minutes, les relectures courtes jusqu’à 128 secondes et le profil expert jusqu’à 8 minutes. Les clients attendent jusqu’à 4 minutes pour le modèle standard, 136 secondes pour une relecture du mur et 8 minutes pour le modèle expert. Le modèle standard accepte deux générations simultanées ; un membre ne peut en lancer qu’une toutes les 5 secondes. L’exemple Nginx garde la connexion de lecture ouverte 8 minutes. En cas d’erreur ou de dépassement du délai, le chat standard affiche une réponse de secours explicite ; le profil expert indique que la génération a échoué. Les commandes locales restent accessibles.
 
 Configuration des modèles :
 
@@ -219,7 +222,7 @@ Configuration des modèles :
 - `ollama_decision_model` réserve le tag d’un futur modèle décisionnel. Pour l’instant, il est uniquement affiché par `/info llm` et n’est pas chargé ni utilisé.
 - Une valeur vide, ou identique au modèle standard, désactive le choix expert.
 - Le modèle standard reste utilisé pour la modération, les commandes, les relectures et les réponses par défaut.
-- Le serveur n’exécute qu’une génération experte à la fois et limite chaque membre à une requête toutes les 30 secondes. Le premier appel peut charger le modèle et durer jusqu’à cinq minutes. Les appels standard utilisent également un délai maximal de deux minutes.
+- Le serveur exécute jusqu’à quatre générations expertes à la fois et limite chaque membre à une requête toutes les 30 secondes. Ollama met en file les générations admises. Le premier appel peut charger le modèle et durer jusqu’à huit minutes. Les appels standard utilisent également un délai maximal de quatre minutes.
 
 Au démarrage, le journal indique si Ollama est configuré et si le modèle standard est prêt. Le serveur vérifie ensuite le modèle standard et le modèle expert chaque minute et journalise leurs transitions. `/info llm` et le badge LLM indiquent si le modèle standard est prêt, sans exposer l’adresse du service.
 
@@ -248,7 +251,7 @@ Si le créateur d’une communauté définit son propre niveau / prompt, **le pl
 
 ### Endpoint utile
 
-- `POST /v1/moderate-text` — évalue un texte signé sur son empreinte SHA-256 (4 000 caractères au plus). Limite : une requête par adresse toutes les 2 secondes, rafale de 4. Le texte et la règle ne sont pas journalisés. Si Ollama est configuré mais indisponible, l’action est `unavailable` et le client ne publie pas le message du mur. Sans Ollama, la route utilise une courte liste de mots-clés.
+- `POST /v1/moderate-text` — évalue un texte signé sur son empreinte SHA-256 (4 096 caractères au plus). Limite : une requête par adresse toutes les 2 secondes, rafale de 4. Le texte et la règle ne sont pas journalisés. Si Ollama est configuré mais indisponible, l’action est `unavailable` et le client ne publie pas le message du mur. Sans Ollama, la route utilise une courte liste de mots-clés.
 - `GET` et `POST /v1/community/mod` — le modérateur lit ou remplace le niveau et la règle de sa communauté. Le texte de la règle n’est pas journalisé. Le formulaire client se trouve dans **Paramètres** ; il est inactif sans Ollama.
 - `GET` et `POST /v1/community/wall-post` — le modérateur réserve (`wallpost|mod`) ou rouvre (`wallpost|all`) la publication. La lecture (`wallpost-read`) donne les restrictions individuelles. Une réponse de modération `ban` révoque le droit de publier sur le mur, stocké dans SQLite ; le modérateur le rétablit avec `wallpost-restore|<peer_id>`. Le serveur refuse les publications d’un pair absent, d’un pair révoqué ou d’un autre membre quand le mur est réservé. Les réactions et les avis relayés par le modérateur restent possibles.
 - `GET` et `POST /v1/community/word-filter` — configure le masquage des grossièretés dans le salon et le chat privé. La lecture est signée `wordfilter-read` ; l’écriture, réservée au modérateur, est signée `wordfilter|on` ou `wordfilter|off`. Sans réglage de communauté, les clients suivent `filter_words` (vrai par défaut).
@@ -266,7 +269,7 @@ La whitelist CIDR décrite dans [Whitelist d’adresses IP](#whitelist-dadresses
 
 ## Sécurité
 
-- Anti-bruteforce : 10 échecs de signature → lockout progressif (5 min → 24 h)
+- Anti-bruteforce : 8 échecs de signature → lockout progressif (5 min → 24 h)
 - Index de fichiers et mur stockés **chiffrés** (AES-GCM dérivé du secret)
 - Aucun secret de communauté n’est conservé par le serveur
 - Les avis de workflow en attente font exception : leur texte reste lisible par le serveur jusqu’à leur publication sur le mur (voir [Webhooks](WEBHOOKS.md))
@@ -323,7 +326,7 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Client-DN $ssl_client_s_dn;
 
-        proxy_read_timeout 6m;
+        proxy_read_timeout 8m;
         proxy_send_timeout 60s;
     }
 }
@@ -453,7 +456,7 @@ La version annoncée par le client contient le commit court, la date et `clean` 
 
 ### Sauvegarde
 
-Arrête le serveur avant de copier la base afin d’obtenir une sauvegarde cohérente.
+Arrête le serveur avant de copier la base afin d’obtenir une sauvegarde cohérente. La base est en mode WAL : tant que le serveur tourne, `f2f.db-wal` et `f2f.db-shm` complètent `f2f.db`. Après l’arrêt, ces deux fichiers sont repliés et la copie du seul `f2f.db` suffit. Le fichier de métriques suit le même mode.
 
 ```bash
 sudo cp /var/lib/f2f/f2f.db /var/lib/f2f/f2f.db.bak

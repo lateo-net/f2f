@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 )
 
 // DeriveKey creates a session key from the community secret and two nonces.
@@ -72,6 +73,9 @@ func DecryptRelay(secret, communityID string, ciphertext []byte) ([]byte, error)
 type SecureConn struct {
 	conn net.Conn
 	aead cipher.AEAD
+	// writeMu keeps the send nonce and the TCP write together.
+	// A file upload runs beside other messages on the same connection.
+	writeMu sync.Mutex
 	// simple counter for nonces (12 bytes)
 	sendNonce uint64
 	recvNonce uint64
@@ -90,7 +94,10 @@ func NewSecureConn(conn net.Conn, key []byte) (*SecureConn, error) {
 }
 
 // WriteMessage sends a length-prefixed encrypted frame.
+// Concurrent callers are serialized so two frames cannot share a nonce or split a write.
 func (s *SecureConn) WriteMessage(plaintext []byte) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	nonce := make([]byte, 12)
 	binary.BigEndian.PutUint64(nonce[4:], s.sendNonce)
 	s.sendNonce++

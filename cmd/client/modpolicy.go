@@ -10,6 +10,9 @@ import (
 	"f2f/internal/client"
 )
 
+// maxLocalModPromptRunes matches the server cap on a community text rule.
+const maxLocalModPromptRunes = 2048
+
 // communityPolicy is the last text rule read for one moderated community.
 type communityPolicy struct {
 	Level  string
@@ -57,7 +60,7 @@ func (c *Client) handleModPolicy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	if !validLocalModLevel(req.Level) || !utf8.ValidString(req.Prompt) || strings.ContainsRune(req.Prompt, 0) || utf8.RuneCountInString(req.Prompt) > 2000 {
+	if !validLocalModLevel(req.Level) || !utf8.ValidString(req.Prompt) || strings.ContainsRune(req.Prompt, 0) || utf8.RuneCountInString(req.Prompt) > maxLocalModPromptRunes {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}

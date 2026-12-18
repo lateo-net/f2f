@@ -7,7 +7,7 @@ import (
 
 // maxSectionRunes stops one replaced file from filling the prompt.
 // A chapter of the guides in this repo is shorter, so it is sent whole.
-const maxSectionRunes = 24000
+const maxSectionRunes = 32768
 
 // maxMatchRunes caps how much of the question is scanned for section words.
 const maxMatchRunes = 500
