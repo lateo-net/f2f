@@ -153,7 +153,9 @@ func (s *Server) reloadBlocklists(localFile string, extra []string, autoLevel1 b
 // main starts the server from the configuration file and the environment.
 func main() {
 	configPath := flag.String("config", os.Getenv("F2F_CONFIG"), "path to JSON config file")
+	debug := flag.Bool("debug", false, "log HTTP method, route, status, and duration")
 	flag.Parse()
+	debugLogging = *debug || os.Getenv("F2F_DEBUG") == "1" || strings.EqualFold(os.Getenv("F2F_DEBUG"), "true")
 
 	cfg := loadConfig(*configPath)
 
@@ -265,6 +267,9 @@ func main() {
 	mux := http.NewServeMux()
 	// Apply source-IP policy before routing any HTTP endpoint.
 	handler := guardRequests(s, cfg.ProxyToken, mux)
+	if debugLogging {
+		handler = debugHTTPHandler(handler)
+	}
 
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "ok")

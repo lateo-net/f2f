@@ -55,8 +55,11 @@ Remplacer le wrapper ne change pas cette règle. Le binaire Go refuse aussi de d
 | `F2F_BIN` | `~/f2f/f2f-server` |
 | `F2F_CONFIG` | `~/f2f/f2f-server.json` |
 | `F2F_LOG` | `~/tmp/f2f.log` |
+| `F2F_DEBUG` | `1` (temporaire) |
 
 Sans ces variables, le wrapper cherche `$HOME/f2f/f2f-hosted-server.json` et écrit `$HOME/f2f/f2f.log`.
+
+Pour tracer temporairement les requêtes HTTP traitées par f2f, définis `F2F_DEBUG=1` dans l’environnement Passenger, puis redémarre l’application. Le journal affiche méthode, chemin, statut et durée sans paramètres de requête; retire la variable après le diagnostic.
 
 Piège. `GO_BIN`, `GO_CONFIG`, `GO_CWD`, `GO_HOST`, `GO_LOG` et `GO_PORT` ne sont pas lues. L’hôte et le port ne se règlent pas dans le panneau : ils sont dans `listen`. Un chemin relatif (`f2f-server.json`) est résolu depuis le répertoire courant de Passenger, pas depuis `~/f2f`. Utilise des chemins qui commencent par `~/`.
 

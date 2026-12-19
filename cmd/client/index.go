@@ -446,16 +446,35 @@ func (c *Client) postIndex(server, cid, sum string, blob []byte) {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
+	started := time.Now()
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		log.Printf("index push: %v", err)
+		debugHTTPf("POST /v1/index community=%s failed after %s: %v", shortID(cid), time.Since(started).Round(time.Millisecond), err)
 		return
 	}
-	resp.Body.Close()
+	responseBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 513))
+	closeErr := resp.Body.Close()
+	duration := time.Since(started).Round(time.Millisecond)
+	if closeErr != nil {
+		log.Printf("index push response close: %v", closeErr)
+	}
 	if resp.StatusCode != http.StatusNoContent {
-		log.Printf("index push refused: %s", resp.Status)
+		detail := responseSummary(responseBody)
+		if readErr != nil {
+			detail = strings.TrimSpace(detail + " (response body read failed: " + readErr.Error() + ")")
+		}
+		log.Printf("index push refused: %s community=%s", resp.Status, shortID(cid))
+		if detail != "" {
+			log.Printf("index push response: %s", detail)
+		}
+		debugHTTPf("POST /v1/index community=%s status=%s duration=%s content_type=%q server=%q", shortID(cid), resp.Status, duration, resp.Header.Get("Content-Type"), resp.Header.Get("Server"))
 		return
 	}
+	if readErr != nil {
+		log.Printf("index push response read: %v", readErr)
+	}
+	debugHTTPf("POST /v1/index community=%s status=%s duration=%s", shortID(cid), resp.Status, duration)
 	c.markIndexPushed(cid, sum)
 }
 
