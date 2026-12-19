@@ -86,6 +86,13 @@ func TestBotMemoryReservedToCreator(t *testing.T) {
 	if !strings.Contains(help, "Commandes disponibles") {
 		t.Fatalf("empty language should stay French: %q", help)
 	}
+	list := s.handleBotMessage("cid", "alice", "/info api", "")
+	if !strings.Contains(list, "/v1/presence") || !strings.Contains(list, "/v1/bot") {
+		t.Fatalf("/info api: %q", list)
+	}
+	if member := s.handleBotMessage("cid", "bob", "/info api", ""); !strings.Contains(member, "/v1/presence") {
+		t.Fatalf("member /info api: %q", member)
+	}
 }
 
 // TestBotStatusReportsHostPressure checks load, low disk, and failed services.

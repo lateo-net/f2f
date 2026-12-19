@@ -36,7 +36,7 @@ Principaux champs :
 - `listen` : adresse d’écoute (défaut `:8080`). `unix:/chemin/f2f.sock` ouvre une socket privée, utilisée par l’hébergement mutualisé
 - `db` : chemin SQLite. `listen`, `db` et `blocklist` acceptent `$VAR` et `~`
 - `ollama_url` : vide = bot sans génération LLM
-- `ollama_model` : nom du modèle connu d’Ollama. Sans cette clé, le serveur prend `ministral-3:3b`. En production, l’administrateur peut choisir `gemma4:e4b` ou un modèle plus grand (jusqu’à environ 20 milliards de paramètres) dont la fenêtre de contexte couvre le prompt.
+- `ollama_model` : nom du modèle connu d’Ollama. Sans cette clé, le serveur prend `ministral-3:3b`. En production, l’administrateur peut choisir `gemma4:e4b` ou un modèle plus grand (jusqu’à environ 20 milliards de paramètres). Ollama alloue la fenêtre de contexte au chargement ; pour l’élargir, règle `OLLAMA_CONTEXT_LENGTH` ou le paramètre du modèle dans Ollama.
 - `ollama_expert_model` : tag de modèle présent dans Ollama, défini par l’administrateur et sélectionnable par un membre dans le chat privé du bot. Vide ou identique à `ollama_model`, le choix expert est désactivé.
 - `ollama_decision_model` : tag réservé à un futur modèle décisionnel. Il est affiché par `/info llm`, mais n’est pas encore chargé ni utilisé.
 - `mod_level` : `off` | `warn` | `censor` | `ban`

@@ -49,23 +49,23 @@ func TestCollectSeenHitsSkipsLiveAndOfflineSelf(t *testing.T) {
 	}
 	comms := []CommunityConfig{{Name: "amis", ID: "amis-id"}}
 	skip := map[string]bool{"peer-a\nsong.mp3\nh1": true}
-	got := collectSeenHits(filesBy, comms, "song", "", "self", 50<<20, skip, maxSearchHits)
+	got := collectSeenHits(filesBy, comms, "song", "", "self", skip, maxSearchHits)
 	if len(got) != 1 || got[0].PeerID != "peer-b" || !got[0].Seen || got[0].Path != "" {
 		t.Fatalf("hits %+v", got)
 	}
-	kind := collectSeenHits(filesBy, comms, "clip", "video", "self", 50<<20, nil, maxSearchHits)
+	kind := collectSeenHits(filesBy, comms, "clip", "video", "self", nil, maxSearchHits)
 	if len(kind) != 1 || kind[0].Name != "clip.mp4" {
 		t.Fatalf("kind %+v", kind)
 	}
-	hidden := collectSeenHits(filesBy, comms, "autre", "", "self", 50<<20, nil, maxSearchHits)
+	hidden := collectSeenHits(filesBy, comms, "autre", "", "self", nil, maxSearchHits)
 	if len(hidden) != 0 {
 		t.Fatalf("other community %+v", hidden)
 	}
-	sens := collectSeenHits(filesBy, comms, "token", "", "self", 50<<20, nil, maxSearchHits)
+	sens := collectSeenHits(filesBy, comms, "token", "", "self", nil, maxSearchHits)
 	if len(sens) != 0 {
 		t.Fatalf("sensitive name %+v", sens)
 	}
-	kept := collectSeenHits(filesBy, comms, "secret", "", "self", 50<<20, nil, maxSearchHits)
+	kept := collectSeenHits(filesBy, comms, "secret", "", "self", nil, maxSearchHits)
 	if len(kept) != 1 || kept[0].Name != "secretary.txt" {
 		t.Fatalf("secretary %+v", kept)
 	}

@@ -25,4 +25,19 @@ func TestBuildPromptKeepsTheExcerpt(t *testing.T) {
 	if strings.Contains(miss, "Dis-le, et oriente") {
 		t.Fatal("a missing passage must not be the only allowed answer")
 	}
+	if !strings.Contains(with, "Réponds brièvement") {
+		t.Fatal("the standard prompt should keep a brief answer")
+	}
+}
+
+// TestBuildExpertPromptAsksForAFullAnswer checks that the expert prompt
+// keeps the same guides and asks for a complete reply.
+func TestBuildExpertPromptAsksForAFullAnswer(t *testing.T) {
+	got := BuildExpertPrompt("abcd1234", "", "partager", "## Guide utilisateur — Partager des fichiers\nChoisis un dossier.")
+	if !strings.Contains(got, "Choisis un dossier.") || !strings.Contains(got, "friend to friend") {
+		t.Fatalf("expert prompt: %q", got)
+	}
+	if !strings.Contains(got, "Réponds de façon complète") || strings.Contains(got, "Réponds brièvement") {
+		t.Fatalf("expert reply rule: %q", got)
+	}
 }

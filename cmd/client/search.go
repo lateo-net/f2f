@@ -53,7 +53,9 @@ func trimSearchResults(hits []SearchHit) []SearchHit {
 }
 
 // handleSearchResp records files offered by one peer.
-func (c *Client) handleSearchResp(from string, payload []byte) {
+// communityID is the session that carried the answer. A file stamped for
+// another community is dropped: an older peer may still offer its whole index.
+func (c *Client) handleSearchResp(from, communityID string, payload []byte) {
 	var resp files.SearchResp
 	if err := json.Unmarshal(payload, &resp); err != nil {
 		return
@@ -69,7 +71,10 @@ func (c *Client) handleSearchResp(from string, payload []byte) {
 		if kept >= maxSearchHits {
 			break
 		}
-		if !peerHitOK(f, c.searchQuery, c.searchKind, c.config.MaxFileSize) {
+		if !c.shareVisibleOn(f.Community, communityID) {
+			continue
+		}
+		if !peerHitOK(f, c.searchQuery, c.searchKind) {
 			continue
 		}
 		c.searchResults[key] = append(c.searchResults[key], SearchHit{
@@ -310,7 +315,8 @@ func fileKind(name string) string {
 
 // peerHitOK reports whether a result offered by another member is safe to show.
 // The name must match the query the user just sent, the chosen type, and stay a modest path.
-func peerHitOK(f files.FileMeta, query, kind string, maxSize int64) bool {
+// File size is not a filter: a shared ISO or other large file stays visible.
+func peerHitOK(f files.FileMeta, query, kind string) bool {
 	if f.Name == "" || len(f.Name) > 512 || strings.ContainsRune(f.Name, '\n') {
 		return false
 	}
@@ -319,12 +325,6 @@ func peerHitOK(f files.FileMeta, query, kind string, maxSize int64) bool {
 		return false
 	}
 	if f.Size < 0 {
-		return false
-	}
-	if maxSize <= 0 {
-		maxSize = 50 * 1024 * 1024
-	}
-	if f.Size > maxSize {
 		return false
 	}
 	if kind != "" && fileKind(f.Name) != kind {
@@ -392,7 +392,10 @@ func (c *Client) searchLocal(query, kind string) []files.FileMeta {
 	return matches
 }
 
-func (c *Client) handleSearch(from string, payload []byte) {
+// handleSearch answers one peer search with the files visible in communityID.
+// The session does not name a second community, and a folder limited to
+// another community must not appear in this answer.
+func (c *Client) handleSearch(from, communityID string, payload []byte) {
 	var req files.SearchReq
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return
@@ -410,12 +413,9 @@ func (c *Client) handleSearch(from string, payload []byte) {
 		log.Printf("search from %s rejected: type", from[:min(8, len(from))])
 		return
 	}
-	matches := c.searchLocal(q, kind)
+	matches := c.filesOfferedOn(communityID, q, kind)
 	if len(matches) > maxSearchHits {
 		matches = matches[:maxSearchHits]
-	}
-	for i := range matches {
-		matches[i].Path = "" // the peer does not need this computer's folders
 	}
 	resp := files.SearchResp{Files: matches}
 	b, err := files.Encode("SEARCH_RESP", resp)
@@ -431,8 +431,10 @@ func (c *Client) handleSearch(from string, payload []byte) {
 }
 
 // handleGet queues a file another member asked for.
+// communityID is the session that carried the request. A file limited to
+// another community is refused even when the name is known.
 // The bytes leave in runUpload when an upload slot is free, so this read loop stays short.
-func (c *Client) handleGet(from string, payload []byte) {
+func (c *Client) handleGet(from, communityID string, payload []byte) {
 	var req files.GetReq
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return
@@ -442,8 +444,9 @@ func (c *Client) handleGet(from string, payload []byte) {
 	}
 	c.mu.RLock()
 	meta, ok := c.fileIdx[req.Name]
+	visible := ok && c.shareVisibleOn(meta.Community, communityID)
 	c.mu.RUnlock()
-	if !ok {
+	if !ok || !visible {
 		return
 	}
 	// A row left over from an older index must not be sent.
@@ -458,9 +461,9 @@ func (c *Client) handleGet(from string, payload []byte) {
 // noteUpload records progress of a file this peer is already sending.
 // A missing row is ignored: creating one here would bypass the upload limit.
 // gen must match the row, so a send retired by a newer GET cannot mark it done or failed.
+// Speed is published only after speedWindow, from the bytes sent in that time.
 func (c *Client) noteUpload(peerID, name string, offset, total int64, status string, justWrote int, gen int64) {
 	key := peerID + "|" + name
-	now := time.Now().Unix()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	up := c.uploads[key]
@@ -473,13 +476,10 @@ func (c *Client) noteUpload(peerID, name string, offset, total int64, status str
 	}
 	up.Status = status
 	if justWrote > 0 {
-		if up.LastData > 0 {
-			dt := now - up.LastData
-			if dt > 0 {
-				up.Speed = int64(justWrote) / dt
-			}
-		}
-		up.LastData = now
+		noteTransferSpeed(up, offset-int64(justWrote), offset, time.Now())
+	}
+	if status != "active" {
+		resetTransferSpeed(up)
 	}
 }
 
@@ -487,6 +487,7 @@ func (c *Client) noteUpload(peerID, name string, offset, total int64, status str
 // A deleted or paused row is left alone, so a late block cannot recreate it or finish it.
 // A block that does not continue at the current offset is ignored: it belongs to the
 // stream that was paused, and the resumed request fills from the bytes already kept.
+// Speed is published only after speedWindow, from the bytes received in that time.
 func (c *Client) handleBinaryData(from, name string, offset int64, data []byte, eof bool) {
 	key := from + "|" + name
 	c.mu.Lock()
@@ -503,7 +504,7 @@ func (c *Client) handleBinaryData(from, name string, offset int64, data []byte, 
 		if err := writeDownloadChunk(path, offset, data); err != nil {
 			return
 		}
-		now := time.Now().Unix()
+		now := time.Now()
 		c.mu.Lock()
 		dl = c.downloads[key]
 		if dl == nil {
@@ -518,14 +519,7 @@ func (c *Client) handleBinaryData(from, name string, offset int64, data []byte, 
 			return
 		}
 		dl.Offset = offset + int64(len(data))
-		if dl.LastData > 0 {
-			dt := now - dl.LastData
-			if dt > 0 {
-				dl.Speed = int64(len(data)) / dt
-			}
-		}
-		dl.LastData = now
-		if dl.Speed > 0 {
+		if noteTransferSpeed(dl, expect, dl.Offset, now) && dl.Speed > 0 {
 			prev := c.peerScores[from]
 			if prev == 0 {
 				c.peerScores[from] = dl.Speed
@@ -553,7 +547,7 @@ func (c *Client) handleBinaryData(from, name string, offset int64, data []byte, 
 	final := strings.TrimSuffix(path, ".part")
 	dl.Status = "done"
 	dl.Path = final
-	dl.Speed = 0
+	resetTransferSpeed(dl)
 	c.mu.Unlock()
 	if path != final {
 		os.Rename(path, final)
@@ -592,8 +586,15 @@ func (c *Client) reassignStalled() {
 		}
 		var newPeer string
 		var best int64 = -1
+		// The replacement must be reached in the same community as the
+		// stalled source. Another session would ask for a file that
+		// community may not be allowed to see.
+		want := c.linkCommunity[dl.PeerID]
 		for _, id := range connected {
 			if id == dl.PeerID {
+				continue
+			}
+			if want == "" || c.linkCommunity[id] != want {
 				continue
 			}
 			sc := c.peerScores[id]
@@ -601,9 +602,6 @@ func (c *Client) reassignStalled() {
 				best = sc
 				newPeer = id
 			}
-		}
-		if newPeer == "" && len(connected) > 0 {
-			newPeer = connected[0]
 		}
 		if newPeer == "" {
 			continue
@@ -629,6 +627,7 @@ func (c *Client) reassignStalled() {
 		dl.PeerID = newPeer
 		dl.Status = "active"
 		dl.LastData = now
+		resetTransferSpeed(dl)
 		dl.Offset = remainingStart
 		dl.End = remainingStart + remainingLen
 		c.downloads[newPeer+"|"+dl.Name] = dl
@@ -652,7 +651,7 @@ func (c *Client) resumePending() {
 		if dl != nil && dl.Status == "interrupted" {
 			dl.Status = "queued"
 			dl.QueuedAt = now
-			dl.Speed = 0
+			resetTransferSpeed(dl)
 		}
 	}
 	c.mu.Unlock()
@@ -665,9 +664,10 @@ func (c *Client) handleDownloads(w http.ResponseWriter, r *http.Request) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	w.Header().Set("Content-Type", "application/json")
+	now := time.Now()
 	var list []*Download
 	for _, d := range c.downloads {
-		list = append(list, d)
+		list = append(list, transferForUI(d, now))
 	}
 	json.NewEncoder(w).Encode(list)
 }

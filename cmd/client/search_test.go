@@ -89,11 +89,23 @@ func TestSearchKindKeepsMatchingFiles(t *testing.T) {
 	if len(got) != 1 || got[0].Name != "notes/photo.jpg" {
 		t.Fatalf("hits %+v", got)
 	}
-	if !peerHitOK(files.FileMeta{Name: "a.mp3", Size: 1}, "a", "audio", 0) {
+	if !peerHitOK(files.FileMeta{Name: "a.mp3", Size: 1}, "a", "audio") {
 		t.Fatal("audio hit should pass")
 	}
-	if peerHitOK(files.FileMeta{Name: "a.mp3", Size: 1}, "a", "image", 0) {
+	if peerHitOK(files.FileMeta{Name: "a.mp3", Size: 1}, "a", "image") {
 		t.Fatal("audio hit should not pass an image filter")
+	}
+}
+
+// TestSearchKeepsALargeSharedFile checks that a large shared file still
+// appears when another member offers it.
+func TestSearchKeepsALargeSharedFile(t *testing.T) {
+	iso := files.FileMeta{Name: "Fedora.iso", Size: 2 << 30}
+	if !peerHitOK(iso, "iso", "") {
+		t.Fatal("a large shared ISO should stay searchable")
+	}
+	if !peerHitOK(iso, "fedora", "") {
+		t.Fatal("the ISO name should match the query")
 	}
 }
 
@@ -119,10 +131,10 @@ func TestSearchDropsSensitiveNames(t *testing.T) {
 	if len(c.searchLocal("token", "")) != 0 {
 		t.Fatal("tokens.json should not be returned")
 	}
-	if peerHitOK(files.FileMeta{Name: "api/tokens.json", Size: 1}, "token", "", 0) {
+	if peerHitOK(files.FileMeta{Name: "api/tokens.json", Size: 1}, "token", "") {
 		t.Fatal("a sensitive name should not be offered")
 	}
-	if !peerHitOK(files.FileMeta{Name: "secretary.txt", Size: 1}, "secret", "", 0) {
+	if !peerHitOK(files.FileMeta{Name: "secretary.txt", Size: 1}, "secret", "") {
 		t.Fatal("secretary should stay searchable")
 	}
 }
@@ -212,7 +224,7 @@ func TestHandleGetRefusesSensitiveName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.handleGet("peer0123", payload)
+	c.handleGet("peer0123", "community", payload)
 	if len(c.uploads) != 0 {
 		t.Fatalf("upload started: %+v", c.uploads)
 	}

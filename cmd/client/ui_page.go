@@ -493,7 +493,6 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
         <button data-t="upload_avatar"></button>
         <button type="button" class="info" data-tip-key="avatar_file_help">i</button>
       </form>
-      <label><span data-t="max_file_size"></span> <button type="button" class="info" data-tip-key="max_file_hint">i</button> <input id="max-mb" type="number" min="0" step="1" style="width:90px"></label>
       <label><input id="persist-chat-outbox" type="checkbox"> <span data-t="persist_chat_outbox"></span> <button type="button" class="info" data-tip-key="persist_chat_outbox_help">i</button></label>
     </div>
   </details>
@@ -1974,9 +1973,10 @@ function transferItem(d, incoming) {
       controls += btn('delete', T.transfer_delete || '');
     }
   }
+  var rate = d.speed > 0 ? ' · ' + fmtBytes(d.speed) + '/s' : '';
   return '<li>' + name + ' · ' + esc(who) +
     '<div class="bar"><span style="width:' + pct + '%"></span></div>' +
-    '<span class="meta">' + pct + '% · ' + fmtBytes(d.offset) + ' / ' + fmtBytes(d.total) + ' · ' + fmtBytes(d.speed) + '/s · ' + esc(statusLabel(d.status)) + '</span>' + controls + '</li>';
+    '<span class="meta">' + pct + '% · ' + fmtBytes(d.offset) + ' / ' + fmtBytes(d.total) + rate + ' · ' + esc(statusLabel(d.status)) + '</span>' + controls + '</li>';
 }
 function paintTransfers() {
   var downs = (state && state.downloads) || [];
@@ -2251,7 +2251,6 @@ function paintSettings() {
   if (lang && lang.dataset.hold !== '1' && document.activeElement !== lang && state.language) lang.value = state.language;
   paintTemplateSelect();
   loadTemplates(false);
-  paintNumber(document.getElementById('max-mb'), Math.round((state.max_file_size || 0) / 1048576));
   var persistChatOutbox = document.getElementById('persist-chat-outbox');
   if (persistChatOutbox && persistChatOutbox.dataset.hold !== '1' && document.activeElement !== persistChatOutbox) persistChatOutbox.checked = !!state.persist_chat_outbox;
   var nick = document.getElementById('nick');
@@ -3126,39 +3125,6 @@ document.getElementById('index-pause').addEventListener('click', function () {
   var pause = this.dataset.pause === '1';
   postJSON('/index-pause', {pause: pause}).then(function () { tick(); }).catch(function (e) { notice(e.message); });
 });
-// commitMaxFile stores the private-file cap once the number is confirmed.
-// A blank or fractional value is put back, so the two-second refresh cannot
-// turn a half-typed number into zero.
-function commitMaxFile(el) {
-  if (!el) return;
-  var raw = String(el.value).trim();
-  var n = Number(raw);
-  // 8796093022207 MiB is the largest count whose byte size still fits in an int64.
-  if (raw === '' || !isFinite(n) || n !== Math.trunc(n) || n < 0 || n > 8796093022207) {
-    notice(T.max_file_hint || '', 'info');
-    paintNumber(el, Math.round(((state && state.max_file_size) || 0) / 1048576), true);
-    return;
-  }
-  var sent = String(n);
-  el.dataset.hold = '1';
-  postJSON('/settings', {max_file_mb: n}).then(function () {
-    if (String(el.value).trim() === sent) el.dataset.hold = '';
-    notice(T.saved, 'ok');
-    tick();
-  }).catch(function (e) {
-    el.dataset.hold = '';
-    notice(e.message);
-    tick();
-  });
-}
-var maxFile = document.getElementById('max-mb');
-if (maxFile) {
-  maxFile.addEventListener('input', function () { maxFile.dataset.hold = '1'; });
-  maxFile.addEventListener('change', function () { commitMaxFile(maxFile); });
-  maxFile.addEventListener('keydown', function (ev) {
-    if (ev.key === 'Enter') { ev.preventDefault(); maxFile.blur(); }
-  });
-}
 document.getElementById('persist-chat-outbox').addEventListener('change', function () {
   var box = this;
   var want = box.checked;
@@ -3234,6 +3200,7 @@ function slashChoices(prefix) {
     ['/status', mod ? 'cmd_status_mod' : 'cmd_status'],
     ['/diag', 'cmd_diag'],
     ['/clear', 'cmd_clear'],
+    ['/info api', 'cmd_info_api'],
     ['/mute', 'cmd_mute'],
     ['/unmute', 'cmd_unmute']
   ];

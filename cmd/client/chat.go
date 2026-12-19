@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"f2f"
 	"f2f/internal/client"
 	"f2f/internal/files"
 	"f2f/internal/i18n"
@@ -50,11 +51,11 @@ func (c *Client) handleMessage(from, communityID string, raw []byte) {
 	case "WALL":
 		c.handleWall(from, communityID, raw)
 	case "SEARCH":
-		c.handleSearch(from, payload)
+		c.handleSearch(from, communityID, payload)
 	case "SEARCH_RESP":
-		c.handleSearchResp(from, payload)
+		c.handleSearchResp(from, communityID, payload)
 	case "GET":
-		c.handleGet(from, payload)
+		c.handleGet(from, communityID, payload)
 	default:
 		log.Printf("unknown msg type %s from %s", typ, from[:8])
 	}
@@ -165,8 +166,9 @@ func (c *Client) broadcastChat(communityID, text string) error {
 }
 
 // sendPM delivers a private message and keeps a local copy of it.
-// communityID picks the moderator's word-list choice. An empty id follows the server flag.
-// A file offer passes an empty id: the offer line is not a chat sentence.
+// communityID picks the word-list choice and the community secret used if the
+// direct link was opened for another community. An empty or unknown id is refused
+// so the message cannot be sealed with a different community's secret.
 func (c *Client) sendPM(communityID, peerID, text string) error {
 	text = c.maskChat(communityID, imageutil.SanitizeMessage(text))
 	if strings.TrimSpace(text) == "" {
@@ -176,9 +178,6 @@ func (c *Client) sendPM(communityID, peerID, text string) error {
 	c.mu.RLock()
 	cid := communityID
 	secret := ""
-	if cid == "" && len(c.config.Communities) > 0 {
-		cid = c.config.Communities[0].ID
-	}
 	for _, comm := range c.config.Communities {
 		if comm.ID == cid {
 			secret = comm.Secret
@@ -379,16 +378,16 @@ func (c *Client) handleSend(w http.ResponseWriter, r *http.Request) {
 		cid = comm.ID
 	}
 	c.mu.RUnlock()
+	if cid == "" {
+		http.Error(w, "unknown community", http.StatusBadRequest)
+		return
+	}
 	if req.To != "" {
 		if err := c.sendPM(cid, req.To, req.Text); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 	} else {
-		if cid == "" {
-			http.Error(w, "unknown community", http.StatusBadRequest)
-			return
-		}
 		if err := c.broadcastChat(cid, req.Text); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -550,6 +549,10 @@ func (c *Client) localBot(lang, msg string) string {
 		return i18n.T(lang, "bot_help")
 	case lower == "/status":
 		return "Le serveur est injoignable : l'état et la mémoire des index ne peuvent pas être lus. Réessaie quand le bandeau est vert."
+	case guides.InfoAPICommand(msg):
+		// The protocol table is compiled into the client, so this reading
+		// does not need the server. The other /info commands do.
+		return guides.InfoAPIReply(msg)
 	case lower == "/info" || strings.HasPrefix(lower, "/info "):
 		return "Le serveur est injoignable : ces lectures ne peuvent pas être faites."
 	case isDiagQuery(msg):

@@ -55,7 +55,6 @@ type Config struct {
 	HookTokens        map[string]string `json:"hook_tokens,omitempty"` // community id -> workflow token; same sensitivity as the community secret
 	PeerID            string            `json:"peer_id,omitempty"`
 	PrivateKey        string            `json:"private_key,omitempty"` // hex Ed25519 private key; same file as the community secrets
-	MaxFileSize       int64             `json:"max_file_size"`
 	RateLimitGlobal   int64             `json:"rate_limit_global"`
 	RateLimitPerPeer  int64             `json:"rate_limit_per_peer"`
 	IndexPollSeconds  int               `json:"index_poll_seconds"`
@@ -190,11 +189,16 @@ type Download struct {
 	PeerID   string `json:"peer_id"`
 	Offset   int64  `json:"offset"`
 	Total    int64  `json:"total"`
-	Speed    int64  `json:"speed"`  // bytes/s (approx)
+	Speed    int64  `json:"speed"`  // bytes/s over the last speed window; 0 until the first window closes
 	Status   string `json:"status"` // "queued", "active", "paused", "done", "error"
 	Path     string `json:"path"`
 	Started  int64  `json:"started"`
 	LastData int64  `json:"last_data"`
+	// speedAt and speedOff open the current measurement window.
+	// lastByte is the arrival time of the latest block, used to hide a stale speed.
+	speedAt  time.Time
+	speedOff int64
+	lastByte time.Time
 	// End is the exclusive offset of a partial request. Zero means read through EOF.
 	End int64 `json:"-"`
 	// Length is the upload range. Zero means through EOF.

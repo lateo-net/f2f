@@ -39,48 +39,12 @@ func sanitize(text string) string {
 	return strings.TrimSpace(s)
 }
 
-// handleWall stores one wall frame received from a peer.
+// handleWall ignores the text of a wall frame received from a peer.
+// The frame does not name the community of the post. An older client sends
+// every community's posts on every open link, so storing that text would
+// place another community's message on this session's wall. The encrypted
+// server chain is the copy this client displays.
 func (c *Client) handleWall(from, communityID string, raw []byte) {
-	text := string(raw)
-	if len(text) > 5 && text[:5] == "WALL " {
-		text = text[5:]
-	}
-	text = imageutil.SanitizeMessage(text)
-	if strings.TrimSpace(text) == "" {
-		return
-	}
-	if author, locked := c.wallAuthorOf(communityID); locked && from != author {
-		return
-	}
-	c.mu.RLock()
-	blocked := false
-	for _, peer := range c.wallBannedPeers[communityID] {
-		if peer == from {
-			blocked = true
-			break
-		}
-	}
-	c.mu.RUnlock()
-	if blocked {
-		return
-	}
-	msg := ChatMsg{
-		From:    from,
-		Text:    text,
-		TS:      time.Now().Unix(),
-		PM:      false,
-		Pending: true,
-	}
-	c.mu.Lock()
-	c.wall[communityID] = append(c.wall[communityID], msg)
-	if len(c.wall[communityID]) > maxLocalWallMessages {
-		c.wall[communityID] = c.wall[communityID][len(c.wall[communityID])-maxLocalWallMessages:]
-	}
-	c.mu.Unlock()
-	c.saveWall(communityID)
-	// The author is the only client that appends this text. Re-uploading it
-	// here would put the receiver's key on someone else's message.
-	log.Printf("wall from %s [%s]: %s", from[:8], communityID[:8], briefText(text))
 }
 
 // postWall stores a wall message, sends it to connected peers, and pushes the encrypted wall.
@@ -97,9 +61,12 @@ func (c *Client) postWall(communityID, text string) error {
 	}
 	wire := []byte("WALL " + text)
 	c.mu.RLock()
-	conns := make(map[string]*session.SecureConn, len(c.conns))
-	for k, v := range c.conns {
-		conns[k] = v
+	direct, relayPeers := c.wallNoticePeers(communityID)
+	conns := make(map[string]*session.SecureConn, len(direct))
+	for _, peer := range direct {
+		if sec := c.conns[peer]; sec != nil {
+			conns[peer] = sec
+		}
 	}
 	relaySecret := ""
 	nick := ""
@@ -111,12 +78,6 @@ func (c *Client) postWall(communityID, text string) error {
 	}
 	nick = c.config.Nickname
 	server := c.config.ServerURL
-	relayPeers := make([]string, 0, len(c.relayMode))
-	for peer, on := range c.relayMode {
-		if on {
-			relayPeers = append(relayPeers, peer)
-		}
-	}
 	c.mu.RUnlock()
 
 	for peer, sec := range conns {
@@ -125,9 +86,6 @@ func (c *Client) postWall(communityID, text string) error {
 		}
 	}
 	for _, peer := range relayPeers {
-		if _, direct := conns[peer]; direct {
-			continue
-		}
 		if err := client.RelayMessage(server, communityID, relaySecret, peer, string(wire), c.identity); err != nil {
 			log.Printf("relay wall to %s: %v", peer[:8], err)
 		}
@@ -158,6 +116,28 @@ func (c *Client) postWall(communityID, text string) error {
 		go c.pushWall(communityID, secret)
 	}
 	return nil
+}
+
+// wallNoticePeers lists the members that may receive a wall notice for communityID.
+// A direct link opened for another community is left out: that session would
+// otherwise carry this post onto the other community's wall. The caller holds c.mu.
+func (c *Client) wallNoticePeers(communityID string) (direct, relay []string) {
+	members := map[string]bool{}
+	for _, peer := range c.peers[communityID] {
+		if peer.PeerID != "" && peer.PeerID != c.identity.ID {
+			members[peer.PeerID] = true
+		}
+	}
+	for peer := range members {
+		if _, linked := c.conns[peer]; linked && c.linkCommunity[peer] == communityID {
+			direct = append(direct, peer)
+			continue
+		}
+		if c.relayMode[peer] {
+			relay = append(relay, peer)
+		}
+	}
+	return direct, relay
 }
 
 // wallPath is the local file of one community wall.
@@ -455,6 +435,11 @@ func (c *Client) loadWalls() {
 		var msgs []ChatMsg
 		if json.Unmarshal(b, &msgs) == nil {
 			cleanWallMessages(msgs)
+			self := ""
+			if c.identity != nil {
+				self = c.identity.ID
+			}
+			msgs = dropForeignPending(msgs, self)
 			c.mu.Lock()
 			c.wall[cid] = msgs
 			c.mu.Unlock()

@@ -106,7 +106,7 @@ Près de la limite, le bot rappelle que l’administrateur peut activer les inde
 
 Dans les suggestions du chat, `/status` est décrit pour toi comme incluant cette mémoire. `/claim` ne t’est pas proposé tant que tu as déjà le rôle.
 
-Les commandes `/info part`, `/info mem`, `/info gpu`, `/info load`, `/info temp` et `/info llm` ne sont proposées qu’à toi. Elles affichent les partitions, la mémoire, les cartes graphiques, la charge sur 1, 5 et 15 minutes, la durée de fonctionnement, la température du processeur, l’état LLM et les tags des modèles configurés.
+Les commandes `/info part`, `/info mem`, `/info gpu`, `/info load`, `/info temp` et `/info llm` ne sont proposées qu’à toi. Elles affichent les partitions, la mémoire, les cartes graphiques, la charge sur 1, 5 et 15 minutes, la durée de fonctionnement, la température du processeur, l’état LLM et les tags des modèles configurés. `/info api` reste proposé à tous les membres : il reprend les endpoints principaux du protocole.
 
 Une même commande ne peut pas être relancée immédiatement. Le relevé d’une carte donne son modèle, sa température, son utilisation et le nom des programmes, sans leurs arguments. L’adresse du service d’inférence n’est pas écrite.
 

@@ -5,7 +5,9 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -18,7 +20,7 @@ import (
 )
 
 // expertBotConcurrency is how many expert generations may run together.
-// A further request is refused here. Ollama queues the ones that were admitted.
+// A further request waits briefly for a free place. Ollama queues the ones that were admitted.
 const expertBotConcurrency = 4
 
 // maxBotMessageRunes bounds one assistant request. The HTTP body cap is larger.
@@ -87,15 +89,19 @@ func (s *Server) handleBot(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "expert model is not configured", http.StatusForbidden)
 			return
 		}
-		if !s.allowNamed(&s.expertBotLimit, req.PeerID, 1.0/30.0, 1) {
+		if !s.allowNamed(&s.expertBotLimit, req.PeerID, 1.0/4.0, 1) {
 			http.Error(w, "expert model rate limit", http.StatusTooManyRequests)
 			return
 		}
+		timer := time.NewTimer(30 * time.Second)
+		defer timer.Stop()
 		select {
 		case s.expertBotSlots <- struct{}{}:
 			defer func() { <-s.expertBotSlots }()
-		default:
+		case <-timer.C:
 			http.Error(w, "expert model busy", http.StatusTooManyRequests)
+			return
+		case <-r.Context().Done():
 			return
 		}
 	}
@@ -233,7 +239,16 @@ func (s *Server) handleBotMessageProfileStream(ctx context.Context, cid, peerID,
 			reply, err = s.callOllamaStream(ctx, cid, peerID, msg, hist, profile, onChunk)
 		}
 		if err == nil {
+			notice := s.takeBotNotice(peerID)
+			// A prompt that cannot fit is answered with the warning itself.
+			// That warning is not stored as a model turn.
+			if notice != "" && reply == notice {
+				return notice, nil
+			}
 			s.keepBotReply(peerID, reply, epoch)
+			if notice != "" {
+				reply = reply + "\n\n" + notice
+			}
 			return reply, nil
 		}
 		if reply != "" && onChunk != nil {
@@ -262,6 +277,7 @@ func (s *Server) forgetAssistantContext(peerID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.botMemory, peerID)
+	delete(s.botNotice, peerID)
 	if s.botEpoch == nil {
 		s.botEpoch = map[string]uint64{}
 	}
@@ -573,43 +589,32 @@ const diagStaleSeconds int64 = 15
 
 // callOllama asks the configured model for one reply.
 func (s *Server) callOllama(cid, peerID, msg string, hist []string, profile string) (string, error) {
-	var history string
-	for _, h := range hist {
-		history += h + "\n"
-	}
-	short := cid
-	if len(cid) > 8 {
-		short = cid[:8]
-	}
-	// The sections are chosen here, next to the model call, and sent whole.
-	// A client cannot substitute another text. Only the member guides are
-	// eligible, plus the moderator guide when this peer moderates the community.
-	prompt := bot.BuildPrompt(short, history, msg, guides.Excerpt(msg, s.isCreator(cid, peerID)))
-	model := s.ollama
-	if profile == "expert" {
-		model = s.ollamaExpert
-	}
-	if model == nil || !model.Enabled() {
-		return "", fmt.Errorf("requested model profile is unavailable")
-	}
-	if profile == "expert" {
-		return model.GenerateLong(prompt)
-	}
-	return model.Generate(prompt)
+	return s.askAssistant(context.Background(), cid, peerID, msg, hist, profile, nil)
 }
 
 // callOllamaStream sends a contextual prompt to the selected model and relays its fragments.
 func (s *Server) callOllamaStream(ctx context.Context, cid, peerID, msg string, hist []string, profile string, onChunk func(string) error) (string, error) {
-	var history strings.Builder
-	for _, line := range hist {
-		history.WriteString(line)
-		history.WriteByte('\n')
-	}
+	return s.askAssistant(ctx, cid, peerID, msg, hist, profile, onChunk)
+}
+
+// askAssistant fits the prompt to the window Ollama loaded, then generates one reply.
+// The notice for a reduced context is stored apart from the model text, so the next
+// turn does not treat that warning as something the model said.
+func (s *Server) askAssistant(ctx context.Context, cid, peerID, msg string, hist []string, profile string, onChunk func(string) error) (string, error) {
 	short := cid
 	if len(short) > 8 {
 		short = short[:8]
 	}
-	prompt := bot.BuildPrompt(short, history.String(), msg, guides.Excerpt(msg, s.isCreator(cid, peerID)))
+	// The sections are chosen here, next to the model call, and sent whole.
+	// A client cannot substitute another text. Only the member guides are
+	// eligible, plus the moderator guide when this peer moderates the community.
+	parts := bot.PromptParts{
+		Community:     short,
+		History:       append([]string(nil), hist...),
+		UserMsg:       msg,
+		Documentation: guides.Excerpt(msg, s.isCreator(cid, peerID)),
+		Expert:        profile == "expert",
+	}
 	model := s.ollama
 	if profile == "expert" {
 		model = s.ollamaExpert
@@ -617,8 +622,85 @@ func (s *Server) callOllamaStream(ctx context.Context, cid, peerID, msg string, 
 	if model == nil || !model.Enabled() {
 		return "", fmt.Errorf("requested model profile is unavailable")
 	}
-	if profile == "expert" {
-		return model.GenerateLongStreamContext(ctx, prompt, onChunk)
+	window := model.LoadedContext()
+	fitted, ok := bot.FitPrompt(parts, window)
+	if !ok {
+		s.setBotNotice(peerID, bot.ContextNotice(fitted, false, true))
+		return bot.ContextNotice(fitted, false, true), nil
 	}
-	return model.GenerateStreamContext(ctx, prompt, onChunk)
+	gen, err := s.generateAssistant(ctx, model, profile, fitted.Parts.Render(), onChunk)
+	if errors.Is(err, bot.ErrContextExceeded) {
+		window = model.LoadedContext()
+		if window > 0 {
+			fitted, ok = bot.FitPrompt(parts, window)
+		} else {
+			fitted = bot.ForceCompact(parts)
+			ok = true
+		}
+		if !ok {
+			notice := bot.ContextNotice(fitted, false, true)
+			s.setBotNotice(peerID, notice)
+			return notice, nil
+		}
+		log.Printf("bot prompt compacted after context refusal")
+		gen, err = s.generateAssistant(ctx, model, profile, fitted.Parts.Render(), onChunk)
+		if errors.Is(err, bot.ErrContextExceeded) {
+			fitted = bot.ForceCompact(fitted.Parts)
+			gen, err = s.generateAssistant(ctx, model, profile, fitted.Parts.Render(), onChunk)
+		}
+		if errors.Is(err, bot.ErrContextExceeded) {
+			notice := bot.ContextNotice(fitted, false, true)
+			s.setBotNotice(peerID, notice)
+			return notice, nil
+		}
+	}
+	if err != nil {
+		return gen.Text, err
+	}
+	if window <= 0 {
+		window = model.LoadedContext()
+	}
+	notice := bot.ContextNotice(fitted, gen.Cut(window), false)
+	if notice != "" {
+		log.Printf("bot context notice: history_dropped=%t docs_shortened=%t reply_cut=%t window=%d", fitted.DroppedHistory, fitted.ShortenedDocs, gen.Cut(window), window)
+	}
+	s.setBotNotice(peerID, notice)
+	return gen.Text, nil
+}
+
+// generateAssistant sends one fitted prompt to the standard or expert connector.
+func (s *Server) generateAssistant(ctx context.Context, model *bot.Connector, profile, prompt string, onChunk func(string) error) (bot.Generation, error) {
+	if onChunk == nil {
+		if profile == "expert" {
+			return model.GenerateLongReply(prompt)
+		}
+		return model.GenerateReply(prompt)
+	}
+	if profile == "expert" {
+		return model.GenerateLongStreamReply(ctx, prompt, onChunk)
+	}
+	return model.GenerateStreamReply(ctx, prompt, onChunk)
+}
+
+// setBotNotice stores the context warning for the reply about to be returned.
+func (s *Server) setBotNotice(peerID, notice string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.botNotice == nil {
+		s.botNotice = map[string]string{}
+	}
+	if notice == "" {
+		delete(s.botNotice, peerID)
+		return
+	}
+	s.botNotice[peerID] = notice
+}
+
+// takeBotNotice returns and clears the context warning for this peer.
+func (s *Server) takeBotNotice(peerID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	notice := s.botNotice[peerID]
+	delete(s.botNotice, peerID)
+	return notice
 }

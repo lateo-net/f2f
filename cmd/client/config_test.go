@@ -108,7 +108,6 @@ func TestStartupConfigBlock(t *testing.T) {
 	c.config.PrivateKey = "aabbccprivate"
 	c.config.Nickname = "Fred"
 	c.config.ListenAddr = "0.0.0.0:9999"
-	c.config.MaxFileSize = 50 * 1024 * 1024
 	c.mu.Unlock()
 
 	var buf bytes.Buffer
@@ -129,7 +128,6 @@ func TestStartupConfigBlock(t *testing.T) {
 		"[config] shared directories 2",
 		"[config] share /tmp/photos (all communities)",
 		"[config] share /tmp/notes (famille)",
-		"[config] max file size 50 MiB",
 		"[config] rate limit global off",
 		"[config] index poll 480s",
 		"[config] index running",

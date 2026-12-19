@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"f2f/internal/session"
 	"golang.org/x/time/rate"
@@ -219,12 +220,18 @@ func TestTransferControlsAreInThePage(t *testing.T) {
 	if !strings.Contains(homePage, `data-t="download_current"></span> <button type="button" class="info" data-tip-key="download_folder_help">`) {
 		t.Fatal("the folder rules should sit beside the folder name")
 	}
+	if strings.Contains(homePage, `id="max-mb"`) || strings.Contains(homePage, `max_file_mb`) {
+		t.Fatal("the file-size cap should be gone")
+	}
+	if !strings.Contains(homePage, `d.speed > 0 ? ' · ' + fmtBytes(d.speed) + '/s' : ''`) {
+		t.Fatal("the transfer row should hide a speed that is not measured yet")
+	}
 }
 
-// TestLanguageFileSizeAndOutboxSaveOnChange checks that those three settings
-// post as soon as they change and no longer have their own save button.
-func TestLanguageFileSizeAndOutboxSaveOnChange(t *testing.T) {
-	for _, gone := range []string{`id="form-lang"`, `id="form-max"`, `id="form-chat-outbox"`} {
+// TestLanguageAndOutboxSaveOnChange checks that language and pending-message
+// persistence post as soon as they change and no longer have their own save button.
+func TestLanguageAndOutboxSaveOnChange(t *testing.T) {
+	for _, gone := range []string{`id="form-lang"`, `id="form-max"`, `id="form-chat-outbox"`, `id="max-mb"`, `commitMaxFile`} {
 		if strings.Contains(homePage, gone) {
 			t.Fatalf("save form still present: %s", gone)
 		}
@@ -233,18 +240,12 @@ func TestLanguageFileSizeAndOutboxSaveOnChange(t *testing.T) {
 		`id="lang"`,
 		`getElementById('lang').addEventListener('change'`,
 		`/set-language`,
-		`id="max-mb"`,
-		`function commitMaxFile`,
-		`max_file_mb: n`,
 		`id="persist-chat-outbox"`,
 		`persist_chat_outbox: want`,
 	} {
 		if !strings.Contains(homePage, needle) {
 			t.Fatalf("missing %s", needle)
 		}
-	}
-	if !strings.Contains(homePage, `data-t="max_file_size"></span> <button type="button" class="info" data-tip-key="max_file_hint">i</button> <input id="max-mb"`) {
-		t.Fatal("the file-size help should sit beside the label, before the number")
 	}
 }
 
@@ -275,23 +276,6 @@ func TestAppearanceSavesOnChange(t *testing.T) {
 		if !strings.Contains(homePage, needle) {
 			t.Fatalf("missing %s", needle)
 		}
-	}
-}
-
-// TestStoredMaxFileBytesRefusesANegativeOrOverflowingCap checks the private-file cap.
-func TestStoredMaxFileBytesRefusesANegativeOrOverflowingCap(t *testing.T) {
-	got, ok := storedMaxFileBytes(50)
-	if !ok || got != 50<<20 {
-		t.Fatalf("50 MiB -> %d ok=%v", got, ok)
-	}
-	if got, ok = storedMaxFileBytes(0); !ok || got != 0 {
-		t.Fatal("zero should be stored")
-	}
-	if _, ok = storedMaxFileBytes(-1); ok {
-		t.Fatal("negative should be refused")
-	}
-	if _, ok = storedMaxFileBytes(math.MaxInt64); ok {
-		t.Fatal("overflow should be refused")
 	}
 }
 
@@ -352,6 +336,74 @@ func TestApplyRateLimitUsesTheUploadCap(t *testing.T) {
 	c.applyRateLimit("peer", 1)
 	if c.rateGlobal != nil || c.rateGlobalBps != 0 {
 		t.Fatal("unlimited")
+	}
+}
+
+// TestTransferSpeedWaitsForATwoSecondWindow checks that speed is the bytes
+// moved over at least two seconds, not one 512 KiB block divided by one second.
+func TestTransferSpeedWaitsForATwoSecondWindow(t *testing.T) {
+	var dl Download
+	dl.Status = "active"
+	t0 := time.Date(2026, 12, 19, 1, 0, 0, 0, time.UTC)
+	chunk := int64(512 * 1024)
+	if noteTransferSpeed(&dl, 0, chunk, t0) || dl.Speed != 0 {
+		t.Fatal("the first block only opens the window")
+	}
+	off := chunk
+	for i := 1; i <= 6; i++ {
+		start := off
+		off += chunk
+		if noteTransferSpeed(&dl, start, off, t0.Add(time.Duration(i)*200*time.Millisecond)) {
+			t.Fatal("a block inside the window must not publish a speed")
+		}
+	}
+	if dl.Speed != 0 {
+		t.Fatalf("speed inside the window: %d", dl.Speed)
+	}
+	start := off
+	off += chunk
+	if !noteTransferSpeed(&dl, start, off, t0.Add(2*time.Second)) {
+		t.Fatal("the closed window should publish a speed")
+	}
+	want := off / 2
+	if dl.Speed != want {
+		t.Fatalf("speed %d want %d", dl.Speed, want)
+	}
+	shown := transferForUI(&dl, t0.Add(2*time.Second+speedWindow+time.Millisecond))
+	if shown.Speed != 0 {
+		t.Fatalf("a silent transfer should hide the old speed, got %d", shown.Speed)
+	}
+	if dl.Speed != want {
+		t.Fatal("the stored speed stays until the next window")
+	}
+}
+
+// TestDownloadSpeedIgnoresABurstOfChunks checks that several 512 KiB blocks
+// received at once leave the speed unpublished until the window closes.
+func TestDownloadSpeedIgnoresABurstOfChunks(t *testing.T) {
+	dir := t.TempDir()
+	peer := "abcdef01"
+	name := "big.iso"
+	c := &Client{
+		config:     Config{DownloadDir: dir},
+		downloads:  map[string]*Download{},
+		peerScores: map[string]int64{},
+	}
+	c.downloads[peer+"|"+name] = &Download{
+		Name: name, PeerID: peer, Status: "active", Path: partFile(dir, name), Total: 8 << 20,
+	}
+	chunk := make([]byte, 512*1024)
+	var off int64
+	for i := 0; i < 8; i++ {
+		c.handleBinaryData(peer, name, off, chunk, false)
+		off += int64(len(chunk))
+	}
+	dl := c.downloads[peer+"|"+name]
+	if dl.Offset != off {
+		t.Fatalf("offset %d want %d", dl.Offset, off)
+	}
+	if dl.Speed != 0 {
+		t.Fatalf("burst speed %d, want unpublished", dl.Speed)
 	}
 }
 

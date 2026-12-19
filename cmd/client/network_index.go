@@ -54,10 +54,40 @@ func shareVisible(community, id, name string) bool {
 	return community == "" || community == id || (name != "" && community == name)
 }
 
+// shareVisibleOn reports whether a file stamped with stamp may be offered
+// on a session opened for communityID. The caller holds c.mu.
+func (c *Client) shareVisibleOn(stamp, communityID string) bool {
+	if communityID == "" {
+		return false
+	}
+	comm, ok := c.communityByID(communityID)
+	if !ok {
+		return false
+	}
+	return shareVisible(stamp, comm.ID, comm.Name)
+}
+
+// filesOfferedOn returns the local matches a peer may see on communityID.
+// The local path is removed: the peer does not need this computer's folders.
+func (c *Client) filesOfferedOn(communityID, query, kind string) []files.FileMeta {
+	matches := c.searchLocal(query, kind)
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make([]files.FileMeta, 0, len(matches))
+	for _, m := range matches {
+		if !c.shareVisibleOn(m.Community, communityID) {
+			continue
+		}
+		m.Path = ""
+		out = append(out, m)
+	}
+	return out
+}
+
 // collectSeenHits filters decrypted indexes down to files that match the
 // search. skip holds peer, name and hash keys already offered live, so the
 // same file is not listed twice. self is this client and is never a source.
-func collectSeenHits(byCommunity map[string][]networkFile, comms []CommunityConfig, query, kind, self string, maxSize int64, skip map[string]bool, limit int) []SearchHit {
+func collectSeenHits(byCommunity map[string][]networkFile, comms []CommunityConfig, query, kind, self string, skip map[string]bool, limit int) []SearchHit {
 	if limit <= 0 {
 		return nil
 	}
@@ -71,7 +101,7 @@ func collectSeenHits(byCommunity map[string][]networkFile, comms []CommunityConf
 			if !shareVisible(f.Meta.Community, comm.ID, comm.Name) {
 				continue
 			}
-			if !peerHitOK(f.Meta, query, kind, maxSize) {
+			if !peerHitOK(f.Meta, query, kind) {
 				continue
 			}
 			key := f.PeerID + "\n" + f.Meta.Name + "\n" + f.Meta.Hash
@@ -119,7 +149,7 @@ func (c *Client) replaceSeenHits(query, kind string) {
 		self = c.identity.ID
 	}
 	comms := append([]CommunityConfig(nil), c.config.Communities...)
-	added := collectSeenHits(c.networkIdx, comms, query, kind, self, c.config.MaxFileSize, skip, maxSearchHits)
+	added := collectSeenHits(c.networkIdx, comms, query, kind, self, skip, maxSearchHits)
 	c.searchResults["latest"] = trimSearchResults(append(kept, added...))
 	if len(added) > 0 && c.searchStatus != "slow" {
 		c.searchStatus = "ok"

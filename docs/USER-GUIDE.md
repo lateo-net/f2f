@@ -103,7 +103,7 @@ Les signalements de thèmes sont aussi dans **Signalements**, sous **Thèmes** :
 
 Dans **Paramètres**, parcours les dossiers avec la liste et le bouton **Dossier parent**. Le chemin n’est pas à saisir.
 
-- Le choix d’une communauté est facultatif : sans choix, le dossier est partagé dans toutes tes communautés ; avec un choix, il n’est visible que dans celle-ci.
+- Le choix d’une communauté est facultatif : sans choix, le dossier est partagé dans toutes tes communautés ; avec un choix, il n’est visible que dans celle-ci. Une recherche ou un téléchargement demandé par un autre membre ne montre et n’envoie que les fichiers visibles dans la communauté de ce lien.
 - Les dossiers système, la racine du disque et les raccourcis qui sortent du dossier courant sont refusés. Un disque amovible peut être partagé depuis son point de montage dans `/run/media`.
 - Partager tout le dossier personnel demande confirmation. Les fichiers cachés ne sont pas indexés. Le dossier de configuration (clé et secrets) est toujours exclu.
 - Un fichier ou un dossier dont le nom contient, comme mot, `secret`, `credential`, `token`, `password` ou `passwd` (avec un `s` de pluriel) n’est pas indexé. Le chemin est examiné de la même façon. Un mot plus long reste visible : `secretary` et `tokenizer` ne sont pas concernés.
@@ -117,7 +117,7 @@ L’index part une fois à chaque démarrage du client, même si les noms publi�
 
 Les résultats distinguent trois listes : les fichiers de cet ordinateur, ceux proposés tout de suite par les membres connectés, et ceux vus récemment dans les index déposés sur le serveur. Le texte cherché n’est pas envoyé au serveur : le client télécharge ces index chiffrés et les lit chez lui. Un fichier de la troisième liste propose un téléchargement si le membre qui l’a publié est en ligne. **Mettre en file** l’ajoute aux réceptions même s’il est absent : le transfert attend une place libre et que ce membre soit de nouveau joignable en direct. **Tout mettre en file** fait de même pour toute la liste. Un membre seulement joignable par le relais ne peut pas envoyer le fichier. Les résultats identiques proposés en direct sont regroupés et indiquent le nombre de sources ayant répondu. Le client peut répartir un téléchargement entre huit sources directes au plus ; ce nombre ne garantit pas qu’elles resteront disponibles.
 
-Une recherche demande au moins deux caractères. Le menu de filtre permet de limiter les résultats aux images, fichiers audio, vidéos, documents ou archives. Les noms qui contiennent `secret`, `credential`, `token`, `password` ou `passwd` (pluriel compris) n’apparaissent pas, y compris lorsqu’un autre membre les propose encore.
+Une recherche demande au moins deux caractères. Le menu de filtre permet de limiter les résultats aux images, fichiers audio, vidéos, documents ou archives. Un fichier `.iso` n’entre dans aucun de ces types : il apparaît seulement quand le filtre est vide. Les noms qui contiennent `secret`, `credential`, `token`, `password` ou `passwd` (pluriel compris) n’apparaissent pas, y compris lorsqu’un autre membre les propose encore.
 
 ### Recevoir et suivre les transferts
 
@@ -127,13 +127,13 @@ L’onglet **Transferts** sépare les réceptions et les envois. Une réception 
 
 ### État du réseau
 
-Les commandes du bot `/peers`, `/status` et `/diag` affichent les pairs en ligne, l’état du serveur et les connexions directes ou relayées. Les commandes `/info` qui exposent des informations système sont réservées au modérateur. Voir le [Guide du modérateur](MODERATOR-GUIDE.md).
+Les commandes du bot `/peers`, `/status` et `/diag` affichent les pairs en ligne, l’état du serveur et les connexions directes ou relayées. `/info api` affiche les endpoints principaux du protocole. Les commandes `/info` qui exposent des informations système sont réservées au modérateur. Voir le [Guide du modérateur](MODERATOR-GUIDE.md).
 
 ## Chat et mur
 
 ### Pseudonyme et participants
 
-Dans **Paramètres**, tu peux choisir un pseudonyme de 32 caractères au plus. Il est signé et partagé avec les autres membres ; un champ vide affiche ton identifiant court. Le mur garde ce nom dans le message chiffré : les autres le voient même si tu n'es plus en ligne. Une image de profil JPEG ou PNG est réduite (96 pixels, 32 Ko au plus) puis envoyée aux membres connectés, en direct ou par le relais chiffré. Tant qu'ils ne l'ont pas reçue, ils voient des initiales. Un clic sur un participant ouvre son chat privé. La taille maximale d’un fichier privé, en Mo, est enregistrée quand le champ est quitté ou quand les flèches changent la valeur. Un nombre vide ou négatif est refusé. Pendant la saisie, le rafraîchissement laisse le chiffre en cours.
+Dans **Paramètres**, tu peux choisir un pseudonyme de 32 caractères au plus. Il est signé et partagé avec les autres membres ; un champ vide affiche ton identifiant court. Le mur garde ce nom dans le message chiffré : les autres le voient même si tu n'es plus en ligne. Une image de profil JPEG ou PNG est réduite (96 pixels, 32 Ko au plus) puis envoyée aux membres connectés, en direct ou par le relais chiffré. Tant qu'ils ne l'ont pas reçue, ils voient des initiales. Un clic sur un participant ouvre son chat privé.
 
 ### Chat room
 
@@ -145,7 +145,7 @@ Le chat privé permet d’échanger avec un membre ou avec le bot. Son cadre occ
 
 Si l’administrateur a défini un `ollama_expert_model`, le switch placé dans la case du bot à côté du badge LLM bascule entre les profils **Standard** et **Expert**. Le libellé à côté du switch indique le profil actif, qui s’applique aux questions libres suivantes dans ce chat. Le modèle expert ne sert qu’à ces questions ; les commandes et la modération utilisent le modèle standard. Le premier appel expert peut durer plusieurs minutes. Le modèle décisionnel indiqué dans la configuration est réservé à un usage futur et n’est pas chargé.
 
-`/help` affiche les commandes dans la langue de l’interface. Une saisie commençant par `/` propose les commandes ; Entrée ou Tab complète la suggestion sélectionnée. `/clear` vide la conversation locale avec le bot et son contexte récent côté serveur. Les autres chats et le mur ne sont pas concernés.
+`/help` affiche les commandes dans la langue de l’interface. Une saisie commençant par `/` propose les commandes ; Entrée ou Tab complète la suggestion sélectionnée. `/info api` affiche les endpoints principaux du protocole. `/clear` vide la conversation locale avec le bot et son contexte récent côté serveur. Les autres chats et le mur ne sont pas concernés. Si la conversation ne tient plus dans le contexte du modèle, l’assistant envoie moins d’historique ou un passage plus court, et le dit dans le chat.
 
 Tout membre peut utiliser `/mute <cible>` et `/unmute <cible>` pour couper ou rétablir un pair sur son propre client. La cible peut être un préfixe d’au moins huit caractères de l’identifiant, ou son pseudonyme exact s’il est unique dans la communauté ouverte. Les commandes `/silence`, `/kick`, `/ban`, `/unban` et `/transfer` sont réservées au modérateur et s’appliquent à cette communauté. Voir le [Guide du modérateur](MODERATOR-GUIDE.md).
 
@@ -169,7 +169,7 @@ Le texte saisi n’est pas conservé par le navigateur. Les messages du salon et
 
 ### Mur
 
-Le mur est chiffré sur le serveur et conservé localement dans `walls/`. Chaque publication est ajoutée au fil ; l’auteur ou le modérateur peut retirer un enregistrement. Le mur survit au redémarrage du serveur et du client.
+Le mur est chiffré sur le serveur et conservé localement dans `walls/`. Chaque publication est ajoutée au fil ; l’auteur ou le modérateur peut retirer un enregistrement. Le mur d’une communauté n’affiche que les publications de cette communauté. Le mur survit au redémarrage du serveur et du client.
 
 Le client affiche les cinq publications les plus récentes, de la plus récente à la plus ancienne. **Charger les messages plus anciens** ajoute cinq publications à la suite. Une pastille indique l’état de synchronisation avec le serveur : à jour, en cours, en échec ou pas encore vérifié.
 

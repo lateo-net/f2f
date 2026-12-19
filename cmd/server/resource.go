@@ -102,6 +102,14 @@ func (s *Server) readOllamaStatus() string {
 	if s.ollamaExpert != nil && s.ollamaExpert.Enabled() {
 		lines = append(lines, "Modèle expert : "+s.ollamaExpert.Model)
 	}
+	if n := s.ollama.LoadedContext(); n > 0 {
+		lines = append(lines, fmt.Sprintf("Contexte standard : %d jetons", n))
+	}
+	if s.ollamaExpert != nil && s.ollamaExpert.Enabled() {
+		if n := s.ollamaExpert.LoadedContext(); n > 0 {
+			lines = append(lines, fmt.Sprintf("Contexte expert : %d jetons", n))
+		}
+	}
 	if s.ollama.Up() {
 		used, models, ok := s.ollama.LoadedGPUUsage(context.Background())
 		detail := "indisponible"

@@ -21,14 +21,12 @@
   "upload_avatar": "Upload avatar",
   "avatar_hint": "A small picture sent to members you are connected to.",
   "avatar_file_help": "JPEG or PNG.\nOther members see it next to your name while you are connected.\nWithout a picture, they see your initials.",
-  "max_file_size": "Max private file size (MiB)",
   "persist_chat_outbox": "Keep pending messages on disk (encrypted)",
   "persist_chat_outbox_help": "The box is saved as soon as it changes.\nOff by default. Undelivered messages expire after one hour. The file is encrypted with the local identity key; a copy of the full configuration folder also contains that key.",
   "delivery_pending": "pending delivery",
   "delivery_delivered": "delivered",
   "delivery_expired": "not delivered (expired)",
   "save": "Save",
-  "max_file_hint": "Larger private files will be rejected.\nAn image added to a message is reduced on this computer; the server does not see it.\nThe number is saved when the field is left or when the arrows change the value.",
   "add_image": "Add an image",
   "remove_image": "Remove the image",
   "image_help": "Attach an image to the message.\nIt is reduced (longest side 1280 pixels, file at most 200 KB) and saved again in its own format: a PNG stays a PNG, a JPEG stays a JPEG.\nThe original file is not sent: neither its metadata, nor anything that was added to the file.\nOn screen, the picture stays inside the message frame.\nAccepted formats: JPEG and PNG.\nGIF and SVG are refused.",
@@ -229,6 +227,7 @@
   "cmd_claim": "take the moderator role when it is free",
   "cmd_diag": "connection diagnostic",
   "cmd_clear": "clear the assistant conversation and its context",
+  "cmd_info_api": "main protocol endpoints",
   "cmd_mute": "block messages from this peer",
   "cmd_unmute": "unmute a peer on this client",
   "cmd_silence": "[mod] prevent this peer from posting for 30 minutes",
@@ -358,5 +357,5 @@
   "docs_lang_fr": "French",
   "docs_lang_en": "English",
   "docs_license": "License",
-  "bot_help": "Available commands:\n`/help` — usable commands\n`/peers` — peers online with nickname and version\n`/status` — server state, its version, and the inference endpoint\n`/claim` — take the moderator role when the community no longer has one\n`/diag` — connection diagnostic (presence, latency, links)\n`/clear` — clear the conversation with the assistant, and its context when the model is connected\n`/mute <target>` — mute a peer locally (all members)\n`/unmute <target>` — unmute a peer locally (all members)\n`/silence <target>` — stop a peer posting for 30 minutes (moderator)\n`/kick <target>` — remove a peer (moderator)\n`/ban <target>` — ban a peer (moderator)\n`/unban <ID-prefix>` — restore access for a banned peer (moderator)\n`/transfer <target>` — transfer the moderator role (moderator)\n`/info part` — server partitions (moderator)\n`/info mem` — server memory (moderator)\n`/info gpu` — server graphics cards (moderator)\n`/info load` — load and uptime (moderator)\n`/info temp` — processor temperature (moderator)\n`/info llm` — LLM state and configured models (moderator)\n\nA target is the 8+ character prefix from `/peers`, or an exact unique nickname in the open community. For `/unban`, use the ID prefix shown before the ban. Muting only affects this client.\n\n> You can also chat normally if the Ollama connector is active."
+  "bot_help": "Available commands:\n`/help` — usable commands\n`/peers` — peers online with nickname and version\n`/status` — server state, its version, and the inference endpoint\n`/claim` — take the moderator role when the community no longer has one\n`/diag` — connection diagnostic (presence, latency, links)\n`/clear` — clear the conversation with the assistant, and its context when the model is connected\n`/info api` — main protocol endpoints\n`/mute <target>` — mute a peer locally (all members)\n`/unmute <target>` — unmute a peer locally (all members)\n`/silence <target>` — stop a peer posting for 30 minutes (moderator)\n`/kick <target>` — remove a peer (moderator)\n`/ban <target>` — ban a peer (moderator)\n`/unban <ID-prefix>` — restore access for a banned peer (moderator)\n`/transfer <target>` — transfer the moderator role (moderator)\n`/info part` — server partitions (moderator)\n`/info mem` — server memory (moderator)\n`/info gpu` — server graphics cards (moderator)\n`/info load` — load and uptime (moderator)\n`/info temp` — processor temperature (moderator)\n`/info llm` — LLM state and configured models (moderator)\n\nA target is the 8+ character prefix from `/peers`, or an exact unique nickname in the open community. For `/unban`, use the ID prefix shown before the ban. Muting only affects this client.\n\n> You can also chat normally if the Ollama connector is active."
 }

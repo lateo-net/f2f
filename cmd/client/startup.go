@@ -30,7 +30,6 @@ func NewClient() (*Client, error) {
 			DownloadDir: defaultDownloadDir(),
 			ListenAddr:  "0.0.0.0:0",
 			RecentPeers: make(map[string]string),
-			MaxFileSize: 50 * 1024 * 1024,
 			Language:    "fr_FR",
 			GitRemote:   defaultGitRemote,
 		},

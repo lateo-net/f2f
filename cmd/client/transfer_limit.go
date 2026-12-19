@@ -31,7 +31,70 @@ const (
 	// 512 KiB chunk per second. The burst is one second of the cap, which
 	// at 1 MiB/s is large enough to accept that chunk.
 	maxUploadMBps = 1024
+	// speedWindow is how long a transfer waits before publishing a speed.
+	// Two seconds matches the interface refresh and covers several 512 KiB blocks.
+	speedWindow = 2 * time.Second
 )
+
+// noteTransferSpeed records one block and publishes a speed after speedWindow.
+// startOff is the offset before the block, endOff the offset after it.
+// The first block only opens the window, so Speed stays 0 until two seconds
+// of bytes have been counted. The clock keeps fractions of a second.
+// The bool is true when a new speed was published.
+func noteTransferSpeed(dl *Download, startOff, endOff int64, now time.Time) bool {
+	if dl == nil {
+		return false
+	}
+	dl.LastData = now.Unix()
+	dl.lastByte = now
+	if dl.speedAt.IsZero() {
+		dl.speedAt = now
+		dl.speedOff = startOff
+		return false
+	}
+	elapsed := now.Sub(dl.speedAt)
+	if elapsed < speedWindow {
+		return false
+	}
+	moved := endOff - dl.speedOff
+	if moved < 0 {
+		moved = 0
+	}
+	sec := elapsed.Seconds()
+	if sec <= 0 {
+		return false
+	}
+	dl.Speed = int64(float64(moved) / sec)
+	dl.speedAt = now
+	dl.speedOff = endOff
+	return true
+}
+
+// resetTransferSpeed clears the published speed and the measurement window.
+// Pause, resume, failure, and a finished file must not keep an old figure.
+func resetTransferSpeed(dl *Download) {
+	if dl == nil {
+		return
+	}
+	dl.Speed = 0
+	dl.speedAt = time.Time{}
+	dl.speedOff = 0
+	dl.lastByte = time.Time{}
+}
+
+// transferForUI copies one transfer for the interface.
+// An active row whose last block is older than speedWindow shows speed 0,
+// so a stalled transfer does not keep the previous figure.
+func transferForUI(dl *Download, now time.Time) *Download {
+	if dl == nil {
+		return nil
+	}
+	cp := *dl
+	if cp.Status == "active" && !cp.lastByte.IsZero() && now.Sub(cp.lastByte) > speedWindow {
+		cp.Speed = 0
+	}
+	return &cp
+}
 
 // transferSlots returns how many transfers of one kind may run at once.
 // Zero or negative uses fallback. Values above maxTransferSlots are cut.
@@ -127,6 +190,7 @@ func (c *Client) enqueueDownload(peerID, name string, total, offset, end int64) 
 		case "paused":
 			existing.Status = "queued"
 			existing.QueuedAt = time.Now().UnixNano()
+			resetTransferSpeed(existing)
 			c.mu.Unlock()
 			c.promoteDownloads()
 			return true
@@ -221,7 +285,7 @@ func (c *Client) sendDownloadGET(job downloadJob) {
 		c.mu.Lock()
 		if dl := c.downloads[job.peer+"|"+job.name]; dl != nil && dl.Status == "active" {
 			dl.Status = "error"
-			dl.Speed = 0
+			resetTransferSpeed(dl)
 		}
 		c.mu.Unlock()
 		c.promoteDownloads()
@@ -388,16 +452,6 @@ func storedUploadMBps(configured float64) (int, bool) {
 	return int(configured), true
 }
 
-// storedMaxFileBytes turns a mebibyte count into the private-file cap.
-// Zero is kept: it rejects every private file. A negative count, and a count
-// whose byte size would not fit in an int64, are refused before anything is saved.
-func storedMaxFileBytes(mb int64) (int64, bool) {
-	if mb < 0 || mb > math.MaxInt64>>20 {
-		return 0, false
-	}
-	return mb << 20, true
-}
-
 // storedTransferSlots keeps a settings value. Zero means "use the default".
 // Values above maxTransferSlots are cut. The running limit is transferSlots.
 func storedTransferSlots(configured int) int {
@@ -460,7 +514,7 @@ func (c *Client) pauseDownload(peerID, name string) bool {
 		return false
 	}
 	dl.Status = "paused"
-	dl.Speed = 0
+	resetTransferSpeed(dl)
 	c.mu.Unlock()
 	c.promoteDownloads()
 	return true

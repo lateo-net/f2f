@@ -239,7 +239,6 @@ func (c *Client) logStartupConfig() {
 	}
 	log.Printf("[config] downloads %s", cfg.DownloadDir)
 	log.Printf("[config] share downloads %s", shareDL)
-	log.Printf("[config] max file size %s", formatByteSize(cfg.MaxFileSize))
 	log.Printf("[config] rate limit global %s", formatRate(cfg.RateLimitGlobal))
 	log.Printf("[config] rate limit per peer %s", formatRate(cfg.RateLimitPerPeer))
 	log.Printf("[config] upload rate %s", formatRate(uploadBytesPerSecond(cfg)))

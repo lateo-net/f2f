@@ -62,6 +62,9 @@ func TestChatImageFormatsAndEmoticons(t *testing.T) {
 	if !strings.Contains(homePage, "cmd_clear") || !strings.Contains(homePage, "t === '/clear'") || !strings.Contains(homePage, "if (!clearing) showBotWait") {
 		t.Fatal("/clear should be offered and should not show the wait line")
 	}
+	if !strings.Contains(homePage, "cmd_info_api") || !strings.Contains(homePage, "['/info api', 'cmd_info_api']") {
+		t.Fatal("/info api should be offered as a slash command")
+	}
 	if !strings.Contains(homePage, "var wallBusy") || !strings.Contains(homePage, "wall_blocked") || !strings.Contains(homePage, "wall_review_down") || !strings.Contains(homePage, "body === 'warn'") || !strings.Contains(homePage, `id="wall-sync"`) {
 		t.Fatal("wall review should lock the button and map the server tokens")
 	}

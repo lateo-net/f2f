@@ -23,7 +23,10 @@ func TestBotInfoStaysWithTheModerator(t *testing.T) {
 	if got := s.botInfo("cid", "bob", "/info mem"); got != "Cette information est réservée au modérateur de la communauté." {
 		t.Fatalf("member: %q", got)
 	}
-	if got := s.botInfo("cid", "alice", "/info"); !strings.Contains(got, "/info part") || !strings.Contains(got, "/info load") || !strings.Contains(got, "/info llm") {
+	if got := s.botInfo("cid", "bob", "/info api"); !strings.Contains(got, "/v1/presence") {
+		t.Fatalf("member api: %q", got)
+	}
+	if got := s.botInfo("cid", "alice", "/info"); !strings.Contains(got, "/info api") || !strings.Contains(got, "/info part") || !strings.Contains(got, "/info load") || !strings.Contains(got, "/info llm") {
 		t.Fatalf("usage: %q", got)
 	}
 	if got := s.botInfo("cid", "alice", "/info part extra"); !strings.Contains(got, "/info mem") {

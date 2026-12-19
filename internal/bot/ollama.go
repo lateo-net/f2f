@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -32,6 +33,9 @@ const longGenerationTimeout = 8 * time.Minute
 // shortGenerationTimeout bounds a wall review. It stays under a full generation.
 const shortGenerationTimeout = 128 * time.Second
 
+// ErrContextExceeded means Ollama refused the prompt because it does not fit the loaded window.
+var ErrContextExceeded = errors.New("ollama context exceeded")
+
 var ollamaTransport = func() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
@@ -47,6 +51,27 @@ type Connector struct {
 	failures atomic.Int64
 	lastErr  atomic.Value // string
 	up       atomic.Bool  // true only after a successful probe or generation
+}
+
+// Generation is one completed model reply and the token counts Ollama reported.
+type Generation struct {
+	Text         string
+	PromptTokens int
+	ReplyTokens  int
+	DoneReason   string
+}
+
+// Cut reports whether the loaded window filled before the model finished.
+// window is the context Ollama allocated. Zero means that size is unknown.
+func (g Generation) Cut(window int) bool {
+	reason := strings.ToLower(strings.TrimSpace(g.DoneReason))
+	if reason == "length" || reason == "limit" {
+		return true
+	}
+	if window > 0 && g.PromptTokens > 0 && g.PromptTokens+g.ReplyTokens >= window {
+		return true
+	}
+	return false
 }
 
 // New builds a connector. An empty model name falls back to ministral-3:3b.
@@ -123,13 +148,26 @@ func (c *Connector) noteOK() {
 }
 
 // Generate sends a prompt and returns the model response.
-// The body stays model, prompt, and stream, so the assistant is not given sampling options.
+// The context window is left to Ollama. The prompt is not silently truncated.
 func (c *Connector) Generate(prompt string) (string, error) {
+	gen, err := c.GenerateReply(prompt)
+	return gen.Text, err
+}
+
+// GenerateReply sends a standard prompt and returns the reply with Ollama's token counts.
+func (c *Connector) GenerateReply(prompt string) (Generation, error) {
 	return c.generate(prompt, nil, defaultGenerationTimeout)
 }
 
 // GenerateLong allows time for an administrator-configured large model to load.
+// The context window is left to Ollama, matching Generate.
 func (c *Connector) GenerateLong(prompt string) (string, error) {
+	gen, err := c.GenerateLongReply(prompt)
+	return gen.Text, err
+}
+
+// GenerateLongReply sends an expert prompt and returns the reply with Ollama's token counts.
+func (c *Connector) GenerateLongReply(prompt string) (Generation, error) {
 	return c.generate(prompt, nil, longGenerationTimeout)
 }
 
@@ -140,7 +178,13 @@ func (c *Connector) GenerateStream(prompt string, onChunk func(string) error) (s
 
 // GenerateStreamContext streams a completion and stops when the caller or model deadline ends.
 func (c *Connector) GenerateStreamContext(parent context.Context, prompt string, onChunk func(string) error) (string, error) {
-	return c.generateStream(parent, prompt, defaultGenerationTimeout, onChunk)
+	gen, err := c.GenerateStreamReply(parent, prompt, onChunk)
+	return gen.Text, err
+}
+
+// GenerateStreamReply streams a standard completion and returns Ollama's token counts.
+func (c *Connector) GenerateStreamReply(parent context.Context, prompt string, onChunk func(string) error) (Generation, error) {
+	return c.generateStream(parent, prompt, nil, defaultGenerationTimeout, onChunk)
 }
 
 // GenerateLongStream streams a response while allowing time for a large model to load.
@@ -149,93 +193,151 @@ func (c *Connector) GenerateLongStream(prompt string, onChunk func(string) error
 }
 
 // GenerateLongStreamContext streams a long completion with caller cancellation and an eight-minute cap.
+// The context window is left to Ollama, matching GenerateLong.
 func (c *Connector) GenerateLongStreamContext(parent context.Context, prompt string, onChunk func(string) error) (string, error) {
-	return c.generateStream(parent, prompt, longGenerationTimeout, onChunk)
+	gen, err := c.GenerateLongStreamReply(parent, prompt, onChunk)
+	return gen.Text, err
+}
+
+// GenerateLongStreamReply streams an expert completion and returns Ollama's token counts.
+func (c *Connector) GenerateLongStreamReply(parent context.Context, prompt string, onChunk func(string) error) (Generation, error) {
+	return c.generateStream(parent, prompt, nil, longGenerationTimeout, onChunk)
 }
 
 // GenerateShort asks for a few tokens at temperature zero.
 // Text review uses it so a small model answers YES or NO instead of a paragraph.
 func (c *Connector) GenerateShort(prompt string) (string, error) {
-	return c.generate(prompt, map[string]any{
+	gen, err := c.generate(prompt, map[string]any{
 		"temperature": 0,
 		"num_predict": 8,
 	}, shortGenerationTimeout)
+	return gen.Text, err
 }
 
 // generate posts one completion. options is omitted when empty.
-func (c *Connector) generate(prompt string, options map[string]any, timeout time.Duration) (string, error) {
+// truncate and shift stay false so a prompt or a reply that does not fit is reported
+// instead of being cut without a trace.
+func (c *Connector) generate(prompt string, options map[string]any, timeout time.Duration) (Generation, error) {
 	if !c.Enabled() {
-		return "", fmt.Errorf("ollama disabled")
+		return Generation{}, fmt.Errorf("ollama disabled")
 	}
 	body := map[string]any{
-		"model":  c.Model,
-		"prompt": prompt,
-		"stream": false,
+		"model":    c.Model,
+		"prompt":   prompt,
+		"stream":   false,
+		"truncate": false,
+		"shift":    false,
 	}
 	if len(options) > 0 {
 		body["options"] = options
 	}
 	b, err := json.Marshal(body)
 	if err != nil {
-		return "", fmt.Errorf("encode ollama request: %w", err)
+		return Generation{}, fmt.Errorf("encode ollama request: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL+"/api/generate", bytes.NewReader(b))
 	if err != nil {
-		return "", fmt.Errorf("build ollama request: %w", err)
+		return Generation{}, fmt.Errorf("build ollama request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := httpClient(timeout).Do(req)
 	if err != nil {
 		c.NoteFailure("request failed")
 		log.Printf("ollama request failed (%T, total: %d)", err, c.failures.Load())
-		return "", err
+		return Generation{}, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		err := fmt.Errorf("ollama status %d", resp.StatusCode)
-		c.NoteFailure(err.Error())
-		log.Printf("ollama error: %v", err)
-		return "", err
-	}
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxOllamaResponse+1))
 	if err != nil {
 		c.NoteFailure("response read failed")
-		return "", fmt.Errorf("read ollama response: %w", err)
+		return Generation{}, fmt.Errorf("read ollama response: %w", err)
 	}
 	if len(respBody) > maxOllamaResponse {
 		c.NoteFailure("response too large")
-		return "", fmt.Errorf("ollama response too large")
+		return Generation{}, fmt.Errorf("ollama response too large")
+	}
+	if resp.StatusCode != 200 {
+		if contextExceededBody(respBody) {
+			return Generation{}, ErrContextExceeded
+		}
+		err := fmt.Errorf("ollama status %d", resp.StatusCode)
+		c.NoteFailure(err.Error())
+		log.Printf("ollama error: %v", err)
+		return Generation{}, err
 	}
 	var out struct {
-		Response string `json:"response"`
-		Error    string `json:"error"`
+		Response        string `json:"response"`
+		Error           string `json:"error"`
+		DoneReason      string `json:"done_reason"`
+		PromptEvalCount int    `json:"prompt_eval_count"`
+		EvalCount       int    `json:"eval_count"`
 	}
 	if err := json.Unmarshal(respBody, &out); err != nil {
 		c.NoteFailure("invalid response")
-		return "", fmt.Errorf("invalid ollama response: %w", err)
+		return Generation{}, fmt.Errorf("invalid ollama response: %w", err)
 	}
 	if strings.TrimSpace(out.Error) != "" {
+		if contextExceededMessage(out.Error) {
+			return Generation{}, ErrContextExceeded
+		}
 		c.NoteFailure("engine returned an error")
-		return "", fmt.Errorf("ollama generation failed")
+		return Generation{}, fmt.Errorf("ollama generation failed")
 	}
 	if strings.TrimSpace(out.Response) == "" {
 		c.NoteFailure("empty response")
-		return "", fmt.Errorf("ollama returned an empty response")
+		return Generation{}, fmt.Errorf("ollama returned an empty response")
 	}
 	c.noteOK()
-	return out.Response, nil
+	return Generation{
+		Text:         out.Response,
+		PromptTokens: out.PromptEvalCount,
+		ReplyTokens:  out.EvalCount,
+		DoneReason:   out.DoneReason,
+	}, nil
+}
+
+// contextExceededBody reports an Ollama error body that says the prompt does not fit.
+func contextExceededBody(body []byte) bool {
+	var out struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return contextExceededMessage(string(body))
+	}
+	return contextExceededMessage(out.Error)
+}
+
+// contextExceededMessage recognizes the refusals Ollama returns when truncate is false.
+func contextExceededMessage(msg string) bool {
+	lower := strings.ToLower(msg)
+	if !strings.Contains(lower, "context") {
+		return false
+	}
+	return strings.Contains(lower, "exceed") || strings.Contains(lower, "longer") || strings.Contains(lower, "length")
 }
 
 // generateStream decodes Ollama's newline-delimited chunks and stops at its deadline.
-func (c *Connector) generateStream(parent context.Context, prompt string, timeout time.Duration, onChunk func(string) error) (string, error) {
+// options is omitted when empty, so a standard call keeps the endpoint defaults.
+// truncate and shift stay false, matching generate.
+func (c *Connector) generateStream(parent context.Context, prompt string, options map[string]any, timeout time.Duration, onChunk func(string) error) (Generation, error) {
 	if !c.Enabled() {
-		return "", fmt.Errorf("ollama disabled")
+		return Generation{}, fmt.Errorf("ollama disabled")
 	}
-	body, err := json.Marshal(map[string]any{"model": c.Model, "prompt": prompt, "stream": true})
+	payload := map[string]any{
+		"model":    c.Model,
+		"prompt":   prompt,
+		"stream":   true,
+		"truncate": false,
+		"shift":    false,
+	}
+	if len(options) > 0 {
+		payload["options"] = options
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
-		return "", fmt.Errorf("encode ollama request: %w", err)
+		return Generation{}, fmt.Errorf("encode ollama request: %w", err)
 	}
 	if parent == nil {
 		parent = context.Background()
@@ -244,66 +346,86 @@ func (c *Connector) generateStream(parent context.Context, prompt string, timeou
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL+"/api/generate", bytes.NewReader(body))
 	if err != nil {
-		return "", fmt.Errorf("build ollama request: %w", err)
+		return Generation{}, fmt.Errorf("build ollama request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := httpClient(timeout).Do(req)
 	if err != nil {
 		c.NoteFailure("request failed")
 		log.Printf("ollama stream failed (%T, total: %d)", err, c.failures.Load())
-		return "", err
+		return Generation{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxOllamaResponse+1))
+		if contextExceededBody(errBody) {
+			return Generation{}, ErrContextExceeded
+		}
 		c.NoteFailure(fmt.Sprintf("ollama status %d", resp.StatusCode))
-		return "", fmt.Errorf("ollama status %d", resp.StatusCode)
+		return Generation{}, fmt.Errorf("ollama status %d", resp.StatusCode)
 	}
 	var output strings.Builder
 	decoder := json.NewDecoder(io.LimitReader(resp.Body, maxOllamaResponse+1))
 	done := false
+	gen := Generation{}
 	for {
 		var item struct {
-			Response string `json:"response"`
-			Error    string `json:"error"`
-			Done     bool   `json:"done"`
+			Response        string `json:"response"`
+			Error           string `json:"error"`
+			Done            bool   `json:"done"`
+			DoneReason      string `json:"done_reason"`
+			PromptEvalCount int    `json:"prompt_eval_count"`
+			EvalCount       int    `json:"eval_count"`
 		}
 		if err := decoder.Decode(&item); err == io.EOF {
 			break
 		} else if err != nil {
 			c.NoteFailure("invalid stream response")
-			return output.String(), fmt.Errorf("decode ollama stream: %w", err)
+			gen.Text = output.String()
+			return gen, fmt.Errorf("decode ollama stream: %w", err)
 		}
 		if item.Error != "" {
+			if contextExceededMessage(item.Error) {
+				gen.Text = output.String()
+				return gen, ErrContextExceeded
+			}
 			c.NoteFailure("engine returned an error")
-			return output.String(), fmt.Errorf("ollama generation failed")
+			gen.Text = output.String()
+			return gen, fmt.Errorf("ollama generation failed")
 		}
 		if item.Response != "" {
 			if output.Len()+len(item.Response) > maxOllamaResponse {
 				c.NoteFailure("response too large")
-				return output.String(), fmt.Errorf("ollama response too large")
+				gen.Text = output.String()
+				return gen, fmt.Errorf("ollama response too large")
 			}
 			output.WriteString(item.Response)
 			if onChunk != nil {
 				if err := onChunk(item.Response); err != nil {
-					return output.String(), err
+					gen.Text = output.String()
+					return gen, err
 				}
 			}
 		}
 		if item.Done {
 			done = true
+			gen.DoneReason = item.DoneReason
+			gen.PromptTokens = item.PromptEvalCount
+			gen.ReplyTokens = item.EvalCount
 			break
 		}
 	}
+	gen.Text = output.String()
 	if !done {
 		c.NoteFailure("incomplete stream")
-		return output.String(), fmt.Errorf("ollama stream ended before completion")
+		return gen, fmt.Errorf("ollama stream ended before completion")
 	}
-	if strings.TrimSpace(output.String()) == "" {
+	if strings.TrimSpace(gen.Text) == "" {
 		c.NoteFailure("empty response")
-		return "", fmt.Errorf("ollama returned an empty response")
+		return Generation{}, fmt.Errorf("ollama returned an empty response")
 	}
 	c.noteOK()
-	return output.String(), nil
+	return gen, nil
 }
 
 // Healthy checks that Ollama answers and lists the configured model tag.
@@ -400,12 +522,67 @@ func (c *Connector) LoadedGPUUsage(ctx context.Context) (usedBytes int64, models
 	return usedBytes, len(result.Models), true
 }
 
+// LoadedContext reads the context window Ollama allocated to this model.
+// Zero means the model is not loaded, or the endpoint did not report a window.
+func (c *Connector) LoadedContext() int {
+	if !c.Enabled() {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL+"/api/ps", nil)
+	if err != nil {
+		return 0
+	}
+	resp, err := httpClient(750 * time.Millisecond).Do(req)
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxOllamaPSResponse+1))
+	if err != nil || len(body) > maxOllamaPSResponse {
+		return 0
+	}
+	var result struct {
+		Models []struct {
+			Name          string `json:"name"`
+			Model         string `json:"model"`
+			ContextLength int    `json:"context_length"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil || len(result.Models) > 64 {
+		return 0
+	}
+	for _, model := range result.Models {
+		if ollamaModelMatches(c.Model, model.Name) || ollamaModelMatches(c.Model, model.Model) {
+			if model.ContextLength > 0 {
+				return model.ContextLength
+			}
+		}
+	}
+	return 0
+}
+
 // BuildPrompt creates a contextual prompt for the f2f assistant.
 // documentation is the matching sections in full, or empty when none matched.
 // The assistant stays general: the sections are context for questions about f2f,
 // and a missing passage must not turn every other subject back to the guides.
 // The name is stated here because the model otherwise expands f2f as face to face.
 func BuildPrompt(communityShort, history, userMsg, documentation string) string {
+	return formatPrompt(communityShort, history, userMsg, documentation, "Réponds brièvement, dans la langue du message.")
+}
+
+// BuildExpertPrompt creates the same assistant prompt, and asks for a complete answer.
+// The expert model is chosen for a fuller reply, so the brief-answer line stays off.
+func BuildExpertPrompt(communityShort, history, userMsg, documentation string) string {
+	return formatPrompt(communityShort, history, userMsg, documentation, "Réponds de façon complète, dans la langue du message.")
+}
+
+// formatPrompt fills the shared assistant instructions and the closing reply rule.
+func formatPrompt(communityShort, history, userMsg, documentation, replyRule string) string {
 	docs := strings.TrimSpace(documentation)
 	if docs == "" {
 		docs = "(aucun passage correspondant)"
@@ -420,5 +597,5 @@ Documentation:
 Historique récent:
 %s
 Utilisateur: %s
-Réponds brièvement, dans la langue du message.`, communityShort, docs, history, userMsg)
+%s`, communityShort, docs, history, userMsg, replyRule)
 }

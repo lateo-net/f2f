@@ -69,10 +69,17 @@ func TestFoldWallReplaysOnce(t *testing.T) {
 	if len(reports) != 0 {
 		t.Fatalf("moderator delete left reports: %+v", reports)
 	}
-	local := []ChatMsg{{From: "peer", Text: "live", TS: 3, Pending: true}}
+	local := []ChatMsg{
+		{From: "peer", Text: "live", TS: 3, Pending: true},
+		{From: author, Text: "mien", TS: 4, Pending: true},
+	}
 	merged := mergeWallView([]ChatMsg{{From: author, Text: "salut", TS: 10}}, local, author, false)
-	if len(merged) != 2 || !merged[1].Pending || merged[1].Text != "live" {
+	if len(merged) != 2 || !merged[1].Pending || merged[1].Text != "mien" {
 		t.Fatalf("pending: %+v", merged)
+	}
+	kept := dropForeignPending(local, author)
+	if len(kept) != 1 || kept[0].Text != "mien" {
+		t.Fatalf("foreign pending: %+v", kept)
 	}
 	enc, _ := json.Marshal(merged)
 	if !json.Valid(enc) {

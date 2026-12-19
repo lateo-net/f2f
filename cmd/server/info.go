@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	guides "f2f"
 )
 
 // infoWait is how long one host reading may run.
@@ -34,9 +36,14 @@ const (
 // The arguments are chosen by this program, never by the message text.
 var runInfoCommand = defaultRunInfoCommand
 
-// botInfo answers /info. The detail is reserved to the community moderator:
-// partitions name mount points, and the memory figures are exact.
+// botInfo answers /info. /info api is public: it repeats the protocol table
+// and does not read the host. The other readings stay reserved to the
+// community moderator: partitions name mount points, and the memory figures
+// are exact.
 func (s *Server) botInfo(cid, peerID, lower string) string {
+	if guides.InfoAPICommand(lower) {
+		return guides.InfoAPIReply(lower)
+	}
 	if !s.isCreator(cid, peerID) {
 		return "Cette information est réservée au modérateur de la communauté."
 	}
@@ -73,7 +80,7 @@ func (s *Server) botInfo(cid, peerID, lower string) string {
 
 // infoUsage lists the readings. Anything else, including extra words, stays here.
 func infoUsage() string {
-	return "Commandes :\n/info part — partitions\n/info mem — mémoire\n/info gpu — cartes graphiques\n/info load — charge et durée de fonctionnement\n/info temp — température du processeur\n/info llm — état et modèles configurés"
+	return "Commandes :\n/info api — endpoints principaux\n/info part — partitions\n/info mem — mémoire\n/info gpu — cartes graphiques\n/info load — charge et durée de fonctionnement\n/info temp — température du processeur\n/info llm — état et modèles configurés"
 }
 
 // infoLoad reports the three load averages and how long the machine has been up.

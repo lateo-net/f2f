@@ -74,6 +74,7 @@ type Server struct {
 	ollamaDecisionModel    string         // reserved model tag; decision-model behavior is not implemented yet
 	botMemory              map[string][]string
 	botEpoch               map[string]uint64 // bumps on /clear so an in-flight reply cannot restore that peer
+	botNotice              map[string]string // context warning for the reply about to be returned
 	store                  *storage.Store
 	metrics                *storage.MetricsStore
 	modLevel               string
@@ -152,6 +153,7 @@ func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, bloc
 		ollamaExpert:           expert,
 		ollamaExpertModel:      strings.TrimSpace(ollamaExpertModel),
 		botMemory:              make(map[string][]string),
+		botNotice:              make(map[string]string),
 		store:                  store,
 		metrics:                metrics,
 		modLevel:               modLevel,

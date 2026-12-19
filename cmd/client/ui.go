@@ -197,13 +197,14 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		peers[cid] = out
 	}
 
+	now := time.Now()
 	downs := make([]*Download, 0, len(c.downloads))
 	for _, d := range c.downloads {
-		downs = append(downs, d)
+		downs = append(downs, transferForUI(d, now))
 	}
 	ups := make([]*Download, 0, len(c.uploads))
 	for _, d := range c.uploads {
-		ups = append(ups, d)
+		ups = append(ups, transferForUI(d, now))
 	}
 	search := c.searchResults["latest"]
 	if search == nil {
@@ -254,7 +255,6 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"git_auto_check":       c.config.GitAutoCheck,
 		"persist_chat_outbox":  c.config.PersistChatOutbox,
 		"git_check":            c.gitCheckNote,
-		"max_file_size":        c.config.MaxFileSize,
 		"max_downloads":        transferSlots(c.config.MaxDownloads, defaultMaxDownloads),
 		"max_uploads":          transferSlots(c.config.MaxUploads, defaultMaxUploads),
 		"upload_mbps":          c.config.UploadMBps,
@@ -411,15 +411,12 @@ func (c *Client) handleSetLanguage(w http.ResponseWriter, r *http.Request) {
 // handleSettings stores local transfer and pending-chat persistence settings.
 // The upload cap is in mebibytes per second. 0 and -1 mean unlimited.
 // Any other value below 1 MiB/s is refused before anything is saved.
-// The private-file cap is a mebibyte count. A negative count, and a count
-// that would overflow the byte size, are refused the same way.
 func (c *Client) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
 	}
 	var req struct {
-		MaxFileMB         *int64   `json:"max_file_mb"`
 		PersistChatOutbox *bool    `json:"persist_chat_outbox"`
 		MaxDownloads      *int     `json:"max_downloads"`
 		MaxUploads        *int     `json:"max_uploads"`
@@ -438,19 +435,7 @@ func (c *Client) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		uploadMBps = stored
 	}
-	var maxFile int64
-	if req.MaxFileMB != nil {
-		stored, ok := storedMaxFileBytes(*req.MaxFileMB)
-		if !ok {
-			http.Error(w, "taille invalide", http.StatusBadRequest)
-			return
-		}
-		maxFile = stored
-	}
 	c.mu.Lock()
-	if req.MaxFileMB != nil {
-		c.config.MaxFileSize = maxFile
-	}
 	if req.PersistChatOutbox != nil {
 		c.config.PersistChatOutbox = *req.PersistChatOutbox
 	}

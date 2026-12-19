@@ -678,9 +678,11 @@ func applyWallReact(msgs []ChatMsg, ts int64, peer, name string, on bool) []Chat
 	return msgs
 }
 
-// mergeWallView keeps the folded chain and the local lines the chain does not show yet.
-// keepUnsent also keeps this client's own posts that were never appended, so a
-// download does not erase a history the server has not stored.
+// mergeWallView keeps the folded chain and this client's own lines the chain does not show yet.
+// A pending line from another peer is left out: it may have arrived on a link
+// opened for another community. keepUnsent also keeps this client's own posts
+// that were never appended, so a download does not erase a history the server
+// has not stored.
 func mergeWallView(folded, local []ChatMsg, self string, keepUnsent bool) []ChatMsg {
 	seen := map[string]bool{}
 	for _, m := range folded {
@@ -692,13 +694,27 @@ func mergeWallView(folded, local []ChatMsg, self string, keepUnsent bool) []Chat
 		if seen[key] {
 			continue
 		}
-		if m.Pending || (keepUnsent && m.From == self && m.Rec == "") {
+		if m.From == self && (m.Pending || (keepUnsent && m.Rec == "")) {
 			m.Pending = true
 			out = append(out, m)
 			seen[key] = true
 		}
 	}
 	return out
+}
+
+// dropForeignPending removes pending lines written by another peer.
+// Those lines were a live copy of a wall frame. A frame received on the wrong
+// community link must not stay on screen after a restart.
+func dropForeignPending(msgs []ChatMsg, self string) []ChatMsg {
+	kept := make([]ChatMsg, 0, len(msgs))
+	for _, m := range msgs {
+		if m.Pending && m.From != self {
+			continue
+		}
+		kept = append(kept, m)
+	}
+	return kept
 }
 
 // wallMsgAt finds a post by author and timestamp, or -1.

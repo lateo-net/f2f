@@ -316,7 +316,7 @@ func (c *Client) messageLoop(sec *session.SecureConn, remotePeer, communityID st
 		for _, dl := range c.downloads {
 			if dl != nil && dl.PeerID == remotePeer && dl.Status == "active" {
 				dl.Status = "interrupted"
-				dl.Speed = 0
+				resetTransferSpeed(dl)
 			}
 		}
 		c.mu.Unlock()

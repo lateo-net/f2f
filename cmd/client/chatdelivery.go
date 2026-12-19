@@ -177,6 +177,15 @@ func (c *Client) retryChatDeliveries() {
 	}
 }
 
+// chatUsesDirectLink reports whether a chat frame for communityID may travel
+// on the current direct link to peerID. A link opened for another community
+// would make the receiver store the frame under that other community.
+// The caller holds c.mu.
+func (c *Client) chatUsesDirectLink(peerID, communityID string) bool {
+	_, linked := c.conns[peerID]
+	return linked && communityID != "" && c.linkCommunity[peerID] == communityID
+}
+
 // sendPendingChatToPeer sends due queue entries to one peer without holding c.mu during network I/O.
 func (c *Client) sendPendingChatToPeer(peerID string) {
 	now := time.Now().Unix()
@@ -190,6 +199,7 @@ func (c *Client) sendPendingChatToPeer(peerID string) {
 		secrets[community.ID] = community.Secret
 	}
 	var due []ChatDelivery
+	var direct []bool
 	for i := range c.chatOutbox {
 		item := &c.chatOutbox[i]
 		if item.PeerID != peerID || (item.LastAttempt != 0 && now-item.LastAttempt < int64(chatDeliveryRetry.Seconds())) {
@@ -209,6 +219,7 @@ func (c *Client) sendPendingChatToPeer(peerID string) {
 		}
 		item.LastAttempt = now
 		due = append(due, *item)
+		direct = append(direct, c.chatUsesDirectLink(peerID, item.CommunityID))
 		changed = true
 		if len(due) >= maxChatDeliveryBatch {
 			break
@@ -220,9 +231,12 @@ func (c *Client) sendPendingChatToPeer(peerID string) {
 			log.Printf("save pending chat messages: %v", err)
 		}
 	}
-	for _, item := range due {
+	for i, item := range due {
 		frame := deliveryFrame(item.ID, item.Payload)
-		if sec != nil {
+		// A frame carries no community id. The receiver stores it under the
+		// community of the session, so a link opened for another community
+		// must not carry this message. The encrypted relay keeps that scope.
+		if sec != nil && direct[i] {
 			if err := sec.WriteMessage(frame); err == nil {
 				continue
 			} else {
@@ -279,6 +293,7 @@ func (c *Client) acceptChatDelivery(from, communityID, id string, payload []byte
 func (c *Client) sendChatDeliveryAck(peerID, communityID, id string) {
 	c.mu.RLock()
 	sec := c.conns[peerID]
+	direct := c.chatUsesDirectLink(peerID, communityID)
 	server := c.config.ServerURL
 	secret := ""
 	for _, community := range c.config.Communities {
@@ -289,7 +304,9 @@ func (c *Client) sendChatDeliveryAck(peerID, communityID, id string) {
 	}
 	c.mu.RUnlock()
 	ack := []byte("DELIVERY_ACK " + id)
-	if sec != nil && sec.WriteMessage(ack) == nil {
+	// The receipt follows the same community as the message. A link opened
+	// for another community would otherwise acknowledge it on that session.
+	if sec != nil && direct && sec.WriteMessage(ack) == nil {
 		return
 	}
 	if secret == "" {
