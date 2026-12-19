@@ -16,7 +16,7 @@ go build -ldflags="-s -w $(bash scripts/version-ldflags.sh)" -o f2f-client ./cmd
 
 `scripts/build.sh` et l’intégration continue gravent la même version (commit, date, `clean` ou `dirty`). Un `go build` ou un `go run` lancé dans le dépôt la lit dans git au démarrage. Un binaire copié hors du dépôt sans ces options journalise `unknown unknown unknown`. Après une présence acceptée, le client écrit une fois la version du serveur (`server version`).
 
-La mise à jour depuis un dépôt git déclaré est expérimentale et désactivée dans les paramètres. Le détail est dans le guide utilisateur.
+La mise à jour depuis un dépôt git déclaré est expérimentale. Dans les paramètres, **Enregistrer** garde l’adresse et la branche. L’installation automatique dépend de la vérification automatique. Le détail est dans le guide utilisateur.
 
 ## Lancement
 

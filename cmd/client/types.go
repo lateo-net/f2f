@@ -65,6 +65,7 @@ type Config struct {
 	GitRemote         string            `json:"git_remote,omitempty"`
 	GitBranch         string            `json:"git_branch,omitempty"`
 	GitAutoCheck      bool              `json:"git_auto_check,omitempty"`
+	GitAutoInstall    bool              `json:"git_auto_install,omitempty"`
 	PersistChatOutbox bool              `json:"persist_chat_outbox,omitempty"`
 	MaxDownloads      int               `json:"max_downloads,omitempty"`  // 0 means defaultMaxDownloads
 	MaxUploads        int               `json:"max_uploads,omitempty"`    // 0 means defaultMaxUploads
@@ -130,6 +131,9 @@ type Client struct {
 	lastGitUpdate   time.Time
 	lastGitCheck    time.Time
 	gitCheckNote    string
+	gitCheckStatus  string
+	gitInstallAt    time.Time
+	gitInstallRetry bool
 	gitAutoWake     chan struct{}
 	peerScores      map[string]int64
 	rateGlobal      *rate.Limiter

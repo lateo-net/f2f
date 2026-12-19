@@ -104,6 +104,9 @@ func (c *Client) loadConfig() error {
 		cfg.RecentPeers = make(map[string]string)
 	}
 	cfg.GitRemote = gitRemoteOrDefault(cfg.GitRemote)
+	if !cfg.GitAutoCheck {
+		cfg.GitAutoInstall = false
+	}
 	// -1 in a hand-edited file means unlimited, the same as an empty value.
 	// A value above the settings ceiling is cut so the limiter can be built.
 	if cfg.UploadMBps < 0 {
@@ -196,6 +199,10 @@ func (c *Client) logStartupConfig() {
 	if cfg.GitAutoCheck {
 		auto = "on"
 	}
+	install := "off"
+	if cfg.GitAutoInstall {
+		install = "on"
+	}
 	shareDL := "off"
 	if cfg.ShareDownloads {
 		shareDL = "on"
@@ -244,7 +251,7 @@ func (c *Client) logStartupConfig() {
 	log.Printf("[config] upload rate %s", formatRate(uploadBytesPerSecond(cfg)))
 	log.Printf("[config] index poll %ds", poll)
 	log.Printf("[config] index %s", index)
-	log.Printf("[config] git %s branch %s auto %s", cfg.GitRemote, branch, auto)
+	log.Printf("[config] git %s branch %s auto %s install %s", cfg.GitRemote, branch, auto, install)
 	log.Println(strings.Repeat("=", len(configBanner)))
 }
 

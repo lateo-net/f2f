@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -23,18 +26,19 @@ import (
 )
 
 const (
-	gitRemoteName    = "f2f-update"
-	defaultGitRemote = "https://github.com/lateo-net/f2f.git"
-	gitUpdateGap     = 2 * time.Minute
-	gitFetchTimeout  = 2 * time.Minute
-	gitBuildTimeout  = 3 * time.Minute
-	gitAutoFirst     = time.Minute
-	gitAutoInterval  = 6 * time.Hour
-	maxGitRemoteLen  = 300
-	maxGitBranchLen  = 80
-	maxGitOutput     = 400
-	maxGitSubject    = 120
-	gitCheckRef      = "refs/f2f-check/tip"
+	gitRemoteName     = "f2f-update"
+	defaultGitRemote  = "https://github.com/lateo-net/f2f.git"
+	gitUpdateGap      = 2 * time.Minute
+	gitFetchTimeout   = 2 * time.Minute
+	gitBuildTimeout   = 3 * time.Minute
+	gitAutoFirst      = time.Minute
+	gitAutoInterval   = 6 * time.Hour
+	gitAutoInstallMax = 24 * time.Hour
+	maxGitRemoteLen   = 300
+	maxGitBranchLen   = 80
+	maxGitOutput      = 400
+	maxGitSubject     = 120
+	gitCheckRef       = "refs/f2f-check/tip"
 )
 
 // gitUpdateMu allows a single update at a time. A second request is refused
@@ -45,9 +49,12 @@ var gitUpdateMu sync.Mutex
 // checkout can be simulated without walking into this repository.
 var gitRootLookup = findGitRoot
 
-// handleGitUpdate reads the declared remote and runs one fast-forward.
-// The settings form that posts here is disabled; the handler stays so the
-// same path works once that form is enabled.
+// gitInstallDelay is the wait before an automatic install. Tests replace it
+// so a pull can be scheduled without waiting up to a day.
+var gitInstallDelay = randomGitInstallDelay
+
+// handleGitUpdate stores the repository and branch typed in the settings form.
+// It does not fetch, merge, or rebuild.
 func (c *Client) handleGitUpdate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -61,18 +68,41 @@ func (c *Client) handleGitUpdate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
-	msg, err := c.updateFromDeclaredGit(req.Remote, req.Branch)
-	if err != nil {
+	if err := c.saveDeclaredGit(req.Remote, req.Branch); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	w.Write([]byte(msg))
+	w.WriteHeader(http.StatusNoContent)
 }
 
-// updateFromDeclaredGit stores the declared remote, then fast-forwards the
-// local checkout. One update runs at a time, and a new one waits two minutes,
-// including when git itself fails. The remote is saved even when this process
-// has no local checkout. The page does not call this while the form is disabled.
+// saveDeclaredGit stores the declared remote and branch.
+// A later automatic check uses these values. The checkout is left untouched.
+func (c *Client) saveDeclaredGit(remote, branch string) error {
+	remote, err := cleanGitRemote(remote, false)
+	if err != nil {
+		return err
+	}
+	branch, err = cleanGitBranch(branch)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.config.GitRemote = remote
+	c.config.GitBranch = branch
+	checkOn := c.config.GitAutoCheck
+	c.mu.Unlock()
+	if err := c.saveConfig(); err != nil {
+		return err
+	}
+	if checkOn {
+		c.wakeGitAuto()
+	}
+	return nil
+}
+
+// updateFromDeclaredGit fast-forwards the local checkout from the declared remote.
+// One update runs at a time, and a new one waits two minutes, including when git itself fails.
+// The settings button no longer calls this: only the automatic install does.
 func (c *Client) updateFromDeclaredGit(remote, branch string) (string, error) {
 	remote, err := cleanGitRemote(remote, false)
 	if err != nil {
@@ -92,13 +122,8 @@ func (c *Client) updateFromDeclaredGit(remote, branch string) (string, error) {
 		c.mu.Unlock()
 		return "", errors.New("mise à jour trop rapprochée")
 	}
-	c.config.GitRemote = remote
-	c.config.GitBranch = branch
 	c.lastGitUpdate = time.Now()
 	c.mu.Unlock()
-	if err := c.saveConfig(); err != nil {
-		return "", err
-	}
 
 	root, err := gitRootLookup()
 	if err != nil {
@@ -427,36 +452,61 @@ func maybeRebuildClient(root string) (string, error) {
 	return "sources mises à jour et binaire reconstruit. Redémarre le client.", nil
 }
 
-// handleGitAuto stores the automatic-check flag. The default is off.
-// Turning it on wakes the background loop; the HTTP call does not contact git.
+// handleGitAuto stores the automatic-check and automatic-install flags.
+// Install stays off unless the check is on. The HTTP call does not contact git.
 func (c *Client) handleGitAuto(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
 	}
 	var req struct {
-		Enabled bool `json:"enabled"`
+		Enabled *bool `json:"enabled"`
+		Install *bool `json:"install"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 256)).Decode(&req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
-	if err := c.setGitAutoCheck(req.Enabled); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	if req.Enabled == nil && req.Install == nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	if err := c.setGitAuto(req.Enabled, req.Install); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// setGitAutoCheck persists the checkbox. A failed save restores the previous value.
-func (c *Client) setGitAutoCheck(on bool) error {
+// setGitAuto persists the check and install flags.
+// Turning the check off also turns install off. Turning install on while the
+// check is off is refused. A failed save restores the previous values.
+func (c *Client) setGitAuto(check, install *bool) error {
 	c.mu.Lock()
-	prev := c.config.GitAutoCheck
-	c.config.GitAutoCheck = on
+	prevCheck, prevInstall := c.config.GitAutoCheck, c.config.GitAutoInstall
+	if check != nil {
+		c.config.GitAutoCheck = *check
+	}
+	if install != nil {
+		c.config.GitAutoInstall = *install
+	}
+	if !c.config.GitAutoCheck {
+		c.config.GitAutoInstall = false
+		c.gitInstallAt = time.Time{}
+		c.gitInstallRetry = false
+	}
+	if install != nil && *install && !c.config.GitAutoCheck {
+		c.config.GitAutoCheck = prevCheck
+		c.config.GitAutoInstall = prevInstall
+		c.mu.Unlock()
+		return errors.New("l'installation automatique demande la vérification automatique")
+	}
+	on := c.config.GitAutoCheck
 	c.mu.Unlock()
 	if err := c.saveConfig(); err != nil {
 		c.mu.Lock()
-		c.config.GitAutoCheck = prev
+		c.config.GitAutoCheck = prevCheck
+		c.config.GitAutoInstall = prevInstall
 		c.mu.Unlock()
 		return err
 	}
@@ -464,6 +514,12 @@ func (c *Client) setGitAutoCheck(on bool) error {
 		c.wakeGitAuto()
 	}
 	return nil
+}
+
+// setGitAutoCheck persists the automatic-check flag and leaves install unchanged
+// unless the check is turned off.
+func (c *Client) setGitAutoCheck(on bool) error {
+	return c.setGitAuto(&on, nil)
 }
 
 // wakeGitAuto asks the background loop to compare the declared repository.
@@ -479,30 +535,66 @@ func (c *Client) wakeGitAuto() {
 }
 
 // gitAutoLoop compares the declared branch with the local HEAD while the
-// checkbox is on. The first look waits a minute so startup stays free, then
-// at most every six hours. It never merges and never rebuilds.
+// check box is on. The first look waits a minute so startup stays free, then
+// at most every six hours. A status change can schedule a fast-forward within
+// the following 24 hours when automatic install is on.
 func (c *Client) gitAutoLoop() {
-	timer := time.NewTimer(gitAutoFirst)
-	defer timer.Stop()
+	checkTimer := time.NewTimer(gitAutoFirst)
+	defer checkTimer.Stop()
+	installTimer := time.NewTimer(gitAutoInstallMax)
+	if !installTimer.Stop() {
+		select {
+		case <-installTimer.C:
+		default:
+		}
+	}
+	defer installTimer.Stop()
 	for {
 		select {
-		case <-timer.C:
+		case <-checkTimer.C:
+			c.runGitCheck()
+			checkTimer.Reset(gitAutoInterval)
 		case <-c.gitAutoWake:
-			if !timer.Stop() {
+			if !checkTimer.Stop() {
 				select {
-				case <-timer.C:
+				case <-checkTimer.C:
 				default:
 				}
 			}
+			c.runGitCheck()
+			checkTimer.Reset(gitAutoInterval)
+		case <-installTimer.C:
+			c.runGitAutoInstall()
 		}
-		c.runGitCheck()
-		timer.Reset(gitAutoInterval)
+		c.armGitInstall(installTimer)
 	}
+}
+
+// armGitInstall points the install timer at the scheduled pull, or stops it.
+func (c *Client) armGitInstall(timer *time.Timer) {
+	c.mu.Lock()
+	due := c.gitInstallAt
+	c.mu.Unlock()
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	if due.IsZero() {
+		return
+	}
+	wait := time.Until(due)
+	if wait < 0 {
+		wait = 0
+	}
+	timer.Reset(wait)
 }
 
 // runGitCheck reports whether the declared branch tip differs from HEAD.
 // It does nothing while the checkbox is off, skips a second check inside two
-// minutes, and leaves the worktree untouched.
+// minutes, and leaves the worktree untouched. A changed result can schedule
+// an automatic install.
 func (c *Client) runGitCheck() {
 	c.mu.RLock()
 	on := c.config.GitAutoCheck
@@ -511,7 +603,11 @@ func (c *Client) runGitCheck() {
 	lang := c.config.Language
 	tooSoon := !c.lastGitCheck.IsZero() && time.Since(c.lastGitCheck) < gitUpdateGap
 	c.mu.RUnlock()
-	if !on || tooSoon {
+	if !on {
+		c.clearGitInstall()
+		return
+	}
+	if tooSoon {
 		return
 	}
 	if strings.TrimSpace(remote) == "" {
@@ -525,7 +621,87 @@ func (c *Client) runGitCheck() {
 	c.mu.Lock()
 	c.lastGitCheck = time.Now()
 	c.mu.Unlock()
-	c.setGitCheck(checkDeclaredGit(lang, remote, branch))
+	tip, err := compareDeclaredGit(remote, branch)
+	if err != nil {
+		c.setGitCheck(err.Error())
+		return
+	}
+	c.setGitCheck(formatGitCheck(lang, tip))
+	c.noteGitCheckStatus(tip)
+}
+
+// noteGitCheckStatus schedules a pull when the check result changes and the
+// local branch is strictly behind. A later check retries only after a failed install.
+func (c *Client) noteGitCheckStatus(tip gitTip) {
+	key := gitCheckKey(tip)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	changed := c.gitCheckStatus != key
+	c.gitCheckStatus = key
+	behind := tip.Behind > 0 && tip.Ahead == 0
+	if !c.config.GitAutoCheck || !c.config.GitAutoInstall || !behind {
+		c.gitInstallAt = time.Time{}
+		c.gitInstallRetry = false
+		return
+	}
+	if !changed && !c.gitInstallRetry {
+		return
+	}
+	if !c.gitInstallAt.IsZero() && time.Now().Before(c.gitInstallAt) {
+		return
+	}
+	c.gitInstallAt = time.Now().Add(gitInstallDelay())
+	c.gitInstallRetry = false
+}
+
+// gitCheckKey is the status compared from one check to the next.
+func gitCheckKey(tip gitTip) string {
+	return fmt.Sprintf("%d/%d/%s/%s", tip.Ahead, tip.Behind, tip.Local, tip.Remote)
+}
+
+// clearGitInstall drops a pending automatic pull.
+func (c *Client) clearGitInstall() {
+	c.mu.Lock()
+	c.gitInstallAt = time.Time{}
+	c.gitInstallRetry = false
+	c.mu.Unlock()
+}
+
+// runGitAutoInstall fast-forwards the declared branch when the scheduled time
+// has come and both automatic options are still on.
+func (c *Client) runGitAutoInstall() {
+	c.mu.Lock()
+	due := c.gitInstallAt
+	checkOn := c.config.GitAutoCheck
+	installOn := c.config.GitAutoInstall
+	remote := c.config.GitRemote
+	branch := c.config.GitBranch
+	c.mu.Unlock()
+	if due.IsZero() || time.Now().Before(due) || !checkOn || !installOn {
+		return
+	}
+	c.clearGitInstall()
+	msg, err := c.updateFromDeclaredGit(remote, branch)
+	if err != nil {
+		log.Printf("git auto install: %v", err)
+		c.setGitCheck(err.Error())
+		c.mu.Lock()
+		c.gitInstallRetry = true
+		c.mu.Unlock()
+		return
+	}
+	log.Printf("git auto install: %s", msg)
+	c.setGitCheck(msg)
+}
+
+// randomGitInstallDelay picks a wait inside the 24 hours that follow a status change.
+func randomGitInstallDelay() time.Duration {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return gitAutoInstallMax
+	}
+	n := binary.BigEndian.Uint64(b[:])
+	return time.Duration(n % uint64(gitAutoInstallMax+1))
 }
 
 // setGitCheck keeps the last comparison note for the settings page.
@@ -545,21 +721,26 @@ type gitTip struct {
 	Remote string
 }
 
-// checkDeclaredGit compares the declared branch with HEAD and does not write the checkout.
-func checkDeclaredGit(lang, remote, branch string) string {
+// compareDeclaredGit compares the declared branch with HEAD and does not write the checkout.
+func compareDeclaredGit(remote, branch string) (gitTip, error) {
 	remote, err := cleanGitRemote(remote, false)
 	if err != nil {
-		return err.Error()
+		return gitTip{}, err
 	}
 	branch, err = cleanGitBranch(branch)
 	if err != nil {
-		return err.Error()
+		return gitTip{}, err
 	}
 	root, err := gitRootLookup()
 	if err != nil {
-		return err.Error()
+		return gitTip{}, err
 	}
-	tip, err := compareGit(root, remote, branch, false)
+	return compareGit(root, remote, branch, false)
+}
+
+// checkDeclaredGit compares the declared branch with HEAD and does not write the checkout.
+func checkDeclaredGit(lang, remote, branch string) string {
+	tip, err := compareDeclaredGit(remote, branch)
 	if err != nil {
 		return err.Error()
 	}

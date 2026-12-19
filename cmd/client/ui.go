@@ -253,6 +253,7 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"download_dir":         c.config.DownloadDir,
 		"share_downloads":      c.config.ShareDownloads,
 		"git_auto_check":       c.config.GitAutoCheck,
+		"git_auto_install":     c.config.GitAutoInstall,
 		"persist_chat_outbox":  c.config.PersistChatOutbox,
 		"git_check":            c.gitCheckNote,
 		"max_downloads":        transferSlots(c.config.MaxDownloads, defaultMaxDownloads),

@@ -517,15 +517,14 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
     <summary><span data-t="git_title"></span> <button type="button" class="info" data-tip-key="git_help">i</button></summary>
     <div class="dropdown-body">
       <label><input type="checkbox" id="git-auto"> <span data-t="git_auto"></span> <button type="button" class="info" data-tip-key="git_auto_help">i</button></label>
+      <label><input type="checkbox" id="git-auto-install" disabled> <span data-t="git_auto_install"></span> <button type="button" class="info" data-tip-key="git_auto_install_help">i</button></label>
       <p id="git-status" class="help"></p>
       <p><span data-t="git_remote_label"></span> <button type="button" class="info" data-tip-key="git_remote_help">i</button></p>
-      <fieldset class="soon" disabled>
-        <form id="form-git">
-          <input id="git-remote" name="remote" data-ph="git_remote_ph" value="https://github.com/lateo-net/f2f.git" disabled style="width:min(100%,360px)">
-          <input id="git-branch" name="branch" data-ph="git_branch_ph" disabled style="width:min(100%,160px)">
-          <button disabled data-t="git_update"></button>
-        </form>
-      </fieldset>
+      <form id="form-git">
+        <input id="git-remote" name="remote" data-ph="git_remote_ph" value="https://github.com/lateo-net/f2f.git" style="width:min(100%,360px)">
+        <input id="git-branch" name="branch" data-ph="git_branch_ph" style="width:min(100%,160px)">
+        <button data-t="git_update"></button>
+      </form>
     </div>
   </details>
 </section>
@@ -2261,6 +2260,11 @@ function paintSettings() {
   if (gitBranch && document.activeElement !== gitBranch) gitBranch.value = state.git_branch || '';
   var gitAuto = document.getElementById('git-auto');
   if (gitAuto && document.activeElement !== gitAuto) gitAuto.checked = !!state.git_auto_check;
+  var gitInstall = document.getElementById('git-auto-install');
+  if (gitInstall && document.activeElement !== gitInstall) {
+    gitInstall.checked = !!state.git_auto_install && !!state.git_auto_check;
+    gitInstall.disabled = !state.git_auto_check;
+  }
   var gitNote = document.getElementById('git-status');
   if (gitNote) gitNote.textContent = state.git_check || '';
   var dlCurrent = document.getElementById('dl-current');
@@ -2775,16 +2779,29 @@ document.getElementById('form-server').addEventListener('submit', function (ev) 
 });
 document.getElementById('git-auto').addEventListener('change', function () {
   var box = this;
-  postJSON('/git-auto', {enabled: box.checked}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { box.checked = !box.checked; notice(e.message); });
+  var install = document.getElementById('git-auto-install');
+  if (install) {
+    install.disabled = !box.checked;
+    if (!box.checked) install.checked = false;
+  }
+  postJSON('/git-auto', {enabled: box.checked}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { box.checked = !box.checked; if (install) { install.disabled = !box.checked; } notice(e.message); });
+});
+document.getElementById('git-auto-install').addEventListener('change', function () {
+  var box = this;
+  var check = document.getElementById('git-auto');
+  if (!check || !check.checked) {
+    box.checked = false;
+    box.disabled = true;
+    return;
+  }
+  postJSON('/git-auto', {install: box.checked}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { box.checked = !box.checked; notice(e.message); });
 });
 document.getElementById('form-git').addEventListener('submit', function (ev) {
   ev.preventDefault();
-  var note = document.getElementById('git-status');
-  postJSON('/git-update', {remote: document.getElementById('git-remote').value, branch: document.getElementById('git-branch').value}).then(function (t) {
-    if (note) note.textContent = t || '';
-    notice(t || T.saved, 'ok');
+  postJSON('/git-update', {remote: document.getElementById('git-remote').value, branch: document.getElementById('git-branch').value}).then(function () {
+    notice(T.saved, 'ok');
     tick();
-  }).catch(function (e) { if (note) note.textContent = e.message; notice(e.message); });
+  }).catch(function (e) { notice(e.message); });
 });
 function field(form, name) { return form.elements.namedItem(name).value; }
 document.getElementById('lang').addEventListener('change', function () {

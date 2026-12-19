@@ -92,7 +92,7 @@ Légende :
 ## À faire — Commun / futur
 
 - [ ] Améliorer la gestion de la perte de connexion à Ollama
-- [~] Mécanisme de mise à jour depuis un dépôt git (optionnel, source paramétrable, **expérimental**). Avance rapide et reconstruction du client sont en place. Le bouton des paramètres reste désactivé. La vérification automatique est une case décochée par défaut. Son résultat tient en trois lignes : avance ou retard, puis le dernier message de commit local et celui du dépôt distant.
+- [~] Mécanisme de mise à jour depuis un dépôt git (optionnel, source paramétrable, **expérimental**). **Enregistrer** garde l’adresse et la branche. La vérification automatique est une case décochée par défaut. Son résultat tient en trois lignes : avance ou retard, puis le dernier message de commit local et celui du dépôt distant. **Installer automatiquement** dépend de cette vérification et récupère la branche en avance rapide dans les 24 heures qui suivent un changement du résultat.
 - [~] Backup distribué chiffré (**expérimental**). Offres et demandes en place. Synchronisation et chiffrement à faire.
 - [?] Notifications tray plus riches (nouveau message, etc.)
 - [?] Internationaliser les messages d’erreur. Les textes de l’interface sont dans `fr_FR` / `en_US` ; les erreurs renvoyées par le client et le serveur restent en français en dur.

@@ -209,9 +209,9 @@ La zone correspondante dans **Paramètres** est inactive. Aucun quota ni fichier
 
 ## Mise à jour Git (expérimental)
 
-Dans **Paramètres**, le bouton de mise à jour est désactivé. La case **Vérifier automatiquement**, décochée par défaut, compare le dépôt déclaré à la copie locale au plus toutes les six heures. Elle peut télécharger les objets git manquants pour afficher l’écart, mais ne fusionne pas de changements, ne modifie pas les fichiers de travail et ne reconstruit pas le programme.
+Dans **Paramètres**, **Enregistrer** garde l’adresse du dépôt et la branche. Seules les adresses `https` sont acceptées. La case **Vérifier automatiquement**, décochée par défaut, compare ce dépôt à la copie locale au plus toutes les six heures. Elle peut télécharger les objets git manquants pour afficher l’écart, sans fusionner.
 
-La mise à jour du programme depuis Git n’est donc pas proposée dans l’interface. Pour installer une nouvelle version, remplace le binaire et redémarre le client.
+**Installer automatiquement** n’est disponible que si la vérification automatique est cochée. Après un changement du résultat de cette vérification, et seulement si la copie locale est en retard sans être en avance, le client récupère la branche déclarée dans les 24 heures, en avance rapide seulement. Un dossier modifié ou un historique divergent reste en place. Ensuite, redémarre le client. Tu peux aussi remplacer le binaire toi-même.
 
 ## Mode fallback
 

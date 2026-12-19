@@ -131,7 +131,7 @@ func TestStartupConfigBlock(t *testing.T) {
 		"[config] rate limit global off",
 		"[config] index poll 480s",
 		"[config] index running",
-		"[config] git " + defaultGitRemote + " branch main auto off",
+		"[config] git " + defaultGitRemote + " branch main auto off install off",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in %q", want, got)

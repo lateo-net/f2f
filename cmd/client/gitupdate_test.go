@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -165,9 +166,8 @@ func TestDeclaredGitSavedWithoutCheckout(t *testing.T) {
 	if _, err := c.updateFromDeclaredGit("file:///tmp/x", "main"); err == nil || err.Error() != "dépôt git refusé" {
 		t.Fatal(err)
 	}
-	msg, err := c.updateFromDeclaredGit("https://example.com/f2f.git", "")
-	if msg != "" || err == nil || err.Error() != "dépôt local introuvable" {
-		t.Fatalf("msg=%q err=%v", msg, err)
+	if err := c.saveDeclaredGit("https://example.com/f2f.git", ""); err != nil {
+		t.Fatal(err)
 	}
 	again, err := NewClient()
 	if err != nil {
@@ -179,7 +179,11 @@ func TestDeclaredGitSavedWithoutCheckout(t *testing.T) {
 	if again.config.GitRemote != "https://example.com/f2f.git" || again.config.GitBranch != "main" {
 		t.Fatalf("remote %q branch %q", again.config.GitRemote, again.config.GitBranch)
 	}
-	if _, err := c.updateFromDeclaredGit("https://example.com/other.git", "dev"); err == nil || err.Error() != "mise à jour trop rapprochée" {
+	msg, err := c.updateFromDeclaredGit("https://example.com/f2f.git", "main")
+	if msg != "" || err == nil || err.Error() != "dépôt local introuvable" {
+		t.Fatalf("msg=%q err=%v", msg, err)
+	}
+	if _, err := c.updateFromDeclaredGit("https://example.com/f2f.git", "main"); err == nil || err.Error() != "mise à jour trop rapprochée" {
 		t.Fatal(err)
 	}
 }
@@ -331,6 +335,106 @@ func TestGitAutoCheckOffByDefault(t *testing.T) {
 	}
 	if third.config.GitAutoCheck {
 		t.Fatal("checkbox stayed on")
+	}
+}
+
+// TestGitAutoInstallDependsOnCheck keeps install off unless automatic check is on.
+func TestGitAutoInstallDependsOnCheck(t *testing.T) {
+	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
+	c, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.config.GitAutoInstall {
+		t.Fatal("automatic install should be off")
+	}
+	on := true
+	if err := c.setGitAuto(nil, &on); err == nil || err.Error() != "l'installation automatique demande la vérification automatique" {
+		t.Fatalf("install without check: %v", err)
+	}
+	if err := c.setGitAutoCheck(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.setGitAuto(nil, &on); err != nil {
+		t.Fatal(err)
+	}
+	if !c.config.GitAutoInstall {
+		t.Fatal("install was not saved")
+	}
+	if err := c.setGitAutoCheck(false); err != nil {
+		t.Fatal(err)
+	}
+	if c.config.GitAutoCheck || c.config.GitAutoInstall {
+		t.Fatal("turning the check off should turn install off")
+	}
+	again, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := again.loadConfig(); err != nil {
+		t.Fatal(err)
+	}
+	if again.config.GitAutoInstall {
+		t.Fatal("install stayed on after reload")
+	}
+}
+
+// TestGitCheckChangeSchedulesInstall waits up to 24 hours after the check status changes.
+func TestGitCheckChangeSchedulesInstall(t *testing.T) {
+	prev := gitInstallDelay
+	gitInstallDelay = func() time.Duration { return 3 * time.Hour }
+	t.Cleanup(func() { gitInstallDelay = prev })
+
+	c := &Client{config: Config{GitAutoCheck: true, GitAutoInstall: true}}
+	c.noteGitCheckStatus(gitTip{Behind: 1, Local: "v1", Remote: "v2"})
+	if c.gitInstallAt.IsZero() {
+		t.Fatal("a new behind status should schedule an install")
+	}
+	wait := time.Until(c.gitInstallAt)
+	if wait < 2*time.Hour || wait > 3*time.Hour+time.Minute {
+		t.Fatalf("wait %s", wait)
+	}
+	due := c.gitInstallAt
+	c.noteGitCheckStatus(gitTip{Behind: 1, Local: "v1", Remote: "v2"})
+	if !c.gitInstallAt.Equal(due) {
+		t.Fatal("an unchanged status should keep the same schedule")
+	}
+	c.noteGitCheckStatus(gitTip{Local: "v2", Remote: "v2"})
+	if !c.gitInstallAt.IsZero() {
+		t.Fatal("an up-to-date status should cancel the install")
+	}
+	c.config.GitAutoInstall = false
+	c.noteGitCheckStatus(gitTip{Behind: 2, Local: "v2", Remote: "v3"})
+	if !c.gitInstallAt.IsZero() {
+		t.Fatal("install stays off when the box is off")
+	}
+	if d := randomGitInstallDelay(); d < 0 || d > gitAutoInstallMax {
+		t.Fatalf("delay %s", d)
+	}
+}
+
+// TestGitSettingsFormSavesOnly checks the settings markup: save, and install under check.
+func TestGitSettingsFormSavesOnly(t *testing.T) {
+	for _, needle := range []string{
+		`id="git-auto-install"`,
+		`data-t="git_auto_install"`,
+		`data-t="git_update"`,
+		`id="form-git"`,
+	} {
+		if !strings.Contains(homePage, needle) {
+			t.Fatalf("missing %s", needle)
+		}
+	}
+	if strings.Contains(homePage, `id="git-remote" name="remote" data-ph="git_remote_ph" value="https://github.com/lateo-net/f2f.git" disabled`) {
+		t.Fatal("the repository field should be editable")
+	}
+	if strings.Contains(homePage, `<button disabled data-t="git_update">`) {
+		t.Fatal("the save button should be enabled")
+	}
+	check := strings.Index(homePage, `id="git-auto"`)
+	install := strings.Index(homePage, `id="git-auto-install"`)
+	if check < 0 || install < check {
+		t.Fatal("install should sit under the automatic check")
 	}
 }
 
