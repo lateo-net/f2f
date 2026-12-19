@@ -98,9 +98,12 @@ Depuis ta machine :
 
 ```bash
 curl -si https://le-domaine/f2f/health
+python3 examples/shared-hosting/debug_wsgi.py https://le-domaine/f2f
 ```
 
 Une réponse en `text/plain` est le wrapper. `ok` vient de `f2f-server`. Une page HTML `Passenger error` est Apache, avant Python. Le corps utile d’une erreur du wrapper est la même phrase que la ligne `gateway:` du journal.
+
+Le script sonde aussi `GET /v1/info`, la vérification HTTP réellement utilisée au démarrage par le client, puis envoie `{}` à `POST /v1/presence`. La réponse attendue est `400 bad public key` : elle confirme que le corps traverse le wrapper sans créer de présence (une entrée de rejet peut apparaître dans le journal). Une page HTML, un `404`, ou du JSON absent sur `/v1/info` indique que la route publique ou son préfixe n’est pas transmis comme prévu. Lance le script depuis la machine où le client échoue. Si les trois tests HTTP passent, vérifie ensuite les ports P2P entrants : ce script ne teste pas leur accessibilité.
 
 Piège. Un wrapper qui lit le corps quand `Content-Length` est absent ne revient pas : Passenger ne ferme pas l’entrée d’un `GET /health`. Le `curl` reste ouvert jusqu’au délai du proxy (8 minutes). Pendant ce temps, les `POST` du client, qui ont une taille, passent et peuvent recevoir `429`. Interromps le `curl` et dépose le wrapper corrigé.
 
