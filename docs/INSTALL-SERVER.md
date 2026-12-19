@@ -17,6 +17,8 @@ sudo cp f2f-server /usr/local/bin/
 
 `scripts/build.sh` et l’intégration continue gravent la même version. Un `go build` ou un `go run` lancé dans le dépôt la lit dans git au démarrage. Un binaire copié hors du dépôt sans ces options journalise `unknown unknown unknown`.
 
+Pour diagnostiquer les requêtes HTTP, démarre temporairement le serveur avec `-debug` (en conservant les mêmes arguments `-config` et variables d’environnement), ou définis `F2F_DEBUG=1`. Le journal indique méthode, chemin sans query string, statut et durée; les jetons de hook dans les chemins sont masqués. Désactive ce mode après le diagnostic.
+
 ## Utilisateur et répertoires
 
 ```bash

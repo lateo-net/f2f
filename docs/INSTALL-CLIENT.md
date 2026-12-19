@@ -27,6 +27,9 @@ La mise à jour depuis un dépôt git déclaré est expérimentale. Dans les par
 # Daemon. Sous Windows et macOS, une icône apparaît dans la zone de notification.
 ./f2f-client -daemon
 
+# Diagnostics HTTP vers le serveur (sonde /v1/info et dépôts d’index)
+./f2f-client -debug
+
 # Rejoindre une communauté au démarrage
 ./f2f-client -daemon "amis" "supersecret"
 ```
@@ -38,6 +41,7 @@ La mise à jour depuis un dépôt git déclaré est expérimentale. Dans les par
 - Au démarrage, la configuration effective forme un bloc entre deux rangées de `=`. Chaque ligne commence par `[config]` : dossier, serveur, écoute pair-à-pair, identité, langue, apparence, communautés (nom et identifiant court, sans le secret), partages, téléchargements, limites, index, dépôt Git. Le secret, la clé privée, le jeton de l’interface et l’image d’avatar n’y figurent pas.
 - Avant d’écouter, le client lit `GET /v1/info`. Si le serveur publie `client_ports`, le port pair-à-pair est choisi dans ces plages. Le port `1337` de l’interface locale ne change pas. Si le serveur est injoignable, l’écoute habituelle est conservée, puis le port est corrigé lorsque les plages deviennent connues.
 - Config : `f2f-config.json` dans le dossier de configuration du compte, créé au premier lancement
+- `-debug` ajoute les durées et statuts HTTP au journal. Les refus d’index affichent aussi un extrait borné de la réponse, sans journaliser l’index lui-même.
 
 `go run` place son binaire dans un dossier temporaire différent à chaque démarrage. La configuration n’y est plus écrite : un redémarrage conserverait sinon ni les communautés, ni les partages, ni l’identité du pair.
 

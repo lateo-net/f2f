@@ -26,6 +26,7 @@ func (c *Client) probeServer() {
 
 	ok := false
 	detail := ""
+	probeStatus := "request failed"
 	review := false
 	var latency time.Duration
 	started := time.Now()
@@ -34,9 +35,12 @@ func (c *Client) probeServer() {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw+"/v1/info", nil)
 	if err != nil {
 		detail = err.Error()
+		latency = time.Since(started)
 	} else if resp, err := httpClient.Do(req); err != nil {
 		detail = err.Error()
+		latency = time.Since(started)
 	} else {
+		probeStatus = resp.Status
 		ok = resp.StatusCode >= 200 && resp.StatusCode < 300
 		if ok {
 			var info struct {
@@ -67,15 +71,16 @@ func (c *Client) probeServer() {
 			c.ollamaExpert = info.OllamaExpert
 			c.filterWords = words
 			c.mu.Unlock()
-			c.noteTerms(raw, info.TermsSHA256)
 			// A body that did not decode leaves the previous port ranges in place.
 			if decodeErr == nil {
 				c.noteClientPorts(info.ClientPorts)
 				c.noteThemeRev(info.ThemesRev)
 			}
 			latency = time.Since(started)
+			c.noteTerms(raw, info.TermsSHA256)
 		} else {
 			detail = resp.Status
+			latency = time.Since(started)
 		}
 		resp.Body.Close()
 	}
@@ -89,8 +94,13 @@ func (c *Client) probeServer() {
 	c.serverLatency = latency
 	c.reviewReported = review
 	c.mu.Unlock()
+	debugHTTPf("GET /v1/info status=%q duration=%s detail=%q", probeStatus, latency.Round(time.Millisecond), detail)
 	if ev := linkEvent(wasChecked, wasOK, ok); ev != "" {
-		log.Printf("%s", ev)
+		if detail == "" {
+			log.Printf("%s: GET /v1/info status=%s (%s)", ev, probeStatus, latency.Round(time.Millisecond))
+		} else {
+			log.Printf("%s: GET /v1/info status=%s (%s): %s", ev, probeStatus, latency.Round(time.Millisecond), detail)
+		}
 	}
 }
 

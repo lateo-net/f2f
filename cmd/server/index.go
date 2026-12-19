@@ -299,6 +299,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	// Uploads have their own budget so a fetch flood and an upload flood do not share it.
 	if r.Method == http.MethodPost {
 		if !s.allowIndexPost(clientIP(r)) {
+			debugHTTPf("POST /v1/index refused reason=source_ip_rate_limit")
 			http.Error(w, "rate limit", http.StatusTooManyRequests)
 			return
 		}
@@ -357,10 +358,12 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !s.allowIndexReplace(req.PeerID, req.CommunityID) {
+			debugHTTPf("POST /v1/index refused reason=peer_community_replace_rate_limit peer=%s community=%s", shortID(req.PeerID), shortID(req.CommunityID))
 			http.Error(w, "rate limit", http.StatusTooManyRequests)
 			return
 		}
 		if code := s.putIndex(c, req.CommunityID, req.PeerID, blob); code != 0 {
+			debugHTTPf("POST /v1/index refused reason=storage_or_capacity status=%d peer=%s community=%s", code, shortID(req.PeerID), shortID(req.CommunityID))
 			http.Error(w, "index refused", code)
 			return
 		}
