@@ -6,7 +6,6 @@ import (
 	"log"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"f2f/internal/client"
@@ -73,7 +72,8 @@ func (c *Client) heartbeatLoop() {
 }
 
 // sendAllPresence tells the server this client is still here.
-// A failed call is not logged: probeServer records connected or disconnected.
+// A failed call is not logged: probeServer records connected or disconnected
+// with the server address.
 // A refresh header on this path is ignored. The heartbeat uses sendPresence
 // so an upload does not start a second upload from its own presence.
 func (c *Client) sendAllPresence() {
@@ -131,12 +131,21 @@ func (c *Client) noteServerVersion(v string) {
 }
 
 // peerEventLoop waits on the server for joins, leaves, and nickname or endpoint changes.
-// A missed stretch of events reloads the full list. A down server pauses two seconds.
+// The wait starts only when /v1/info says the server holds the read. Shared
+// hosting, and an older server that does not publish that flag, leave the
+// read closed: one Python process often serves one request, and a 20-second
+// wait hides the presence probe. One community is polled at a time. A missed
+// stretch of events reloads the full list. A down server pauses two seconds.
+// The heartbeat still reloads the peer list.
 func (c *Client) peerEventLoop() {
 	hc := &http.Client{Timeout: 30 * time.Second}
-	var mu sync.Mutex
 	since := map[string]int64{}
+	next := 0
 	for {
+		if !c.holdsPeerEvents() {
+			time.Sleep(heartbeatInterval)
+			continue
+		}
 		c.mu.RLock()
 		comms := append([]CommunityConfig(nil), c.config.Communities...)
 		server := c.config.ServerURL
@@ -145,41 +154,27 @@ func (c *Client) peerEventLoop() {
 			time.Sleep(2 * time.Second)
 			continue
 		}
-		failed := 0
-		var wg sync.WaitGroup
-		for _, comm := range comms {
-			mu.Lock()
-			cursor := since[comm.ID]
-			mu.Unlock()
-			wg.Add(1)
-			go func(id string, cursor int64) {
-				defer wg.Done()
-				page, err := client.WaitPeerEvents(server, id, cursor, c.identity, hc)
-				if err != nil {
-					mu.Lock()
-					failed++
-					mu.Unlock()
-					return
-				}
-				mu.Lock()
-				if page.Seq >= since[id] {
-					since[id] = page.Seq
-				}
-				mu.Unlock()
-				if page.Reset {
-					c.refreshPeers()
-					return
-				}
-				c.applyPeerEvents(id, page)
-			}(comm.ID, cursor)
+		if next >= len(comms) {
+			next = 0
 		}
-		wg.Wait()
-		mu.Lock()
-		allFailed := failed == len(comms)
-		mu.Unlock()
-		if allFailed {
+		comm := comms[next]
+		next++
+		if comm.ID == "" {
+			continue
+		}
+		page, err := client.WaitPeerEvents(server, comm.ID, since[comm.ID], c.identity, hc)
+		if err != nil {
 			time.Sleep(2 * time.Second)
+			continue
 		}
+		if page.Seq >= since[comm.ID] {
+			since[comm.ID] = page.Seq
+		}
+		if page.Reset {
+			c.refreshPeers()
+			continue
+		}
+		c.applyPeerEvents(comm.ID, page)
 	}
 }
 

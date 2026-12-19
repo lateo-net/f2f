@@ -36,22 +36,44 @@ func TestAcceptSearchQueryRejectsEmptyAndHuge(t *testing.T) {
 }
 
 // TestLinkEventOnlyOnChange checks that a steady heartbeat does not log,
-// and that a change reports connected or disconnected.
+// and that a change reports connected or disconnected with the server address.
 func TestLinkEventOnlyOnChange(t *testing.T) {
-	if got := linkEvent(false, false, true); got != "connected" {
+	local := "http://localhost:8080"
+	hosted := "https://www.lateo.net/f2f"
+	if got := linkEvent(false, false, true, "", local); got != "connected to "+local {
 		t.Fatalf("first success: %q", got)
 	}
-	if got := linkEvent(false, false, false); got != "disconnected" {
+	if got := linkEvent(false, false, false, "", local); got != "disconnected from "+local {
 		t.Fatalf("first failure: %q", got)
 	}
-	if got := linkEvent(true, true, true); got != "" {
+	if got := linkEvent(true, true, true, local, local); got != "" {
 		t.Fatalf("steady link: %q", got)
 	}
-	if got := linkEvent(true, true, false); got != "disconnected" {
+	if got := linkEvent(true, true, false, local, local); got != "disconnected from "+local {
 		t.Fatalf("drop: %q", got)
 	}
-	if got := linkEvent(true, false, true); got != "connected" {
+	if got := linkEvent(true, false, true, local, local); got != "connected to "+local {
 		t.Fatalf("return: %q", got)
+	}
+	if got := linkEvent(true, true, true, local, hosted); got != "connected to "+hosted {
+		t.Fatalf("server switch: %q", got)
+	}
+}
+
+// TestLinkServerDropsSecrets checks that a link log keeps the host and path
+// and leaves out a password, a query, and a line break.
+func TestLinkServerDropsSecrets(t *testing.T) {
+	if got := linkServer("https://user:secret@www.lateo.net/f2f/?x=1#frag"); got != "https://www.lateo.net/f2f" {
+		t.Fatalf("cleaned: %q", got)
+	}
+	if got := linkServer("http://localhost:8080/"); got != "http://localhost:8080" {
+		t.Fatalf("local: %q", got)
+	}
+	if got := linkServer("http://localhost:8080\nconnected"); got != "unknown server" {
+		t.Fatalf("break: %q", got)
+	}
+	if got := linkServer("  "); got != "unknown server" {
+		t.Fatalf("empty: %q", got)
 	}
 }
 

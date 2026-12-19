@@ -50,7 +50,7 @@ func SetCommunityMod(serverURL, communityID, level, prompt string, id *protocol.
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: serverHTTPTimeout}).Do(req)
 	if err != nil {
 		return err
 	}
@@ -84,7 +84,7 @@ func GetCommunityMod(serverURL, communityID string, id *protocol.PeerIdentity) (
 	if err != nil {
 		return out, err
 	}
-	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: serverHTTPTimeout}).Do(req)
 	if err != nil {
 		return out, err
 	}

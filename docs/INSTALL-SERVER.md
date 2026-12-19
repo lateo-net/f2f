@@ -183,7 +183,7 @@ Si `REMOTE_ADDR` est déjà une adresse de visiteur, elle est utilisée telle qu
 
 Limites utiles pour les tests :
 
-- `GET /v1/peer-events` reste ouvert jusqu’à 20 secondes. Une génération experte peut durer 8 minutes. `F2F_PROXY_TIMEOUT` vaut 8 minutes par défaut (au plus 10).
+- Derrière le proxy, `GET /v1/peer-events` répond tout de suite. Sur un serveur dédié, cette lecture reste ouverte jusqu’à 20 secondes. Une génération experte peut durer 8 minutes. `F2F_PROXY_TIMEOUT` vaut 8 minutes par défaut (au plus 10).
 - Le corps d’une requête est plafonné à 32 Mio (`F2F_MAX_BODY`, au plus 64 Mio).
 - Les réponses sont transmises par morceaux. Un hébergeur qui les met en mémoire tampon les délivre d’un bloc, ce qui suffit pour les tests.
 - `auto_bluetack_level1` est laissé à `false` : le téléchargement bloquerait l’ouverture de la socket. On peut l’activer ensuite.
@@ -203,7 +203,7 @@ L’hébergeur réécrit `passenger_wsgi.py`. Laisse sa copie : elle charge `wra
 
 Le dossier doit rester traversable (`711`). Un dossier en `700` produit l’erreur Passenger #2, même sans `Passengerfile.json` : Apache ne peut pas entrer, et Passenger cite ce nom quand même. Les commandes et les autres pièges sont dans [SHARED-HOSTING.md](SHARED-HOSTING.md). Le jeton, le journal et la base restent en `0600` : le serveur web n’a pas besoin de les lire.
 
-Pointe l’application vers ce dossier. Avec Passenger, `htaccess.example` se copie en `.htaccess` (remplace `USER`). Le délai de l’exemple est de 8 minutes, ce qui couvre l’attente des pairs et une génération experte. Le callable WSGI s’appelle `application`. `Passengerfile.json` est facultatif. L’URL publique inclut le préfixe du dossier (`https://le-domaine/f2f`).
+Pointe l’application vers ce dossier. Avec Passenger, `htaccess.example` se copie en `.htaccess` (remplace `USER`) seulement si le panneau ne définit pas déjà l’application. Certains hébergeurs répondent `500` dès que ce fichier fixe `PassengerMaxRequestTime` ou `PassengerMaxPoolSize` : laisse alors ces directives de côté. Le callable WSGI s’appelle `application`. `Passengerfile.json` est facultatif. L’URL publique inclut le préfixe du dossier (`https://le-domaine/f2f`).
 
 Le client f2f utilise cette URL publique comme adresse de serveur, préfixe compris. La tâche suivante remet le binaire en route si l’hébergeur le tue entre deux visites :
 

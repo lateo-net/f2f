@@ -264,6 +264,8 @@ func TestAppearanceSavesOnChange(t *testing.T) {
 		`data-t="template_history"`,
 		`el.hidden = id === 'light' || id === 'dark' || !id`,
 		`function refreshTemplateHistory`,
+		`if (templatesLoading)`,
+		`templatesLoading = true`,
 		`return id + ' ' + when + ' ' + op`,
 		`getElementById('template-id').addEventListener('change'`,
 		`/set-template`,

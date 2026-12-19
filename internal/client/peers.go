@@ -43,7 +43,8 @@ type PeerEventPage struct {
 }
 
 // WaitPeerEvents blocks until the server has a presence change after since, or the request ends.
-// hc should allow at least 30 seconds; the server answers after 20 seconds when nothing changed.
+// hc should allow at least 30 seconds. A dedicated server answers after 20 seconds when nothing changed.
+// Shared hosting answers at once, and the client calls this only when /v1/info says the server holds the read.
 func WaitPeerEvents(serverURL, communityID string, since int64, id *protocol.PeerIdentity, hc *http.Client) (PeerEventPage, error) {
 	if hc == nil {
 		hc = peerEventClient

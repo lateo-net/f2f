@@ -2065,6 +2065,8 @@ function paintSearch() {
 }
 let templateList = [];
 let templatesFor = null;
+let templatesLoading = false;
+let templatesReload = false;
 let templateReplace = {};
 let templateHistory = {};
 let templateReported = {};
@@ -2181,6 +2183,13 @@ async function loadTemplates(force) {
   var url = (state && state.server_url) || '';
   var mark = url + '|' + (state && state.moderator ? '1' : '0');
   if (!force && templatesFor === mark) return;
+  // The two-second refresh must not start another list read while the first
+  // one is still waiting on the server. Each read also asks for theme reports.
+  if (templatesLoading) {
+    if (force) templatesReload = true;
+    return;
+  }
+  templatesLoading = true;
   try {
     var r = await fetch('/templates');
     if (!r.ok) return;
@@ -2198,6 +2207,13 @@ async function loadTemplates(force) {
     paintTemplateSelect();
     paintReports();
   } catch (e) {}
+  finally {
+    templatesLoading = false;
+    if (templatesReload) {
+      templatesReload = false;
+      loadTemplates(true);
+    }
+  }
 }
 function hookLine(c) {
   if (!c.creator) return '';

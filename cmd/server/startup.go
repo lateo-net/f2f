@@ -218,6 +218,9 @@ func main() {
 			log.Fatalf("database directory: %v", err)
 		}
 	}
+	// The configuration block is printed only after SQLite opens. A failed
+	// open would otherwise hide the path that error 14 refused.
+	log.Printf("database %s", cfg.DB)
 
 	var ipWhitelist *blocklist.List
 	if len(cfg.IPWhitelist) > 0 {
@@ -246,6 +249,9 @@ func main() {
 		log.Printf("client ports: ignored %q", entry)
 	}
 	s.clientPorts = ranges
+	// The wrapper is the shared-hosting front. One Python process often
+	// serves one request, so this process must not hold a peer-event read.
+	s.proxyFront = cfg.ProxyToken != ""
 	s.maxClients = cfg.MaxClients
 	if s.maxClients <= 0 {
 		s.maxClients = defaultMaxClients
@@ -371,4 +377,30 @@ func (s *Server) watchOllamaConnector(connector *bot.Connector, stop <-chan stru
 			log.Printf("ollama: not ready (model %s)", connector.Model)
 		}
 	}
+}
+
+// sqlitePathNote explains SQLite error 14, which only says the file could
+// not be opened. The path may be a directory, unreadable, or beside a
+// sidecar that is itself a directory.
+func sqlitePathNote(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return ""
+	}
+	if info, err := os.Stat(abs); err == nil && info.IsDir() {
+		return " (path is a directory)"
+	}
+	if info, err := os.Stat(abs); err == nil && info.Mode().Perm()&0o600 != 0o600 {
+		return " (database file is not readable and writable)"
+	}
+	for _, side := range []string{abs + "-wal", abs + "-shm"} {
+		if info, err := os.Stat(side); err == nil && info.IsDir() {
+			return " (sidecar path is a directory)"
+		}
+	}
+	parent := filepath.Dir(abs)
+	if info, err := os.Stat(parent); err != nil || !info.IsDir() {
+		return " (parent directory is missing)"
+	}
+	return ""
 }

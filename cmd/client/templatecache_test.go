@@ -558,3 +558,72 @@ func TestThemeRevisionRetriesAfterAFailedCatalogRead(t *testing.T) {
 		t.Fatalf("retry lists %d", lists.Load())
 	}
 }
+
+// TestTemplateListWaitsForTheReadAlreadyRunning checks that a second list
+// request does not open another server read while the first is still waiting.
+func TestTemplateListWaitsForTheReadAlreadyRunning(t *testing.T) {
+	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
+	var lists atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/templates" {
+			http.NotFound(w, r)
+			return
+		}
+		if lists.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"templates": []map[string]string{
+				{"id": "light", "name": "light"},
+				{"id": "dark", "name": "dark"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	c := &Client{config: Config{ServerURL: srv.URL}}
+	first := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		c.handleTemplateList(first, httptest.NewRequest(http.MethodGet, "/templates", nil))
+		close(done)
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first list read did not start")
+	}
+	second := httptest.NewRecorder()
+	secondDone := make(chan struct{})
+	go func() {
+		c.handleTemplateList(second, httptest.NewRequest(http.MethodGet, "/templates", nil))
+		close(secondDone)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if lists.Load() != 1 {
+		t.Fatalf("overlapping list reads %d", lists.Load())
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first list read did not finish")
+	}
+	select {
+	case <-secondDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second list read did not finish")
+	}
+	if lists.Load() != 1 {
+		t.Fatalf("server list reads %d", lists.Load())
+	}
+	if first.Code != http.StatusOK || second.Code != http.StatusOK {
+		t.Fatalf("status %d %d", first.Code, second.Code)
+	}
+	if first.Body.String() != second.Body.String() {
+		t.Fatal("the waiting caller should reuse the same list")
+	}
+}

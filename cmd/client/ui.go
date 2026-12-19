@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -19,6 +20,7 @@ import (
 )
 
 // probeServer records whether the configured server answers /v1/info.
+// The wait is serverHTTPTimeout, so a slow public reply still counts as up.
 func (c *Client) probeServer() {
 	c.mu.RLock()
 	raw := strings.TrimRight(c.config.ServerURL, "/")
@@ -30,7 +32,7 @@ func (c *Client) probeServer() {
 	review := false
 	var latency time.Duration
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), serverHTTPTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw+"/v1/info", nil)
 	if err != nil {
@@ -54,6 +56,7 @@ func (c *Client) probeServer() {
 				FilterWords        *bool   `json:"filter_words"`
 				ClientPorts        [][]int `json:"client_ports"`
 				ThemesRev          string  `json:"themes_rev"`
+				PeerEventsHold     bool    `json:"peer_events_hold"`
 			}
 			decodeErr := json.NewDecoder(resp.Body).Decode(&info)
 			review = info.ReviewReported
@@ -75,6 +78,7 @@ func (c *Client) probeServer() {
 			if decodeErr == nil {
 				c.noteClientPorts(info.ClientPorts)
 				c.noteThemeRev(info.ThemesRev)
+				c.notePeerEventsHold(info.PeerEventsHold)
 			}
 			latency = time.Since(started)
 			c.noteTerms(raw, info.TermsSHA256)
@@ -88,14 +92,16 @@ func (c *Client) probeServer() {
 	c.mu.Lock()
 	wasChecked := !c.serverChecked.IsZero()
 	wasOK := c.serverOK
+	wasServer := c.serverLink
 	c.serverOK = ok
 	c.serverDetail = detail
 	c.serverChecked = time.Now()
 	c.serverLatency = latency
 	c.reviewReported = review
+	c.serverLink = raw
 	c.mu.Unlock()
-	debugHTTPf("GET /v1/info status=%q duration=%s detail=%q", probeStatus, latency.Round(time.Millisecond), detail)
-	if ev := linkEvent(wasChecked, wasOK, ok); ev != "" {
+	debugHTTPf("GET /v1/info %s status=%q duration=%s detail=%q", linkServer(raw), probeStatus, latency.Round(time.Millisecond), detail)
+	if ev := linkEvent(wasChecked, wasOK, ok, wasServer, raw); ev != "" {
 		if detail == "" {
 			log.Printf("%s: GET /v1/info status=%s (%s)", ev, probeStatus, latency.Round(time.Millisecond))
 		} else {
@@ -105,15 +111,40 @@ func (c *Client) probeServer() {
 }
 
 // linkEvent is the only heartbeat line: connected or disconnected, and only
-// when the server link changes. An empty string means the logs stay quiet.
-func linkEvent(wasChecked, wasOK, ok bool) string {
-	if wasChecked && wasOK == ok {
+// when the server link or the probed address changes. An empty string means
+// the logs stay quiet. The address is the one this probe used, so a switch
+// between localhost and a public host still names the server.
+func linkEvent(wasChecked, wasOK, ok bool, wasServer, server string) string {
+	if wasChecked && wasOK == ok && wasServer == server {
 		return ""
 	}
+	server = linkServer(server)
 	if ok {
-		return "connected"
+		return "connected to " + server
 	}
-	return "disconnected"
+	return "disconnected from " + server
+}
+
+// linkServer is the server address written in a link log. Userinfo, a query,
+// and a fragment are dropped so a pasted password is not copied into the file.
+// A blank or broken value becomes "unknown server".
+func linkServer(raw string) string {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	if raw == "" || strings.ContainsAny(raw, "\r\n") {
+		return "unknown server"
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "unknown server"
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	out := strings.TrimRight(u.String(), "/")
+	if out == "" {
+		return "unknown server"
+	}
+	return out
 }
 
 // refreshModerator records, for each joined community, whether this client is the creator.
@@ -482,7 +513,7 @@ func (c *Client) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 	c.mu.RLock()
 	server := strings.TrimRight(c.config.ServerURL, "/")
 	c.mu.RUnlock()
-	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), serverHTTPTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server+"/v1/info", nil)
 	if err != nil {

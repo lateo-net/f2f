@@ -237,7 +237,7 @@ func (c *Client) fetchRemoteTemplate(server, id string) (cachedTemplate, int, er
 	if server == "" || id == "" {
 		return cachedTemplate{}, 0, os.ErrInvalid
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), serverHTTPTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server+"/v1/template?id="+url.QueryEscape(id), nil)
 	if err != nil {
@@ -354,7 +354,7 @@ func (c *Client) fetchTemplateCatalog(server string) ([]map[string]string, bool)
 		return nil, false
 	}
 	c.noteTemplateListRequest()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), serverHTTPTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server+"/v1/templates", nil)
 	if err != nil {
@@ -542,11 +542,22 @@ func (c *Client) templateCSS(server, id string) string {
 // handleTemplateList returns the appearances the server offers.
 // light and dark are always included. When the server cannot be reached,
 // themes this client already retrieved stay in the list.
+// A second caller waits for the read already running, so a slow host is not
+// asked again for the same list and the same theme reports.
 func (c *Client) handleTemplateList(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "GET only", http.StatusMethodNotAllowed)
 		return
 	}
+	if body, ok := c.waitTemplateList(r); ok {
+		if len(body) == 0 {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+		return
+	}
+	defer c.finishTemplateList()
 	fromServer := false
 	var remote []map[string]string
 	history := map[string][]templates.Upload{}
@@ -558,7 +569,7 @@ func (c *Client) handleTemplateList(w http.ResponseWriter, r *http.Request) {
 	c.mu.RUnlock()
 	if server != "" {
 		c.noteTemplateListRequest()
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), serverHTTPTimeout)
 		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server+"/v1/templates", nil)
 		if err == nil {
@@ -602,8 +613,7 @@ func (c *Client) handleTemplateList(w http.ResponseWriter, r *http.Request) {
 			merged[i]["uploader"] = ""
 		}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{
+	body, err := json.Marshal(map[string]any{
 		"templates":     merged,
 		"from_server":   fromServer,
 		"replaced":      replace,
@@ -611,6 +621,56 @@ func (c *Client) handleTemplateList(w http.ResponseWriter, r *http.Request) {
 		"reported":      reported,
 		"theme_reports": themeReports,
 	})
+	if err != nil {
+		http.Error(w, "templates", http.StatusInternalServerError)
+		return
+	}
+	body = append(body, '\n')
+	c.storeTemplateList(body)
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(body)
+}
+
+// waitTemplateList returns the reply of a theme-list read already running.
+// ok is false when this caller must perform the read itself.
+func (c *Client) waitTemplateList(r *http.Request) ([]byte, bool) {
+	c.templateListMu.Lock()
+	if !c.templateListBusy {
+		c.templateListBusy = true
+		c.templateListDone = make(chan struct{})
+		c.templateListMu.Unlock()
+		return nil, false
+	}
+	done := c.templateListDone
+	c.templateListMu.Unlock()
+	select {
+	case <-done:
+	case <-r.Context().Done():
+		return nil, true
+	}
+	c.templateListMu.Lock()
+	body := append([]byte(nil), c.templateListBody...)
+	c.templateListMu.Unlock()
+	return body, true
+}
+
+// finishTemplateList releases callers waiting on the current theme-list read.
+func (c *Client) finishTemplateList() {
+	c.templateListMu.Lock()
+	done := c.templateListDone
+	c.templateListBusy = false
+	c.templateListDone = nil
+	c.templateListMu.Unlock()
+	if done != nil {
+		close(done)
+	}
+}
+
+// storeTemplateList keeps the last theme-list reply for a caller that waited.
+func (c *Client) storeTemplateList(body []byte) {
+	c.templateListMu.Lock()
+	c.templateListBody = append([]byte(nil), body...)
+	c.templateListMu.Unlock()
 }
 
 // clipTemplateHistory keeps the last uploads of each theme name.
@@ -689,7 +749,7 @@ func (c *Client) askTemplateDrops(server string, replace map[string]string) {
 	if err != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), serverHTTPTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server+"/v1/templates/drop", bytes.NewReader(body))
 	if err != nil {

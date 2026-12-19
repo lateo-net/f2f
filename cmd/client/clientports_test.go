@@ -78,7 +78,8 @@ func TestFetchClientPortsReadsThePublicInfo(t *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"client_ports": [][]int{{42000, 42010}},
+			"client_ports":     [][]int{{42000, 42010}},
+			"peer_events_hold": true,
 		})
 	}))
 	defer srv.Close()
@@ -88,5 +89,22 @@ func TestFetchClientPortsReadsThePublicInfo(t *testing.T) {
 	defer c.mu.RUnlock()
 	if len(c.clientPorts) != 1 || c.clientPorts[0].Lo != 42000 || c.clientPorts[0].Hi != 42010 {
 		t.Fatalf("ranges %+v", c.clientPorts)
+	}
+	if !c.peerEventsHold {
+		t.Fatal("startup info should allow the peer-event wait")
+	}
+}
+
+// TestFetchClientPortsLeavesTheWaitClosed checks that a missing hold flag
+// keeps the client from opening GET /v1/peer-events.
+func TestFetchClientPortsLeavesTheWaitClosed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"client_ports": [][]int{}})
+	}))
+	defer srv.Close()
+	c := &Client{config: Config{ServerURL: srv.URL}, peerEventsHold: true}
+	c.fetchClientPorts()
+	if c.holdsPeerEvents() {
+		t.Fatal("an older server should not start a peer-event wait")
 	}
 }

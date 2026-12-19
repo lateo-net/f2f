@@ -119,6 +119,8 @@ type Server struct {
 	wallFetches            map[string]*wallFetch
 	writeLimiter           map[string]*rate.Limiter // wall, relay, and signal writes; not the index budget
 	wallPeerLimiter        map[string]*rate.Limiter // wall appends per signing key
+	peerEventLimiter       map[string]*rate.Limiter // shared-hosting peer-event reads, per member and community
+	proxyFront             bool                     // true when the WSGI wrapper is the only public entry
 	ollamaWatched          atomic.Bool              // true while the periodic availability watcher is active
 	hookMu                 sync.Mutex
 	hookOK                 map[string][]time.Time // community -> accepted workflow notices, last hour
@@ -137,7 +139,7 @@ func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, bloc
 	}
 	store, err := storage.Open(dbPath)
 	if err != nil {
-		log.Fatalf("sqlite: %v", err)
+		log.Fatalf("sqlite %s: %v%s", dbPath, err, sqlitePathNote(dbPath))
 	}
 	if modLevel == "" {
 		modLevel = store.GetSetting("mod_level", "off")

@@ -147,6 +147,9 @@ func TestProxyTokenIsNotLogged(t *testing.T) {
 	if !strings.Contains(got, "[config] forwarded client IP on for the local reverse proxy") {
 		t.Fatalf("missing proxy line: %q", got)
 	}
+	if !strings.Contains(got, "[config] peer events immediate") {
+		t.Fatalf("missing peer-event line: %q", got)
+	}
 }
 
 // TestExpandConfigPathsAndLocalListen checks $HOME expansion and which
@@ -191,5 +194,24 @@ func TestExpandConfigPathsAndLocalListen(t *testing.T) {
 	}
 	if !listenIsLocalOnly(loaded.Listen) {
 		t.Fatal("hosted example is not local-only")
+	}
+}
+
+// TestSQLitePathNoteNamesADirectory checks the hint printed when SQLite
+// refuses the database with error 14.
+func TestSQLitePathNoteNamesADirectory(t *testing.T) {
+	dir := t.TempDir()
+	if note := sqlitePathNote(dir); note != " (path is a directory)" {
+		t.Fatalf("directory note %q", note)
+	}
+	db := filepath.Join(dir, "f2f.db")
+	if err := os.WriteFile(db, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(db, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if note := sqlitePathNote(db); note != " (database file is not readable and writable)" {
+		t.Fatalf("mode note %q", note)
 	}
 }

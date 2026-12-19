@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
@@ -60,7 +59,7 @@ func (c *Client) noteTerms(server, hash string) {
 // fetchTerms reads GET /v1/terms. A non-2xx response, an empty body, or a
 // text longer than maxTermsRunes is a miss. The text is not logged.
 func fetchTerms(server string) (string, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), serverHTTPTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(server, "/")+"/v1/terms", nil)
 	if err != nil {

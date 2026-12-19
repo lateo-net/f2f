@@ -10,6 +10,7 @@ import (
 	"f2f/internal/files"
 	"f2f/internal/protocol"
 	"f2f/internal/session"
+
 	"golang.org/x/time/rate"
 )
 
@@ -24,8 +25,14 @@ type SharedDir struct {
 	Community string `json:"community,omitempty"` // empty = all communities; otherwise restricted to this community name or ID
 }
 
+// serverHTTPTimeout is how long the client waits for a short server reply.
+// Shared hosting and the public internet often answer GET /v1/info in more
+// than three seconds. A tighter wait marked the link down while the server
+// was still answering. The client cap stays above this wait.
+const serverHTTPTimeout = 16 * time.Second
+
 // httpClient is used for all server calls. Timeout avoids hanging the UI.
-var httpClient = &http.Client{Timeout: 15 * time.Second}
+var httpClient = &http.Client{Timeout: 32 * time.Second}
 
 // maxBotStreamPreview bounds repeated cumulative snapshots sent to the browser.
 const maxBotStreamPreview = 16 << 10
@@ -80,112 +87,118 @@ type Config struct {
 // It maintains presence, P2P connections, file transfers (including multi-source
 // with automatic source switching and peer scoring), chat/wall, and a local web UI.
 type Client struct {
-	mu              sync.RWMutex
-	identity        *protocol.PeerIdentity
-	config          Config
-	peers           map[string][]PeerView
-	profiles        map[string]peerProfile // peer -> name and picture, kept after they leave
-	profileAt       map[string]time.Time   // peer -> last profile accepted
-	profileSent     map[string]string      // peer -> hash of the profile last sent
-	linkCommunity   map[string]string      // peer -> community used to reach them
-	profileRev      uint64                 // bumps when a stored name or picture changes
-	templateDropKey string                 // last duplicate set already sent to the server
-	templateStamp   string                 // id and stylesheet hash of the appearance on screen
-	templateCheckMu sync.Mutex             // one active-theme check at a time
-	themeRev        string                 // last theme-version revision already compared
-	themeRevWanted  string                 // latest revision the server announced
-	themeRevBusy    bool                   // one theme-version read at a time
-	sawThemeRev     bool                   // server announced a theme revision
-	themeListAsked  bool                   // startup theme list request already logged
-	themeRevLogged  bool                   // startup theme revision already logged
-	conns           map[string]*session.SecureConn
-	dialing         map[string]bool // community + peer keys currently being connected
-	relayMode       map[string]bool
-	muted           map[string]bool
-	chat            map[string][]ChatMsg
-	wall            map[string][]ChatMsg
-	fileIdx         map[string]files.FileMeta
-	trigramIdx      map[string][]string // trigram -> file names
-	downloads       map[string]*Download
-	uploads         map[string]*Download
-	searchResults   map[string][]SearchHit
-	networkIdx      map[string][]networkFile // community id -> names from the server index
-	networkIdxAt    map[string]time.Time
-	chatOutbox      []ChatDelivery
-	seenDeliveries  map[string]time.Time
-	outboxSaveMu    sync.Mutex
-	indexPushMu     sync.Mutex           // serializes the record of what was last uploaded
-	indexRefreshAt  map[string]time.Time // community|kind -> last upload started because the server asked
-	wallAnnounced   map[string]string    // community -> wall revision last seen on presence
-	wallSynced      map[string]string    // community -> revision of the last successful download
-	sawWallRev      bool                 // presence carried a wall revision
-	signalWait      map[string]bool      // community -> server has a signal queued
-	signalBusy      map[string]bool      // community -> a signal read is already running
-	sawSignalHint   bool                 // presence carried the signal flag
-	searchStatus    string
-	searchQuery     string
-	searchKind      string
-	searchUntil     time.Time
-	searchSeen      map[string]time.Time
-	lastUISearch    time.Time
-	lastGitUpdate   time.Time
-	lastGitCheck    time.Time
-	gitCheckNote    string
-	gitCheckStatus  string
-	gitInstallAt    time.Time
-	gitInstallRetry bool
-	gitAutoWake     chan struct{}
-	peerScores      map[string]int64
-	rateGlobal      *rate.Limiter
-	rateGlobalBps   int64 // byte rate of rateGlobal; rebuilt when the cap changes
-	ratePerPeer     map[string]*rate.Limiter
-	ln              net.Listener
-	listenMu        sync.Mutex          // serializes the peer listener bind and a later rebind
-	clientPorts     protocol.PortRanges // empty: the server has not restricted peer ports
-	pm              map[string][]ChatMsg
-	serverOK        bool
-	serverDetail    string
-	serverChecked   time.Time
-	serverLatency   time.Duration
-	reviewReported  bool
-	ollamaOn        bool // server has an Ollama-compatible endpoint configured
-	ollamaUp        bool // that endpoint has answered
-	ollamaExpert    bool // server administrator configured an optional expert profile
-	moderator       bool
-	creatorOf       map[string]bool
-	modPolicy       map[string]communityPolicy
-	wallModOnly     map[string]bool     // community -> members cannot publish
-	wallBanned      map[string]bool     // community -> this client cannot publish
-	wallBannedPeers map[string][]string // community -> peers whose posting privilege is revoked
-	wallAuthor      map[string]string   // community -> moderator peer id
-	filterWords     bool                // server default for chat word lists; true until /v1/info says otherwise
-	wordFilter      map[string]string   // community -> explicit "on" or "off"; absent follows filterWords
-	hookOn          map[string]bool     // last pull: the server still has a workflow address
-	hookPulling     atomic.Bool
-	indexMemory     string
-	indexMemoryPct  int
-	indexJobs       int
-	indexStarted    time.Time
-	indexPaused     atomic.Bool
-	wallLoading     map[string]bool
-	wallRev         map[string]uint64   // local edits since the process started
-	wallAck         map[string]uint64   // revision last confirmed by a server exchange
-	wallUp          map[string]bool     // last finished exchange succeeded
-	wallSeen        map[string]bool     // an exchange has finished at least once
-	wallPushN       map[string]int      // uploads still in flight
-	wallSentRev     map[string]uint64   // revision of the last accepted upload
-	wallSentSum     map[string][32]byte // ciphertext hash of that upload
-	wallHasOlder    map[string]bool     // community -> messages exist before the ones shown
-	wallSum         map[string][32]byte // last downloaded tip hash, so an unchanged wall stays quiet
-	wallTip         map[string]string   // community -> chain tip the next append must name
-	wallQueue       map[string][]wallJob
-	wallReports     map[string][]wallReport // community -> newest reports first; local only
-	wallSeeded      map[string]bool         // local history already copied onto an empty chain
-	wallFlush       sync.Mutex              // one wall upload at a time, including the synchronous leave push
-	lastWallReact   time.Time
-	termsHash       string // hex SHA-256 from the last /v1/info that also returned a matching text
-	termsText       string // public terms for termsHash; empty when the server publishes none
-	serverVer       string // last server version logged after an accepted presence
+	mu               sync.RWMutex
+	identity         *protocol.PeerIdentity
+	config           Config
+	peers            map[string][]PeerView
+	profiles         map[string]peerProfile // peer -> name and picture, kept after they leave
+	profileAt        map[string]time.Time   // peer -> last profile accepted
+	profileSent      map[string]string      // peer -> hash of the profile last sent
+	linkCommunity    map[string]string      // peer -> community used to reach them
+	profileRev       uint64                 // bumps when a stored name or picture changes
+	templateDropKey  string                 // last duplicate set already sent to the server
+	templateStamp    string                 // id and stylesheet hash of the appearance on screen
+	templateCheckMu  sync.Mutex             // one active-theme check at a time
+	themeRev         string                 // last theme-version revision already compared
+	themeRevWanted   string                 // latest revision the server announced
+	themeRevBusy     bool                   // one theme-version read at a time
+	sawThemeRev      bool                   // server announced a theme revision
+	themeListAsked   bool                   // startup theme list request already logged
+	themeRevLogged   bool                   // startup theme revision already logged
+	templateListMu   sync.Mutex             // one remote theme-list read at a time
+	templateListBusy bool                   // a theme-list read is already running
+	templateListDone chan struct{}          // closed when that read finishes
+	templateListBody []byte                 // last theme-list reply, reused by a waiting caller
+	conns            map[string]*session.SecureConn
+	dialing          map[string]bool // community + peer keys currently being connected
+	relayMode        map[string]bool
+	muted            map[string]bool
+	chat             map[string][]ChatMsg
+	wall             map[string][]ChatMsg
+	fileIdx          map[string]files.FileMeta
+	trigramIdx       map[string][]string // trigram -> file names
+	downloads        map[string]*Download
+	uploads          map[string]*Download
+	searchResults    map[string][]SearchHit
+	networkIdx       map[string][]networkFile // community id -> names from the server index
+	networkIdxAt     map[string]time.Time
+	chatOutbox       []ChatDelivery
+	seenDeliveries   map[string]time.Time
+	outboxSaveMu     sync.Mutex
+	indexPushMu      sync.Mutex           // serializes the record of what was last uploaded
+	indexRefreshAt   map[string]time.Time // community|kind -> last upload started because the server asked
+	wallAnnounced    map[string]string    // community -> wall revision last seen on presence
+	wallSynced       map[string]string    // community -> revision of the last successful download
+	sawWallRev       bool                 // presence carried a wall revision
+	signalWait       map[string]bool      // community -> server has a signal queued
+	signalBusy       map[string]bool      // community -> a signal read is already running
+	sawSignalHint    bool                 // presence carried the signal flag
+	searchStatus     string
+	searchQuery      string
+	searchKind       string
+	searchUntil      time.Time
+	searchSeen       map[string]time.Time
+	lastUISearch     time.Time
+	lastGitUpdate    time.Time
+	lastGitCheck     time.Time
+	gitCheckNote     string
+	gitCheckStatus   string
+	gitInstallAt     time.Time
+	gitInstallRetry  bool
+	gitAutoWake      chan struct{}
+	peerScores       map[string]int64
+	rateGlobal       *rate.Limiter
+	rateGlobalBps    int64 // byte rate of rateGlobal; rebuilt when the cap changes
+	ratePerPeer      map[string]*rate.Limiter
+	ln               net.Listener
+	listenMu         sync.Mutex          // serializes the peer listener bind and a later rebind
+	clientPorts      protocol.PortRanges // empty: the server has not restricted peer ports
+	peerEventsHold   bool                // server keeps GET /v1/peer-events open; false until /v1/info says so
+	pm               map[string][]ChatMsg
+	serverOK         bool
+	serverDetail     string
+	serverChecked    time.Time
+	serverLink       string // server address of the last /v1/info probe, for the link log
+	serverLatency    time.Duration
+	reviewReported   bool
+	ollamaOn         bool // server has an Ollama-compatible endpoint configured
+	ollamaUp         bool // that endpoint has answered
+	ollamaExpert     bool // server administrator configured an optional expert profile
+	moderator        bool
+	creatorOf        map[string]bool
+	modPolicy        map[string]communityPolicy
+	wallModOnly      map[string]bool     // community -> members cannot publish
+	wallBanned       map[string]bool     // community -> this client cannot publish
+	wallBannedPeers  map[string][]string // community -> peers whose posting privilege is revoked
+	wallAuthor       map[string]string   // community -> moderator peer id
+	filterWords      bool                // server default for chat word lists; true until /v1/info says otherwise
+	wordFilter       map[string]string   // community -> explicit "on" or "off"; absent follows filterWords
+	hookOn           map[string]bool     // last pull: the server still has a workflow address
+	hookPulling      atomic.Bool
+	indexMemory      string
+	indexMemoryPct   int
+	indexJobs        int
+	indexStarted     time.Time
+	indexPaused      atomic.Bool
+	wallLoading      map[string]bool
+	wallRev          map[string]uint64   // local edits since the process started
+	wallAck          map[string]uint64   // revision last confirmed by a server exchange
+	wallUp           map[string]bool     // last finished exchange succeeded
+	wallSeen         map[string]bool     // an exchange has finished at least once
+	wallPushN        map[string]int      // uploads still in flight
+	wallSentRev      map[string]uint64   // revision of the last accepted upload
+	wallSentSum      map[string][32]byte // ciphertext hash of that upload
+	wallHasOlder     map[string]bool     // community -> messages exist before the ones shown
+	wallSum          map[string][32]byte // last downloaded tip hash, so an unchanged wall stays quiet
+	wallTip          map[string]string   // community -> chain tip the next append must name
+	wallQueue        map[string][]wallJob
+	wallReports      map[string][]wallReport // community -> newest reports first; local only
+	wallSeeded       map[string]bool         // local history already copied onto an empty chain
+	wallFlush        sync.Mutex              // one wall upload at a time, including the synchronous leave push
+	lastWallReact    time.Time
+	termsHash        string // hex SHA-256 from the last /v1/info that also returned a matching text
+	termsText        string // public terms for termsHash; empty when the server publishes none
+	serverVer        string // last server version logged after an accepted presence
 }
 
 type Download struct {

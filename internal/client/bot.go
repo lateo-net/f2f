@@ -56,11 +56,11 @@ func AskBotProfileStreamContext(parent context.Context, serverURL, communityID, 
 
 // DropBotMemory asks the server to forget this peer's recent assistant turns.
 // Those turns are the context the next model call would see.
-// It tries twice. Each try gives up after two seconds, so a dead server cannot hold the clear.
+// It tries twice. Each try uses the short server wait, so a dead server cannot hold the clear.
 func DropBotMemory(serverURL, communityID, language string, id *protocol.PeerIdentity) error {
 	var err error
 	for try := 0; try < 2; try++ {
-		_, err = postBot(serverURL, communityID, "/clear", language, "default", id, 2*time.Second)
+		_, err = postBot(serverURL, communityID, "/clear", language, "default", id, serverHTTPTimeout)
 		if err == nil {
 			return nil
 		}

@@ -43,7 +43,7 @@ func wallPostRequest(serverURL string, body []byte) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: serverHTTPTimeout}).Do(req)
 	if err != nil {
 		return err
 	}
@@ -88,7 +88,7 @@ func SetWallPost(serverURL, communityID string, modOnly bool, id *protocol.PeerI
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: serverHTTPTimeout}).Do(req)
 	if err != nil {
 		return err
 	}
@@ -122,7 +122,7 @@ func GetWallPost(serverURL, communityID string, id *protocol.PeerIdentity) (Wall
 	if err != nil {
 		return out, err
 	}
-	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: serverHTTPTimeout}).Do(req)
 	if err != nil {
 		return out, err
 	}

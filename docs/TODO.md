@@ -77,7 +77,7 @@ Légende :
 
 ## À faire — Serveur
 
-- [~] Fonctionnement sur hébergement mutualisé : `examples/shared-hosting/wrapper_wsgi.py` démarre le binaire, le joint par une socket Unix privée et lui transmet l’adresse du visiteur avec un jeton. Reste à faire : plus d’un processus Python (`PassengerMaxPoolSize 4`), puis vérifier qu’une présence ne part plus en `timeout` et que `POST /v1/index` écrit `index received`. Si l’hébergeur refuse plusieurs processus, ne plus occuper le seul worker avec deux `GET /v1/peer-events` de 20 s.
+- [~] Fonctionnement sur hébergement mutualisé : `examples/shared-hosting/wrapper_wsgi.py` démarre le binaire, le joint par une socket Unix privée et lui transmet l’adresse du visiteur avec un jeton. Derrière ce proxy, `GET /v1/peer-events` répond tout de suite, et le client n’ouvre cette attente que si `GET /v1/info` publie `peer_events_hold`. Certains hébergeurs refusent `PassengerMaxPoolSize`. Reste à vérifier qu’une présence ne part plus en `timeout` et que `POST /v1/index` écrit `index received`. Le client ne relance pas la liste des thèmes tant que la lecture précédente n’est pas revenue.
 - [ ] Script d'assistance à la configuration
 - [ ] Brancher l’analyse périodique des anomalies sur le modèle décisionnel ; elle n’est pas encore implémentée.
 - [ ] Envisager l'utilisation d'un modèle décisionnel Ollama optionnel, dédié à la modération (ex : `d1:3b` / System One) : intégration, évaluation et calibrage avant activation. Le champ `ollama_decision_model` est réservé dans la configuration et visible par `/info llm`.

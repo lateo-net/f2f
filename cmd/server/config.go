@@ -121,6 +121,11 @@ func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, 
 		forwarded = "on for the local reverse proxy"
 	}
 	log.Printf("[config] forwarded client IP %s", forwarded)
+	peerHold := "20s"
+	if strings.TrimSpace(cfg.ProxyToken) != "" {
+		peerHold = "immediate"
+	}
+	log.Printf("[config] peer events %s", peerHold)
 	log.Printf("[config] database %s", cfg.DB)
 	log.Printf("[config] metrics %s.metrics", cfg.DB)
 	log.Printf("[config] %s", moderation)

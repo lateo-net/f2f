@@ -67,7 +67,7 @@ Les requêtes authentifiées portent `community_id`, `peer_id`, `timestamp` et u
 
 Pour la présence, la signature couvre `endpoint|public_key`, avec `|pseudonyme` ajouté si le pseudonyme n’est pas vide. Le corps est limité à 16 Kio. Lorsque `client_ports` n’est pas vide, le port de `endpoint` (`hôte:port` ou `[ipv6]:port`) doit appartenir à une plage ; sinon la réponse est `403` et le texte `port not allowed`, et le pair n’est pas inscrit. Le champ `version` n’est pas signé. Une réponse acceptée est 204 et porte `X-F2f-Version`. Elle peut aussi porter `X-F2f-Index-Refresh` (`1` près de l’échéance, `2` si aucun index n’est déposé) quand le serveur veut l’index de ce client pour cette communauté. `X-F2f-Index-Held: 1` signifie que le serveur a encore une copie. Elle peut être plus ancienne que l’index local : au démarrage, le client renvoie si l’empreinte actuelle diffère du dernier dépôt accepté. `X-F2f-Wall-Rev` est le compteur du mur, et `X-F2f-Signal` vaut `1` ou `0` selon qu’un signal attend ce pair. `X-F2f-Themes` est la révision des thèmes envoyés. Elle change à l’ajout, à un nouvel enregistrement, à un renommage ou à un retrait. Les feuilles de style n’y figurent pas. Ces en-têtes ne contiennent ni noms de fichiers, ni texte du mur, ni message.
 
-`GET /v1/peer-events` attend jusqu’à 20 secondes. Le client fournit le dernier numéro `seq` dans `since` ; `reset` lui demande de relire `/v1/peers`.
+`GET /v1/peer-events` attend jusqu’à 20 secondes sur un serveur dédié. Derrière le proxy d’hébergement mutualisé, la réponse est immédiate. Le client fournit le dernier numéro `seq` dans `since` ; `reset` lui demande de relire `/v1/peers`. Sur cet hébergement, un même pair qui redemande la même communauté avant 2 secondes reçoit `429` et le texte `rate limit`.
 
 ### Signalisation et relais
 
@@ -109,13 +109,14 @@ Les messages CHAT et PM sont envoyés avec un identifiant aléatoire de livraiso
 
 ## État serveur, configuration du mur et conditions
 
-`GET /v1/info` renvoie notamment :
+Le client sonde `GET /v1/info` et attend jusqu’à 16 secondes cette réponse, ainsi que les autres lectures courtes vers le serveur. Au-delà, il considère le serveur injoignable. La réponse contient notamment :
 
 - `index_memory` (`ok`, `high` à partir de 80 % du budget RAM des index, `full` à 100 %) et `index_memory_percent` ; ces valeurs ne sont visibles que du créateur.
 - `ollama`, `ollama_up` et `filter_words`. L’adresse Ollama n’est jamais renvoyée.
 - `terms_sha256`, empreinte du texte normalisé des conditions, ou chaîne vide.
 - `client_ports`, liste de paires `[début, fin]` des ports pair-à-pair autorisés. Une liste vide laisse tous les ports.
 - `themes_rev`, révision des thèmes envoyés. Elle change lorsqu’un thème est ajouté, enregistré à nouveau, renommé ou retiré. Le client la compare à la dernière révision déjà lue. Tant qu’elle ne change pas, il ne relit pas `GET /v1/templates`. Lorsqu’elle change, il compare les versions et met à jour le thème actif si besoin. `light` et `dark` n’entrent pas dans cette révision.
+- `peer_events_hold`, vrai lorsque le serveur garde `GET /v1/peer-events` ouvert. Le client n’ouvre cette attente que si le champ est vrai. Un champ absent, ou faux, laisse le battement relire `GET /v1/peers`.
 
 Sans endpoint Ollama, `POST /v1/community/mod` est refusé. `GET` et `POST /v1/community/wall-post` indiquent si le mur est réservé (`mod_only`) et les restrictions individuelles de publication. L’écriture est signée `wallpost|mod` ou `wallpost|all` par le modérateur ; la lecture est signée `wallpost-read`. Un résultat de modération `ban` sur une publication révoque le droit d’écriture du pair dans SQLite. Le modérateur le rétablit avec une requête signée `wallpost-restore|<peer_id>`. Le serveur refuse ensuite les ajouts `msg` de ce pair ; cette sanction ne bloque ni les réactions ni l’accès à la communauté.
 
@@ -193,7 +194,7 @@ Une adresse d’écoute wildcard (`0.0.0.0` ou `[::]`) est remplacée dans la pr
 
 ## Stockage serveur
 
-- Présence : mémoire (TTL 96 s). Le client la renouvelle toutes les 4 secondes. Le journal du serveur note l’arrivée, le départ (timeout, quit, kick) et la réception d’un index. Un simple renouvellement de présence n’est pas journalisé. L’arrivée, un changement et un refus incluent la version annoncée par le client. Ce n’est pas une preuve du binaire : le champ n’est pas signé. Le journal du client note le passage à `connected` ou `disconnected`, et, après une présence acceptée, une ligne `server version` (une fois, puis seulement si elle change). Une présence refusée ne contient pas la version du serveur. Le pseudonyme éventuel voyage dans cette présence, dans `GET /v1/peers`, et dans `GET /v1/peer-events`. `GET /v1/peers` ne renvoie pas la version. La commande `/peers` de l’assistant l’ajoute sur chaque ligne (ou `unknown` si le pair n’en a pas annoncé).
+- Présence : mémoire (TTL 96 s). Le client la renouvelle toutes les 4 secondes. Le journal du serveur note l’arrivée, le départ (timeout, quit, kick) et la réception d’un index. Un simple renouvellement de présence n’est pas journalisé. L’arrivée, un changement et un refus incluent la version annoncée par le client. Ce n’est pas une preuve du binaire : le champ n’est pas signé. Le journal du client note le passage à `connected to <adresse>` ou `disconnected from <adresse>` selon cette sonde `GET /v1/info`. Un changement d’adresse écrit aussi cette ligne, même si le lien reste joignable. Après une présence acceptée, le client écrit une ligne `server version` (une fois, puis seulement si elle change). Une présence refusée ne contient pas la version du serveur. Le pseudonyme éventuel voyage dans cette présence, dans `GET /v1/peers`, et dans `GET /v1/peer-events`. `GET /v1/peers` ne renvoie pas la version. La commande `/peers` de l’assistant l’ajoute sur chaque ligne (ou `unknown` si le pair n’en a pas annoncé).
 - Recherche de fichiers : entre pairs seulement. Le message `SEARCH` peut porter `kind` : `image`, `audio`, `video`, `doc` ou `archive`. Absent, tous les types répondent. Un type inconnu est refusé. La réponse et un `GET` ne portent que les fichiers visibles dans la communauté de la session. Un dossier limité à une autre communauté reste hors de cette session.
 - Créateur + bans : SQLite (`f2f.db`)
 - Index de fichiers : blobs chiffrés en mémoire

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"f2f/internal/client"
 	"f2f/internal/protocol"
@@ -102,7 +101,7 @@ func (c *Client) postTemplateAction(server, path, payload string, id string) (in
 	if err != nil {
 		return 0, nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), serverHTTPTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server+path, bytes.NewReader(body))
 	if err != nil {
@@ -269,7 +268,7 @@ func (c *Client) fetchTemplatePreview(server, id string) (templates.Preview, boo
 	if server == "" || id == "" {
 		return templates.Preview{}, false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), serverHTTPTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server+"/v1/template/preview?id="+url.QueryEscape(id), nil)
 	if err != nil {

@@ -263,8 +263,38 @@ func peerEventsSince(c *Community, since int64) (events []peerEvent, reset bool)
 	return events, false
 }
 
-// handlePeerEvents is a long poll. It returns as soon as a peer joins, leaves,
-// or changes name or endpoint, and after 20 seconds if nothing changed.
+// peerEventHold is how long a dedicated server keeps GET /v1/peer-events open.
+const peerEventHold = 20 * time.Second
+
+// peerEventWait is how long this server keeps a peer-event read open.
+// Behind the shared-hosting proxy the reply is immediate: one Python
+// process often serves one request, and a 20-second wait hides presence.
+func (s *Server) peerEventWait() time.Duration {
+	if s.proxyFront {
+		return 0
+	}
+	return peerEventHold
+}
+
+// peerEventsHold reports whether /v1/info should tell clients to long-poll.
+// A missing flag on an older server is treated as false by the client, so
+// that client leaves the worker free until this process is replaced.
+func (s *Server) peerEventsHold() bool {
+	return s.peerEventWait() > 0
+}
+
+// writePeerEvents sends the events after since, or an empty page.
+func writePeerEvents(w http.ResponseWriter, events []peerEvent, seq int64, reset bool) {
+	if events == nil {
+		events = []peerEvent{}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"events": events, "seq": seq, "reset": reset})
+}
+
+// handlePeerEvents is a long poll on a dedicated server. It returns as soon
+// as a peer joins, leaves, or changes name or endpoint, and after 20 seconds
+// if nothing changed. Behind the shared-hosting proxy it returns at once.
 func (s *Server) handlePeerEvents(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -300,6 +330,13 @@ func (s *Server) handlePeerEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.clearFailures(clientIP(r), cid)
+	// An older client polls again as soon as the reply arrives. On one
+	// worker that tight loop would hide presence, so the second read
+	// inside two seconds is refused and that client waits.
+	if s.proxyFront && !s.allowPeerEvents(peerID+"|"+cid) {
+		http.Error(w, "rate limit", http.StatusTooManyRequests)
+		return
+	}
 
 	since := int64(0)
 	fmt.Sscanf(q.Get("since"), "%d", &since)
@@ -311,12 +348,21 @@ func (s *Server) handlePeerEvents(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.communities[cid]
 	s.mu.RUnlock()
 	if !ok {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"events": []peerEvent{}, "seq": 0})
+		writePeerEvents(w, nil, 0, false)
 		return
 	}
 
-	deadline := time.NewTimer(20 * time.Second)
+	wait := s.peerEventWait()
+	if wait <= 0 {
+		c.mu.Lock()
+		events, reset := peerEventsSince(c, since)
+		seq := c.peerSeq
+		c.mu.Unlock()
+		writePeerEvents(w, events, seq, reset)
+		return
+	}
+
+	deadline := time.NewTimer(wait)
 	defer deadline.Stop()
 	for {
 		c.mu.Lock()
@@ -329,19 +375,14 @@ func (s *Server) handlePeerEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		c.mu.Unlock()
 		if reset || len(events) > 0 {
-			if events == nil {
-				events = []peerEvent{}
-			}
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]any{"events": events, "seq": seq, "reset": reset})
+			writePeerEvents(w, events, seq, reset)
 			return
 		}
 		select {
 		case <-wake:
 			continue
 		case <-deadline.C:
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]any{"events": []peerEvent{}, "seq": seq, "reset": false})
+			writePeerEvents(w, nil, seq, false)
 			return
 		case <-r.Context().Done():
 			return

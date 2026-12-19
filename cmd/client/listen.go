@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"f2f/internal/client"
 	"f2f/internal/protocol"
@@ -168,11 +167,13 @@ func (c *Client) noteClientPorts(pairs [][]int) {
 
 // fetchClientPorts asks the server for its peer-port ranges before the first bind.
 // A server that is down leaves the usual listen_addr behavior in place.
+// The wait matches the later /v1/info probe, so a slow public reply still
+// supplies the ranges.
 func (c *Client) fetchClientPorts() {
 	c.mu.RLock()
 	raw := strings.TrimRight(c.config.ServerURL, "/")
 	c.mu.RUnlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), serverHTTPTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw+"/v1/info", nil)
 	if err != nil {
@@ -187,12 +188,30 @@ func (c *Client) fetchClientPorts() {
 		return
 	}
 	var info struct {
-		ClientPorts [][]int `json:"client_ports"`
+		ClientPorts    [][]int `json:"client_ports"`
+		PeerEventsHold bool    `json:"peer_events_hold"`
 	}
 	if json.NewDecoder(resp.Body).Decode(&info) != nil {
 		return
 	}
 	c.noteClientPorts(info.ClientPorts)
+	c.notePeerEventsHold(info.PeerEventsHold)
+}
+
+// notePeerEventsHold records whether the server keeps a peer-event read open.
+// A missing flag is an older server, or shared hosting: the client then
+// leaves that read closed and the heartbeat reloads the peer list.
+func (c *Client) notePeerEventsHold(hold bool) {
+	c.mu.Lock()
+	c.peerEventsHold = hold
+	c.mu.Unlock()
+}
+
+// holdsPeerEvents reports whether this client should long-poll the server.
+func (c *Client) holdsPeerEvents() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.peerEventsHold
 }
 
 // advertisedListenAddr replaces a wildcard listener host with a usable local IPv4 address.

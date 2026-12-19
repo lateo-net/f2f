@@ -68,6 +68,7 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		"terms_sha256":         s.termsHash,
 		"client_ports":         s.clientPorts.Pairs(),
 		"themes_rev":           s.themeCatalogRev(),
+		"peer_events_hold":     s.peerEventsHold(),
 	})
 }
 
