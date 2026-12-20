@@ -15,11 +15,11 @@ import (
 
 const (
 	hookTokenBytes  = 32
-	hookTextRunes   = 500
-	hookNameRunes   = 80
-	hookURLMax      = 200
+	hookTextRunes   = 512
+	hookNameRunes   = 96
+	hookURLMax      = 256
 	hookRatePerHour = 16
-	hookFailPerMin  = 30
+	hookFailPerMin  = 32
 	hookBodyMax     = 64 * 1024
 	hookFailMapMax  = 4096
 )

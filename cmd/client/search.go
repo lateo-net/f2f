@@ -298,15 +298,15 @@ func acceptSearchKind(k string) (string, bool) {
 // fileKind maps a file name to a search filter, or "other" when it has no known extension.
 func fileKind(name string) string {
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp":
+	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff":
 		return "image"
 	case ".mp3", ".flac", ".ogg", ".wav", ".m4a", ".aac", ".opus":
 		return "audio"
-	case ".mp4", ".mkv", ".avi", ".webm", ".mov":
+	case ".mp4", ".mkv", ".avi", ".webm", ".mov", ".divx":
 		return "video"
-	case ".pdf", ".doc", ".docx", ".odt", ".txt", ".md", ".rtf", ".epub":
+	case ".pdf", ".doc", ".docx", ".odt", ".xls", ".xlsx", ".ods", ".ppt", ".pptx", ".odp", ".txt", ".md", ".rtf", ".rst", ".epub":
 		return "doc"
-	case ".zip", ".tar", ".gz", ".tgz", ".7z", ".rar":
+	case ".zip", ".tar", ".gz", ".tgz", ".7z", ".rar", ".iso", ".img":
 		return "archive"
 	default:
 		return "other"
@@ -921,8 +921,8 @@ const (
 	// minPeerHitsBeforeSlow is how many files other members must already
 	// have offered before slower peers are left unasked. A file on this
 	// computer is shown, but it is not one of these results.
-	minPeerHitsBeforeSlow = 5
+	minPeerHitsBeforeSlow = 16
 	// maxKeptPeerHits is how many offers from other members stay on screen.
 	// Local files stay beside them and are not part of this budget.
-	maxKeptPeerHits = 500
+	maxKeptPeerHits = 512
 )

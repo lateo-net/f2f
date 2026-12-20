@@ -12,7 +12,7 @@ const indexRefreshLead = 8 * time.Hour
 
 // indexMissingGrace is the quiet period after the server first notices a
 // present client with no index. Building that index can take a long time on
-// a first share, so the first ask waits two hours.
+// a first share, so the first ask waits X hours.
 const indexMissingGrace = 2 * time.Hour
 
 // indexMissingEvery is how often a client who is still present, and still
@@ -23,7 +23,7 @@ const indexMissingEvery = 8 * time.Hour
 // indexAskWindow is how long presence replies repeat one missing-index ask.
 // Heartbeats during these eight minutes carry the same ask. The client
 // answers it once, then waits indexMissingEvery.
-const indexAskWindow = 8 * time.Minute
+const indexAskWindow = 32 * time.Minute
 
 // indexAsk remembers the next missing-index solicitation for one member.
 // until keeps the header on the replies that follow the moment it fires.

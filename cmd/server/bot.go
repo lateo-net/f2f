@@ -584,8 +584,7 @@ func (s *Server) botDiag(cid, peerID string) string {
 }
 
 // diagStaleSeconds is how long a heartbeat may sit before /diag calls it late.
-// Clients refresh presence about every 4 seconds.
-const diagStaleSeconds int64 = 15
+const diagStaleSeconds int64 = 16
 
 // callOllama asks the configured model for one reply.
 func (s *Server) callOllama(cid, peerID, msg string, hist []string, profile string) (string, error) {

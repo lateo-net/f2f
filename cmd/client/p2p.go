@@ -35,7 +35,7 @@ func safeAvatarData(s string) string {
 }
 
 // heartbeatInterval is how often the client refreshes the server link and the peer list.
-const heartbeatInterval = 4 * time.Second
+const heartbeatInterval = 8 * time.Second
 
 // heartbeatLoop keeps presence, the peer list, and the server banner fresh.
 // The wall is refreshed on its own, slower cadence.

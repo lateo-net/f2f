@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"f2f/internal/protocol"
+
 	"golang.org/x/time/rate"
 )
 
@@ -79,16 +80,16 @@ func (s *Server) rejectSig(w http.ResponseWriter, r *http.Request, cid string) {
 }
 
 // allowWrite is the per-address budget for wall, relay, and signal posts.
-// Five per second with a burst of forty absorbs a client catching up.
+// Four per second with a burst of forty-eight absorbs a client catching up.
 // It is a different map from the index limiter, so one does not spend the other.
 func (s *Server) allowWrite(ip string) bool {
-	return s.allowNamed(&s.writeLimiter, ip, 5, 40)
+	return s.allowNamed(&s.writeLimiter, ip, 4, 48)
 }
 
 // allowPeerWall is the per-key budget for wall posts.
-// Two per second with a burst of thirty lets a long local wall replay, slowly.
+// Two per second with a burst of thirty-two lets a long local wall replay, slowly.
 func (s *Server) allowPeerWall(peer string) bool {
-	return s.allowNamed(&s.wallPeerLimiter, peer, 2, 30)
+	return s.allowNamed(&s.wallPeerLimiter, peer, 2, 32)
 }
 
 // allowPeerEvents is the shared-hosting budget for one member in one community.

@@ -12,9 +12,9 @@ import (
 )
 
 // indexPollInterval is how often shared directories are checked.
-// Eight minutes is even and a multiple of eight. A configured
-// index_poll_seconds replaces it. The check does not read file bytes.
-const indexPollInterval = 8 * time.Minute
+// A configured index_poll_seconds replaces it.
+// The check does not read file bytes.
+const indexPollInterval = 16 * time.Minute
 
 // fileStamp is the cheap identity of one indexed file.
 // Size and modification time show a new, edited, or replaced file

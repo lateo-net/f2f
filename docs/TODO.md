@@ -86,6 +86,8 @@ Légende :
 
 ## À faire — Client
 
+- [ ] Adressage IP : passer à un tuple (@ip_lan,@ip_publique), connexion p2p prioritaire par @ip_lan, fallback @ip_publique
+- [ ] Heartbeat : alléger si pas sur LAN
 - [ ] Support IPv6 complet dans les connexions P2P (actuellement blocklist seulement)
 - [?] Packaging (deb, Homebrew, Windows installer, pkg FreeBSD)
 

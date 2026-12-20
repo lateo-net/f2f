@@ -18,7 +18,7 @@ var ramFallbackOnce sync.Once
 // ramFallback is used when the operating system does not answer.
 func ramFallback() int64 {
 	ramFallbackOnce.Do(func() {
-		log.Printf("available RAM unknown, file indexes capped from a 512 MiB assumption")
+		log.Printf("available RAM unknown, file indexes capped from a 1024 MiB assumption")
 	})
-	return 512 << 20
+	return 1024 << 20
 }

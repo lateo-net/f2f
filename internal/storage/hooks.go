@@ -6,7 +6,7 @@ import (
 )
 
 // hookQueueCap is how many notices one community keeps. Older ones are dropped.
-const hookQueueCap = 24
+const hookQueueCap = 16
 
 // hookBodyCap refuses a notice that is already far past the clipped text.
 const hookBodyCap = 4096

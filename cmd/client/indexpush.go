@@ -46,12 +46,12 @@ func indexFingerprint(metas []files.FileMeta) string {
 
 // indexRefreshGap is the shortest pause between two uploads of an index the
 // server already has and wants renewed. The server keeps asking through the
-// whole lead, every few seconds. One answer per eight minutes is enough.
+// whole lead, every few seconds. One answer per X minutes is enough.
 const indexRefreshGap = 8 * time.Minute
 
 // indexMissingRefreshGap is the shortest pause between two uploads started
-// because the server has no index for this client. Those asks last eight
-// minutes and return at most every eight hours, so the client answers once
+// because the server has no index for this client. Those asks last X
+// minutes and return at most every X hours, so the client answers once
 // per cycle.
 const indexMissingRefreshGap = 8 * time.Hour
 

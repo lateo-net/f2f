@@ -20,11 +20,11 @@ const defaultTerms = `f2f sert à échanger avec des personnes que tu connais.
 
 Le mur et les fichiers sont chiffrés avec le secret de la communauté. Le serveur ne peut pas les lire.
 
-Tu choisis ce que tu publies et ce que tu partages. Ne partage pas de secrets (clefs, jetons, documents sensibles).
+Tu choisis ce que tu publies et ce que tu partages. Ne partage pas de secrets (fichiers sensibles).
 
-Reste respectueux et tolérant. N'essaie pas de tout casser : ce n'est pas une place pour un hooligan.
+Reste respectueux et tolérant.
 
-Accepter signifie que tu as lu ce texte.`
+Accepter signifie que tu as lu et compris ce texte.`
 
 // prepareTerms normalizes the configured terms and returns the public text
 // plus the hex SHA-256 of that text. Newlines become \n and NUL bytes are dropped.

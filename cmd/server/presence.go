@@ -14,8 +14,8 @@ import (
 	"f2f/internal/version"
 )
 
-// presenceTTL is how long a peer stays listed without a new heartbeat.
-const presenceTTL int64 = 96
+// presenceTTL is how long (seconds) a peer stays listed without a new heartbeat.
+const presenceTTL int64 = 128
 
 // cleanup drops peers that have not been seen recently and forgets expired
 // community-creation challenges.
@@ -264,7 +264,7 @@ func peerEventsSince(c *Community, since int64) (events []peerEvent, reset bool)
 }
 
 // peerEventHold is how long a dedicated server keeps GET /v1/peer-events open.
-const peerEventHold = 20 * time.Second
+const peerEventHold = 16 * time.Second
 
 // peerEventWait is how long this server keeps a peer-event read open.
 // Behind the shared-hosting proxy the reply is immediate: one Python

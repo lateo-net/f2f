@@ -449,11 +449,11 @@ func (c *Client) loadWalls() {
 
 // wallSyncInterval keeps the encrypted wall download slower than the heartbeat,
 // so a short heartbeat does not reload the wall on every tick.
-const wallSyncInterval = 30 * time.Second
+const wallSyncInterval = 64 * time.Second
 
 // wallPageSize is how many wall messages one load adds.
 // The button that asks for older messages stays hidden until a full page is not enough.
-const wallPageSize = 5
+const wallPageSize = 4
 
 // syncAllWalls downloads the encrypted wall of every joined community.
 func (c *Client) syncAllWalls() {
