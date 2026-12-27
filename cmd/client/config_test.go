@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"log"
 	"os"
 	"path/filepath"
@@ -129,7 +130,7 @@ func TestStartupConfigBlock(t *testing.T) {
 		"[config] share /tmp/photos (all communities)",
 		"[config] share /tmp/notes (famille)",
 		"[config] rate limit global off",
-		"[config] index poll 480s",
+		"[config] index poll 960s",
 		"[config] index running",
 		"[config] git " + defaultGitRemote + " branch main auto off install off",
 	} {
@@ -146,6 +147,37 @@ func TestStartupConfigBlock(t *testing.T) {
 		if strings.Contains(got, secret) {
 			t.Fatalf("secret leaked: %q", got)
 		}
+	}
+}
+
+// TestLoadConfigRemovesLegacyRecentPeers checks that loading an old
+// configuration rewrites away the plaintext endpoint cache.
+func TestLoadConfigRemovesLegacyRecentPeers(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("F2F_CLIENT_DIR", dir)
+	c, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateKey := hex.EncodeToString(c.identity.PrivateKey)
+	body := []byte(`{"private_key":"` + privateKey + `","communities":[],"shared_dirs":[],"recent_peers":{"peer":"192.168.1.20:40000"}}`)
+	if err := os.WriteFile(filepath.Join(dir, "f2f-config.json"), body, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := again.loadConfig(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "f2f-config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), "recent_peers") || strings.Contains(string(got), "192.168.1.20") {
+		t.Fatalf("legacy plaintext peer cache survived rewrite: %s", got)
 	}
 }
 

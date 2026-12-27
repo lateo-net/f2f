@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"log"
 	"strings"
+	"time"
 
 	"f2f/internal/client"
 	"f2f/internal/session"
@@ -33,11 +34,15 @@ func (c *Client) signalHintsSeen() bool {
 // noteWallRev downloads the wall when its revision changed or a local post
 // is waiting. A download already in flight is left to finish. The revision
 // is recorded only after that download succeeds and still matches.
-func (c *Client) noteWallRev(comm CommunityConfig, reply client.PresenceReply) {
+func (c *Client) noteWallRev(comm CommunityConfig, server string, generation uint64, reply client.PresenceReply) {
 	if !reply.WallRevSet || comm.ID == "" {
 		return
 	}
 	c.mu.Lock()
+	if !c.communityRequestCurrentLocked(comm, server, generation) {
+		c.mu.Unlock()
+		return
+	}
 	c.sawWallRev = true
 	if c.wallAnnounced == nil {
 		c.wallAnnounced = map[string]string{}
@@ -50,23 +55,42 @@ func (c *Client) noteWallRev(comm CommunityConfig, reply client.PresenceReply) {
 	if !due || loading {
 		return
 	}
-	go c.syncWallRev(comm.ID, comm.Secret, reply.WallRev)
+	go c.syncWallRev(comm, server, generation, reply.WallRev)
 }
 
 // syncWallRev downloads the wall and remembers rev when that download is the
 // revision still announced. A newer announcement stays due for the next presence.
-func (c *Client) syncWallRev(cid, secret, rev string) {
-	if !c.syncWall(cid, secret, 0) {
+func (c *Client) syncWallRev(comm CommunityConfig, server string, generation uint64, rev string) {
+	if !c.syncWallForConfig(comm, server, generation, 0) {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.communityRequestCurrentLocked(comm, server, generation) || c.wallAnnounced[comm.ID] != rev {
+		return
+	}
 	if c.wallSynced == nil {
 		c.wallSynced = map[string]string{}
 	}
-	if c.wallAnnounced[cid] == rev {
-		c.wallSynced[cid] = rev
-	}
+	c.wallSynced[comm.ID] = rev
+}
+
+// themeConfigCurrentLocked reports whether server and generation still own the
+// theme revision state. The caller holds c.mu.
+func (c *Client) themeConfigCurrentLocked(server string, generation uint64) bool {
+	return c.themeGeneration == generation && strings.TrimRight(c.config.ServerURL, "/") == strings.TrimRight(server, "/")
+}
+
+// resetThemeForServerLocked invalidates revision state when the server URL is
+// replaced. An older applyThemeRev goroutine will then exit without clearing or
+// publishing into the new server's state. The caller holds c.mu.
+func (c *Client) resetThemeForServerLocked() {
+	c.themeGeneration++
+	c.themeServer = ""
+	c.themeRevWanted = ""
+	c.themeRev = ""
+	c.sawThemeRev = false
+	c.themeRevBusy = false
 }
 
 // noteThemeRev compares the announced theme revision with the last one read.
@@ -76,11 +100,28 @@ func (c *Client) syncWallRev(cid, secret, rev string) {
 // A read already running is left to finish. The latest announcement is kept
 // and applied when that read ends, so a heartbeat does not start another read.
 func (c *Client) noteThemeRev(rev string) {
+	c.mu.RLock()
+	server := strings.TrimRight(c.config.ServerURL, "/")
+	generation := c.themeGeneration
+	c.mu.RUnlock()
+	c.noteThemeRevForConfig(rev, server, generation)
+}
+
+// noteThemeRevForConfig accepts a revision only for the server generation that
+// produced it. This prevents a late presence/probe reply from starting a theme
+// refresh against a different server.
+func (c *Client) noteThemeRevForConfig(rev, server string, generation uint64) {
 	rev = strings.TrimSpace(rev)
-	if rev == "" || len(rev) > 64 {
+	server = strings.TrimRight(strings.TrimSpace(server), "/")
+	if rev == "" || len(rev) > 64 || server == "" {
 		return
 	}
 	c.mu.Lock()
+	if !c.themeConfigCurrentLocked(server, generation) {
+		c.mu.Unlock()
+		return
+	}
+	c.themeServer = server
 	c.themeRevWanted = rev
 	same := c.sawThemeRev && c.themeRev == rev
 	busy := c.themeRevBusy
@@ -95,25 +136,34 @@ func (c *Client) noteThemeRev(rev string) {
 	if first {
 		log.Printf("template revision %s", rev)
 	}
-	go c.applyThemeRev()
+	go c.applyThemeRevForConfig(server, generation)
 }
 
-// applyThemeRev reads the theme versions after the server announced a change.
-// The revision is remembered only when that read succeeds, so a failed read
-// is tried again on the next announcement. A newer announcement that arrived
-// during the read is compared before this pass ends.
-func (c *Client) applyThemeRev() {
+// applyThemeRevForConfig reads theme versions only while its server generation
+// is current. A stale goroutine returns without touching the new generation's
+// busy flag, revision, or active theme.
+func (c *Client) applyThemeRevForConfig(server string, generation uint64) {
 	for {
 		c.mu.Lock()
+		if !c.themeConfigCurrentLocked(server, generation) {
+			c.mu.Unlock()
+			return
+		}
 		rev := c.themeRevWanted
 		c.mu.Unlock()
-		if !c.refreshActiveTemplate() {
+		if !c.refreshActiveTemplateForConfig(server, generation) {
 			c.mu.Lock()
-			c.themeRevBusy = false
+			if c.themeConfigCurrentLocked(server, generation) && c.themeRevWanted == rev {
+				c.themeRevBusy = false
+			}
 			c.mu.Unlock()
 			return
 		}
 		c.mu.Lock()
+		if !c.themeConfigCurrentLocked(server, generation) {
+			c.mu.Unlock()
+			return
+		}
 		if c.themeRevWanted != rev {
 			c.mu.Unlock()
 			continue
@@ -128,11 +178,15 @@ func (c *Client) applyThemeRev() {
 
 // noteSignal remembers whether this community has a signal waiting.
 // A rising flag starts one read. Further presence ticks do not stack reads.
-func (c *Client) noteSignal(comm CommunityConfig, reply client.PresenceReply) {
+func (c *Client) noteSignal(comm CommunityConfig, server string, generation uint64, reply client.PresenceReply) {
 	if !reply.SignalSet || comm.ID == "" {
 		return
 	}
 	c.mu.Lock()
+	if !c.communityRequestCurrentLocked(comm, server, generation) {
+		c.mu.Unlock()
+		return
+	}
 	c.sawSignalHint = true
 	if c.signalWait == nil {
 		c.signalWait = map[string]bool{}
@@ -140,7 +194,7 @@ func (c *Client) noteSignal(comm CommunityConfig, reply client.PresenceReply) {
 	c.signalWait[comm.ID] = reply.Signal
 	c.mu.Unlock()
 	if reply.Signal {
-		go c.pollCommunity(comm)
+		go c.pollCommunityForConfig(comm, server, generation)
 	}
 }
 
@@ -151,6 +205,8 @@ func (c *Client) noteSignal(comm CommunityConfig, reply client.PresenceReply) {
 func (c *Client) pollSignals(waitingOnly bool) {
 	c.mu.RLock()
 	comms := append([]CommunityConfig(nil), c.config.Communities...)
+	server := c.config.ServerURL
+	generation := c.configGeneration
 	hints := c.sawSignalHint
 	wait := make(map[string]bool, len(c.signalWait))
 	for id, on := range c.signalWait {
@@ -161,7 +217,7 @@ func (c *Client) pollSignals(waitingOnly bool) {
 		if waitingOnly && hints && !wait[comm.ID] {
 			continue
 		}
-		c.pollCommunity(comm)
+		c.pollCommunityForConfig(comm, server, generation)
 	}
 }
 
@@ -169,8 +225,23 @@ func (c *Client) pollSignals(waitingOnly bool) {
 // A second call while the first is running returns. The server clears the
 // queue on a successful read, so two overlapping reads would split it.
 func (c *Client) pollCommunity(comm CommunityConfig) {
+	c.mu.RLock()
+	current, joined := c.communityByID(comm.ID)
+	server := c.config.ServerURL
+	generation := c.configGeneration
+	c.mu.RUnlock()
+	if !joined || current.Name != comm.Name || current.Secret != comm.Secret {
+		return
+	}
+	c.pollCommunityForConfig(comm, server, generation)
+}
+
+// pollCommunityForConfig drains signals only for the configuration that
+// requested the read. Both the initial busy-state update and every subsequent
+// network response are checked against that snapshot.
+func (c *Client) pollCommunityForConfig(comm CommunityConfig, server string, generation uint64) {
 	c.mu.Lock()
-	if c.signalBusy[comm.ID] {
+	if !c.communityRequestCurrentLocked(comm, server, generation) || c.signalBusy[comm.ID] {
 		c.mu.Unlock()
 		return
 	}
@@ -178,18 +249,29 @@ func (c *Client) pollCommunity(comm CommunityConfig) {
 		c.signalBusy = map[string]bool{}
 	}
 	c.signalBusy[comm.ID] = true
-	server := c.config.ServerURL
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
 		delete(c.signalBusy, comm.ID)
 		c.mu.Unlock()
 	}()
-	msgs, err := client.PollSignals(server, comm.ID, c.identity)
+	msgs, err := client.PollSignals(server, comm.ID, c.identity, comm.Secret)
 	if err != nil {
 		return
 	}
+	c.mu.RLock()
+	current := c.communityRequestCurrentLocked(comm, server, generation)
+	c.mu.RUnlock()
+	if !current {
+		return
+	}
 	for _, m := range msgs {
+		c.mu.RLock()
+		current = c.communityRequestCurrentLocked(comm, server, generation)
+		c.mu.RUnlock()
+		if !current {
+			return
+		}
 		payload, _ := m["payload"].(string)
 		if strings.HasPrefix(payload, "RELAY ") {
 			from, _ := m["from"].(string)
@@ -204,35 +286,71 @@ func (c *Client) pollCommunity(comm CommunityConfig) {
 				log.Printf("could not decrypt relay payload from %s", shortID(from))
 				continue
 			}
-			c.handleMessage(from, comm.ID, plain)
+			c.handleRelayMessage(from, comm.ID, plain)
 			continue
 		}
 		if len(payload) > 5 && payload[:5] == "DIAL " {
 			endpoint := payload[5:]
 			from, _ := m["from"].(string)
+			c.mu.RLock()
+			// A DIAL signal can request a new session, so it needs the same
+			// fresh-admission boundary as an automatic dial. Existing sessions
+			// are not removed when this check fails.
+			admitted := c.peerListOK[comm.ID] && c.peerAdmittedLocked(from, comm.ID)
+			endpoints := []string{endpoint}
+			if admitted {
+				for _, peer := range c.peers[comm.ID] {
+					if peer.PeerID == from {
+						if known := dialEndpointsForPeer(peer); len(known) > 0 {
+							endpoints = known
+						}
+						break
+					}
+				}
+			}
+			c.mu.RUnlock()
+			if !admitted {
+				continue
+			}
 			log.Printf("received DIAL request to %s", endpoint)
-			sec, err := client.DialPeer(endpoint, comm.Secret, c.identity, comm.ID)
+			sec, err := client.DialPeerEndpoints(endpoints, comm.Secret, c.identity, comm.ID, from)
 			if err != nil {
 				log.Printf("dial back failed: %v", err)
 				c.mu.Lock()
-				c.relayMode[from] = true
-				if c.linkCommunity == nil {
-					c.linkCommunity = map[string]string{}
+				if !c.communityRequestCurrentLocked(comm, server, generation) {
+					c.mu.Unlock()
+					continue
 				}
-				c.linkCommunity[from] = comm.ID
-				server := c.config.ServerURL
+				if !c.peerListOK[comm.ID] {
+					c.mu.Unlock()
+					continue
+				}
+				healthy := c.noteDialFailureLocked(from, comm.ID)
+				if !healthy {
+					if c.dialRetryAt == nil {
+						c.dialRetryAt = make(map[string]time.Time)
+					}
+					c.dialRetryAt[comm.ID+"|"+from] = time.Now().Add(heartbeatInterval)
+				}
 				c.mu.Unlock()
+				if healthy {
+					continue
+				}
 				go c.shareProfileWith(from, comm.ID, nil, server)
 				continue
 			}
 			c.mu.Lock()
-			c.conns[from] = sec
-			delete(c.relayMode, from)
-			if c.linkCommunity == nil {
-				c.linkCommunity = map[string]string{}
+			if !c.communityRequestCurrentLocked(comm, server, generation) {
+				c.mu.Unlock()
+				sec.Close()
+				continue
 			}
-			c.linkCommunity[from] = comm.ID
-			server := c.config.ServerURL
+			if !c.installAdmittedDirectConnLocked(from, comm.ID, sec) {
+				c.mu.Unlock()
+				sec.Close()
+				continue
+			}
+			delete(c.dialRetryAt, comm.ID+"|"+from)
 			c.mu.Unlock()
 			go c.shareProfileWith(from, comm.ID, sec, server)
 			go c.sendPendingChatToPeer(from)

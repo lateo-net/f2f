@@ -14,30 +14,39 @@ type MetricsStore struct {
 }
 
 // OpenMetrics opens the separate metrics database.
-// It uses the same lock settings as the community database: a metrics
-// insert must not fail because a read of recent samples still holds a connection.
+// It uses the same lock settings and bounded busy retries as the community
+// database: a metrics insert must not fail because another initialization holds
+// the write lock. IF NOT EXISTS makes a retry after a partial DDL safe.
 func OpenMetrics(path string) (*MetricsStore, error) {
-	db, err := openSQLite(path)
-	if err != nil {
-		return nil, err
+	const attempts = 4
+	var lastErr error
+	for attempt := 0; attempt < attempts; attempt++ {
+		db, err := openSQLite(path)
+		if err == nil {
+			_, err = db.Exec(`
+				CREATE TABLE IF NOT EXISTS samples (
+					ts INTEGER NOT NULL,
+					communities INTEGER,
+					peers INTEGER,
+					auth_failures INTEGER,
+					goroutines INTEGER,
+					alloc_mb INTEGER,
+					alert TEXT
+				);
+				CREATE INDEX IF NOT EXISTS idx_samples_ts ON samples(ts);
+			`)
+			if err == nil {
+				return &MetricsStore{db: db}, nil
+			}
+			db.Close()
+		}
+		lastErr = err
+		if !isSQLiteBusy(err) || attempt == attempts-1 {
+			return nil, lastErr
+		}
+		time.Sleep(time.Duration(attempt+1) * 50 * time.Millisecond)
 	}
-	_, err = db.Exec(`
-		CREATE TABLE IF NOT EXISTS samples (
-			ts INTEGER NOT NULL,
-			communities INTEGER,
-			peers INTEGER,
-			auth_failures INTEGER,
-			goroutines INTEGER,
-			alloc_mb INTEGER,
-			alert TEXT
-		);
-		CREATE INDEX IF NOT EXISTS idx_samples_ts ON samples(ts);
-	`)
-	if err != nil {
-		db.Close()
-		return nil, err
-	}
-	return &MetricsStore{db: db}, nil
+	return nil, lastErr
 }
 
 // Record stores one metrics sample.
@@ -73,12 +82,15 @@ func (m *MetricsStore) Recent(n int) ([]map[string]any, error) {
 		var comm, peers, fails, gr, alloc int
 		var alert string
 		if err := rows.Scan(&ts, &comm, &peers, &fails, &gr, &alloc, &alert); err != nil {
-			continue
+			return nil, err
 		}
 		out = append(out, map[string]any{
 			"ts": ts, "communities": comm, "peers": peers,
 			"auth_failures": fails, "goroutines": gr, "alloc_mb": alloc, "alert": alert,
 		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -103,12 +115,15 @@ func (m *MetricsStore) Anomalies(hours, threshold int) ([]map[string]any, error)
 		var comm, peers, fails int
 		var alert string
 		if err := rows.Scan(&ts, &comm, &peers, &fails, &alert); err != nil {
-			continue
+			return nil, err
 		}
 		out = append(out, map[string]any{
 			"ts": ts, "communities": comm, "peers": peers,
 			"auth_failures": fails, "alert": alert,
 		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -123,7 +138,10 @@ func (m *MetricsStore) PurgeOlderThan(days int) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
 	return n, nil
 }
 

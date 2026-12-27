@@ -106,12 +106,13 @@ Puis une phrase courte.`, communities, peers, total, runtime.NumGoroutine(),
 
 // reloadBlocklists rebuilds the active blocklist from embedded bogons,
 // local files, and optional remote lists.
-func (s *Server) reloadBlocklists(localFile string, extra []string, autoLevel1 bool, allowPrivate bool) {
+func (s *Server) reloadBlocklists(localFile string, extra []string, autoLevel1 bool, allowPrivate bool, allowLoopback bool) {
 	var lists []*blocklist.List
 	fails := 0
 
-	// Always include embedded bogons (private ranges optional)
-	lists = append(lists, blocklist.EmbeddedBogons(allowPrivate))
+	// Include embedded bogons, with only the explicitly configured loopback
+	// exception; private ranges remain controlled by allowPrivate.
+	lists = append(lists, blocklist.EmbeddedBogonsWithLoopback(allowPrivate, allowLoopback))
 
 	if localFile != "" {
 		if l, err := blocklist.LoadFile(localFile); err == nil {
@@ -198,6 +199,14 @@ func main() {
 	if v := os.Getenv("F2F_AUTO_BLUETACK"); v == "1" || v == "true" {
 		cfg.AutoBluetackL1 = true
 	}
+	if v, ok := os.LookupEnv("F2F_ALLOW_LOOPBACK"); ok {
+		enabled, err := strconv.ParseBool(v)
+		if err != nil {
+			log.Fatalf("invalid F2F_ALLOW_LOOPBACK %q: %v", v, err)
+		}
+		// Loopback is opt-in; an explicit false also overrides a JSON true.
+		cfg.AllowLoopback = enabled
+	}
 	if v := os.Getenv("F2F_MAX_CLIENTS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			cfg.MaxClients = n
@@ -230,7 +239,7 @@ func main() {
 			log.Fatalf("invalid ip_whitelist configuration: %v", err)
 		}
 	}
-	s := NewServer(cfg.OllamaURL, cfg.OllamaModel, cfg.OllamaExpertModel, cfg.DB, cfg.ModLevel, cfg.Blocklist, cfg.Blocklists, cfg.AutoBluetackL1, cfg.AllowCreate, cfg.AllowPrivate, cfg.PersistIndexes)
+	s := NewServer(cfg.OllamaURL, cfg.OllamaModel, cfg.OllamaExpertModel, cfg.DB, cfg.ModLevel, cfg.Blocklist, cfg.Blocklists, cfg.AutoBluetackL1, cfg.AllowCreate, cfg.AllowPrivate, cfg.PersistIndexes, cfg.AllowLoopback)
 	if cfg.IndexTTLHours <= 0 {
 		cfg.IndexTTLHours = defaultIndexTTLHours
 	}
@@ -299,8 +308,75 @@ func main() {
 	mux.HandleFunc("/v1/hook/", s.handleHookIngest)
 	mux.HandleFunc("/v1/community/challenge", s.handleCommunityChallenge)
 	mux.HandleFunc("/v1/community/create", s.handleCreateCommunity)
+	mux.HandleFunc("/v1/community/migrate", s.handleMigrateCommunity)
 	mux.HandleFunc("/v1/community/leave", s.handleLeave)
 	mux.HandleFunc("/v1/community/transfer", s.handleTransfer)
+	mux.HandleFunc("/v1/community/poll", func(w http.ResponseWriter, r *http.Request) {
+		s.handleCreateCommunityItem(w, r, protocol.CommunityItemPoll)
+	})
+	mux.HandleFunc("/v1/community/idea", func(w http.ResponseWriter, r *http.Request) {
+		s.handleCreateCommunityItem(w, r, protocol.CommunityItemIdea)
+	})
+	mux.HandleFunc("/v1/community/polls", func(w http.ResponseWriter, r *http.Request) {
+		s.handleListCommunityItems(w, r, protocol.CommunityItemPoll, false)
+	})
+	mux.HandleFunc("/v1/community/ideas", func(w http.ResponseWriter, r *http.Request) {
+		s.handleListCommunityItems(w, r, protocol.CommunityItemIdea, false)
+	})
+	mux.HandleFunc("/v1/community/polls/count", func(w http.ResponseWriter, r *http.Request) {
+		s.handleCountCommunityItems(w, r, protocol.CommunityItemPoll)
+	})
+	mux.HandleFunc("/v1/community/ideas/count", func(w http.ResponseWriter, r *http.Request) {
+		s.handleCountCommunityItems(w, r, protocol.CommunityItemIdea)
+	})
+	mux.HandleFunc("/v1/community/polls/archives", func(w http.ResponseWriter, r *http.Request) {
+		s.handleListCommunityItems(w, r, protocol.CommunityItemPoll, true)
+	})
+	mux.HandleFunc("/v1/community/ideas/archives", func(w http.ResponseWriter, r *http.Request) {
+		s.handleListCommunityItems(w, r, protocol.CommunityItemIdea, true)
+	})
+	mux.HandleFunc("/v1/community/poll/action", func(w http.ResponseWriter, r *http.Request) {
+		s.handleCommunityItemAction(w, r, protocol.CommunityItemPoll)
+	})
+	mux.HandleFunc("/v1/community/idea/action", func(w http.ResponseWriter, r *http.Request) {
+		s.handleCommunityItemAction(w, r, protocol.CommunityItemIdea)
+	})
+	mux.HandleFunc("/v1/community/poll/vote", func(w http.ResponseWriter, r *http.Request) {
+		s.handleCommunityItemResponse(w, r, protocol.CommunityItemPoll, protocol.CommunityItemVote)
+	})
+	mux.HandleFunc("/v1/community/idea/react", func(w http.ResponseWriter, r *http.Request) {
+		s.handleCommunityItemResponse(w, r, protocol.CommunityItemIdea, protocol.CommunityItemReaction)
+	})
+	mux.HandleFunc("/v1/community/polls/votes", func(w http.ResponseWriter, r *http.Request) {
+		s.handleListCommunityItemResponses(w, r, protocol.CommunityItemPoll, protocol.CommunityItemVote, false)
+	})
+	mux.HandleFunc("/v1/community/polls/votes/archives", func(w http.ResponseWriter, r *http.Request) {
+		s.handleListCommunityItemResponses(w, r, protocol.CommunityItemPoll, protocol.CommunityItemVote, true)
+	})
+	mux.HandleFunc("/v1/community/ideas/reactions", func(w http.ResponseWriter, r *http.Request) {
+		s.handleListCommunityItemResponses(w, r, protocol.CommunityItemIdea, protocol.CommunityItemReaction, false)
+	})
+	mux.HandleFunc("/v1/community/ideas/reactions/archives", func(w http.ResponseWriter, r *http.Request) {
+		s.handleListCommunityItemResponses(w, r, protocol.CommunityItemIdea, protocol.CommunityItemReaction, true)
+	})
+	mux.HandleFunc("/v1/community/poll/report", func(w http.ResponseWriter, r *http.Request) {
+		s.handleCommunityItemReport(w, r, protocol.CommunityItemPoll)
+	})
+	mux.HandleFunc("/v1/community/idea/report", func(w http.ResponseWriter, r *http.Request) {
+		s.handleCommunityItemReport(w, r, protocol.CommunityItemIdea)
+	})
+	mux.HandleFunc("/v1/community/polls/reports", func(w http.ResponseWriter, r *http.Request) {
+		s.handleListCommunityItemReports(w, r, protocol.CommunityItemPoll)
+	})
+	mux.HandleFunc("/v1/community/ideas/reports", func(w http.ResponseWriter, r *http.Request) {
+		s.handleListCommunityItemReports(w, r, protocol.CommunityItemIdea)
+	})
+	mux.HandleFunc("/v1/community/poll/report/ignore", func(w http.ResponseWriter, r *http.Request) {
+		s.handleCommunityItemIgnore(w, r, protocol.CommunityItemPoll)
+	})
+	mux.HandleFunc("/v1/community/idea/report/ignore", func(w http.ResponseWriter, r *http.Request) {
+		s.handleCommunityItemIgnore(w, r, protocol.CommunityItemIdea)
+	})
 	mux.HandleFunc("/v1/image/check", s.handleImageCheck)
 	mux.HandleFunc("/v1/alert", s.handleAlert)
 	mux.HandleFunc("/v1/metrics", s.handleMetrics)

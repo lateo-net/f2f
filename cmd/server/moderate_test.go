@@ -37,7 +37,7 @@ func TestModerateTextRequiresASignature(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	const cid = "abcdef0123456789abcdef0123456789"
+	const cid = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
 	const secret = "règle-secrète-ne-pas-journaliser"
 	if err := st.SetSetting("mod_prompt", secret); err != nil {
 		t.Fatal(err)
@@ -124,7 +124,7 @@ func TestModerateTextRateLimit(t *testing.T) {
 		modLevel: "off",
 		lockouts: map[string]*lockout{},
 	}
-	const cid = "abcdef0123456789abcdef0123456789"
+	const cid = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
 	for i := 0; i < 4; i++ {
 		if rec := postModerate(s, cid, peer, "bonjour", true); rec.Code != http.StatusOK {
 			t.Fatalf("burst %d: %d %s", i, rec.Code, rec.Body.String())
@@ -140,13 +140,14 @@ func postModerate(s *Server, cid string, peer *protocol.PeerIdentity, text strin
 	ts := time.Now().Unix()
 	body := map[string]any{
 		"text":         text,
+		"purpose":      "post",
 		"community_id": cid,
 		"peer_id":      peer.ID,
 		"timestamp":    ts,
 		"public_key":   base64.StdEncoding.EncodeToString(peer.PublicKey),
 	}
 	if signed {
-		sig := peer.Sign(cid, peer.ID, ts, []byte(protocol.ModeratePayload(text)))
+		sig := peer.Sign(cid, peer.ID, ts, []byte(protocol.ModeratePurposePayload(text, "post")))
 		body["signature"] = base64.StdEncoding.EncodeToString(sig)
 	}
 	b, _ := json.Marshal(body)

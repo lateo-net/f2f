@@ -126,6 +126,38 @@ func TestForwardedClientIPRequiresTheLocalToken(t *testing.T) {
 	}
 }
 
+// TestAllowLoopbackKeepsProxyAuthentication checks that the local test exception
+// allows a direct loopback client without trusting forwarded addresses or
+// bypassing proxy authentication.
+func TestAllowLoopbackKeepsProxyAuthentication(t *testing.T) {
+	s := &Server{}
+	s.reloadBlocklists("", nil, false, true, true)
+	seen := ""
+	direct := guardRequests(s, "", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = clientIP(r)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	req.RemoteAddr = "127.0.0.1:40000"
+	req.Header.Set("X-F2F-Client-IP", "8.8.8.8")
+	rec := httptest.NewRecorder()
+	direct.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent || seen != "127.0.0.1" {
+		t.Fatalf("direct loopback: code=%d ip=%q body=%s", rec.Code, seen, rec.Body.String())
+	}
+
+	proxied := guardRequests(s, "secret-token", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	req = httptest.NewRequest(http.MethodGet, "/health", nil)
+	req.RemoteAddr = "127.0.0.1:40000"
+	rec = httptest.NewRecorder()
+	proxied.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("proxy authentication was bypassed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 // TestProxyTokenIsNotLogged checks that enabling the wrapper records the
 // mode and never the token itself.
 func TestProxyTokenIsNotLogged(t *testing.T) {

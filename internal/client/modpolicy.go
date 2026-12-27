@@ -66,20 +66,21 @@ func SetCommunityMod(serverURL, communityID, level, prompt string, id *protocol.
 	return nil
 }
 
-// GetCommunityMod reads the text policy. The prompt is not part of the signed payload.
-func GetCommunityMod(serverURL, communityID string, id *protocol.PeerIdentity) (CommunityPolicy, error) {
+// GetCommunityMod reads the text policy with both peer and community proofs.
+// The prompt is not part of either signed payload; the secret stays client-side.
+func GetCommunityMod(serverURL, communityID string, id *protocol.PeerIdentity, communitySecret string) (CommunityPolicy, error) {
 	var out CommunityPolicy
-	if id == nil {
-		return out, fmt.Errorf("missing identity")
+	stamp, err := SignStampWithCommunity(communityID, "mod-read", id, communitySecret)
+	if err != nil {
+		return out, err
 	}
-	ts := time.Now().Unix()
-	sig := id.Sign(communityID, id.ID, ts, []byte("mod-read"))
 	q := url.Values{}
 	q.Set("community_id", communityID)
 	q.Set("peer_id", id.ID)
-	q.Set("timestamp", strconv.FormatInt(ts, 10))
-	q.Set("signature", base64.StdEncoding.EncodeToString(sig))
-	q.Set("public_key", base64.StdEncoding.EncodeToString(id.PublicKey))
+	q.Set("timestamp", strconv.FormatInt(stamp.Timestamp, 10))
+	q.Set("signature", stamp.Signature)
+	q.Set("public_key", stamp.PublicKey)
+	q.Set("community_signature", stamp.CommunitySignature)
 	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(serverURL, "/")+"/v1/community/mod?"+q.Encode(), nil)
 	if err != nil {
 		return out, err

@@ -15,6 +15,7 @@ func TestMemberCannotPostOnLockedWall(t *testing.T) {
 		t.Fatal(err)
 	}
 	const cid = "community-1"
+	c.config.Communities = []CommunityConfig{{ID: cid, Name: "community"}}
 	c.wallModOnly = map[string]bool{cid: true}
 	c.creatorOf = map[string]bool{}
 	if err := c.postWall(cid, "bonjour"); err == nil {
@@ -81,9 +82,9 @@ func TestWallNoticeStaysOnItsCommunity(t *testing.T) {
 		shared: {{PeerID: peer}},
 		other:  {{PeerID: peer}},
 	}
-	c.conns = map[string]*session.SecureConn{peer: nil}
+	c.conns = map[string]*session.SecureConn{peer: {}}
 	c.linkCommunity = map[string]string{peer: shared}
-	c.relayMode = map[string]bool{}
+	c.relayMode = map[string]map[string]bool{}
 	direct, relay := c.wallNoticePeers(other)
 	if len(direct) != 0 || len(relay) != 0 {
 		t.Fatalf("other community used the shared link: direct=%v relay=%v", direct, relay)

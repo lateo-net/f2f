@@ -92,10 +92,12 @@ func TestPauseFreesTheSlot(t *testing.T) {
 // TestResumeGoesToTheTail puts a paused download behind files already waiting.
 func TestResumeGoesToTheTail(t *testing.T) {
 	peer := "abcdef01"
+	dir := t.TempDir()
 	c := &Client{
+		config: Config{DownloadDir: dir},
 		downloads: map[string]*Download{
 			peer + "|old":  {Name: "old", PeerID: peer, Status: "queued", QueuedAt: 5},
-			peer + "|held": {Name: "held", PeerID: peer, Status: "paused", QueuedAt: 1},
+			peer + "|held": {Name: "held", PeerID: peer, Status: "paused", QueuedAt: 1, Path: partFileUnique(dir, "held", "resume-test")},
 		},
 		conns: map[string]*session.SecureConn{},
 	}
@@ -117,11 +119,11 @@ func TestEnqueueStopsAtTheCap(t *testing.T) {
 		conns:     map[string]*session.SecureConn{},
 	}
 	for i := 0; i < maxQueuedTransfers; i++ {
-		if !c.enqueueDownload(peer, fmt.Sprintf("f%d", i), 10, 0, 0) {
+		if !c.enqueueDownload(peer, "community", fmt.Sprintf("f%d", i), 10, 0, 0) {
 			t.Fatalf("enqueue %d", i)
 		}
 	}
-	if c.enqueueDownload(peer, "overflow", 10, 0, 0) {
+	if c.enqueueDownload(peer, "community", "overflow", 10, 0, 0) {
 		t.Fatal("cap")
 	}
 }
@@ -135,16 +137,16 @@ func TestAdmitUploadQueuesPastTwoActive(t *testing.T) {
 	}
 	for i := 0; i < defaultMaxUploads; i++ {
 		name := fmt.Sprintf("busy%d", i)
-		c.uploads[peer+"|"+name] = &Download{Name: name, PeerID: peer, Status: "active"}
+		c.uploads[peer+"|"+name] = &Download{CommunityID: "community", Name: name, PeerID: peer, Status: "active"}
 	}
-	if c.admitUpload(peer, "next", "next", 0, 0, 4) {
+	if c.admitUpload(peer, "community", "next", "next", 0, 0, 4) {
 		t.Fatal("should wait")
 	}
 	if c.uploads[peer+"|next"] == nil || c.uploads[peer+"|next"].Status != "queued" {
 		t.Fatal("queued")
 	}
 	before := c.uploads[peer+"|busy0"].Gen
-	if c.admitUpload(peer, "busy0", "again", 80, 0, 4) {
+	if c.admitUpload(peer, "community", "busy0", "again", 80, 0, 4) {
 		t.Fatal("no connection, the restarted send waits")
 	}
 	got := c.uploads[peer+"|busy0"]
@@ -162,6 +164,7 @@ func TestDeleteDownloadRemovesThePartial(t *testing.T) {
 	}
 	peer := "abcdef01"
 	c := &Client{
+		config: Config{DownloadDir: dir},
 		downloads: map[string]*Download{
 			peer + "|song.mp3": {Name: "song.mp3", PeerID: peer, Status: "queued", Path: part},
 		},
@@ -387,17 +390,18 @@ func TestDownloadSpeedIgnoresABurstOfChunks(t *testing.T) {
 	peer := "abcdef01"
 	name := "big.iso"
 	c := &Client{
-		config:     Config{DownloadDir: dir},
+		config:     Config{DownloadDir: dir, Communities: []CommunityConfig{{ID: "community"}}},
 		downloads:  map[string]*Download{},
 		peerScores: map[string]int64{},
+		peers:      map[string][]PeerView{"community": {{PeerID: peer}}},
 	}
 	c.downloads[peer+"|"+name] = &Download{
-		Name: name, PeerID: peer, Status: "active", Path: partFile(dir, name), Total: 8 << 20,
+		CommunityID: "community", Name: name, PeerID: peer, Status: "active", Path: partFile(dir, name), Total: 8 << 20,
 	}
 	chunk := make([]byte, 512*1024)
 	var off int64
 	for i := 0; i < 8; i++ {
-		c.handleBinaryData(peer, name, off, chunk, false)
+		c.handleBinaryData(peer, "community", name, off, chunk, false)
 		off += int64(len(chunk))
 	}
 	dl := c.downloads[peer+"|"+name]

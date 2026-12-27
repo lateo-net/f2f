@@ -18,7 +18,7 @@
   "blocklist": "/etc/f2f/blocklist.txt",
   "auto_bluetack_level1": false,
   "blocklists": [
-    "http://list.iblocklist.com/?list=ydxerpxkpcfqjaybcssw&fileformat=p2p&archiveformat=gz"
+    "https://list.iblocklist.com/?list=ydxerpxkpcfqjaybcssw&fileformat=p2p&archiveformat=gz"
   ],
   "ip_whitelist": [],
   "client_ports": []

@@ -8,13 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
 
 	"f2f/internal/protocol"
-	"f2f/internal/storage"
 )
 
 // TestAuthLockoutUsesClientIPAndIPv6 checks that the lockout key is the same
@@ -70,6 +68,7 @@ func TestPeersRejectAMismatchedPeerID(t *testing.T) {
 	q.Set("timestamp", itoa64(ts))
 	q.Set("signature", base64.StdEncoding.EncodeToString(sig))
 	q.Set("public_key", base64.StdEncoding.EncodeToString(id.PublicKey))
+	q.Set("community_signature", testCommunityProofForPeer(cid, other.ID, id, ts, "list"))
 	u := "/v1/peers?" + q.Encode()
 	rec := httptest.NewRecorder()
 	s.handlePeers(rec, httptest.NewRequest(http.MethodGet, u, nil))
@@ -78,23 +77,67 @@ func TestPeersRejectAMismatchedPeerID(t *testing.T) {
 	}
 }
 
-// TestRoleRequiresAMatchingSignature checks that GET /v1/role is signed
-// and that the claimed peer id is the hash of the key.
-func TestRoleRequiresAMatchingSignature(t *testing.T) {
-	st, err := storage.Open(filepath.Join(t.TempDir(), "f2f.db"))
+// TestPeersOmitsExpiredPresence checks the signed peer listing without
+// waiting for the periodic cleanup pass.
+func TestPeersOmitsExpiredPresence(t *testing.T) {
+	s, cid := wallChainFixture(t)
+	requester, err := protocol.NewPeerIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { st.Close() })
-	s := &Server{store: st, communities: map[string]*Community{}, lockouts: map[string]*lockout{}}
+	active, err := protocol.NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired, err := protocol.NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	announcePresence(t, s, cid, requester)
+	announcePresence(t, s, cid, active)
+	announcePresence(t, s, cid, expired)
+	c := s.existingCommunity(cid)
+	c.mu.Lock()
+	c.peers[expired.ID].LastSeen = time.Now().Unix() - presenceTTL - 1
+	c.mu.Unlock()
+
+	q := signedSensitiveReadQuery(cid, requester, "list", "list")
+	rec := httptest.NewRecorder()
+	s.handlePeers(rec, httptest.NewRequest(http.MethodGet, "/v1/peers?"+q.Encode(), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("peer list: %d %s", rec.Code, rec.Body.String())
+	}
+	var page struct {
+		Peers []struct {
+			PeerID string `json:"peer_id"`
+		} `json:"peers"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	for _, peer := range page.Peers {
+		if peer.PeerID == expired.ID {
+			t.Fatal("expired peer was returned")
+		}
+		if peer.PeerID == active.ID {
+			return
+		}
+	}
+	t.Fatal("current peer was not returned")
+}
+
+// TestRoleRequiresAMatchingSignature checks that GET /v1/role is signed
+// and that the claimed peer id is the hash of the key.
+func TestRoleRequiresAMatchingSignature(t *testing.T) {
+	s, cid := wallChainFixture(t)
 	id, err := protocol.NewPeerIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cid := "abcdef0123456789abcdef0123456789"
-	if err := st.SetCreator(cid, id.ID); err != nil {
+	if err := s.store.SetCreator(cid, id.ID); err != nil {
 		t.Fatal(err)
 	}
+	announcePresence(t, s, cid, id)
 
 	rec := httptest.NewRecorder()
 	s.handleRole(rec, httptest.NewRequest(http.MethodGet, "/v1/role?community_id="+cid+"&peer_id="+id.ID, nil))
@@ -110,6 +153,7 @@ func TestRoleRequiresAMatchingSignature(t *testing.T) {
 	q.Set("timestamp", itoa64(ts))
 	q.Set("signature", base64.StdEncoding.EncodeToString(sig))
 	q.Set("public_key", base64.StdEncoding.EncodeToString(id.PublicKey))
+	q.Set("community_signature", testCommunityProof(cid, id, ts, "role"))
 	u := "/v1/role?" + q.Encode()
 	rec = httptest.NewRecorder()
 	s.handleRole(rec, httptest.NewRequest(http.MethodGet, u, nil))
@@ -134,6 +178,7 @@ func TestRoleRequiresAMatchingSignature(t *testing.T) {
 	q.Set("timestamp", itoa64(ts))
 	q.Set("signature", base64.StdEncoding.EncodeToString(sig))
 	q.Set("public_key", base64.StdEncoding.EncodeToString(id.PublicKey))
+	q.Set("community_signature", testCommunityProofForPeer(cid, other.ID, id, ts, "role"))
 	u = "/v1/role?" + q.Encode()
 	rec = httptest.NewRecorder()
 	s.handleRole(rec, httptest.NewRequest(http.MethodGet, u, nil))
@@ -142,14 +187,14 @@ func TestRoleRequiresAMatchingSignature(t *testing.T) {
 	}
 }
 
-// TestWallGetDoesNotCreateACommunity checks that reading the wall of an
-// unknown community leaves the in-memory map empty.
+// TestWallGetDoesNotCreateACommunity checks that an unauthenticated wall
+// read is refused without materializing a community in memory.
 func TestWallGetDoesNotCreateACommunity(t *testing.T) {
 	s, cid := wallChainFixture(t)
 	rec := httptest.NewRecorder()
 	s.handleWall(rec, httptest.NewRequest(http.MethodGet, "/v1/wall?community_id="+cid, nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("get: %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unsigned get: %d %s", rec.Code, rec.Body.String())
 	}
 	if s.existingCommunity(cid) != nil {
 		t.Fatal("wall read created a community")
@@ -190,6 +235,28 @@ func TestAdminRoutesStayLocal(t *testing.T) {
 	s.handleBlocklistUpdate(rec, upd)
 	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"reloaded"`)) {
 		t.Fatalf("reload: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestTemplateGetIncludesRevisionMetadata checks that the stylesheet response
+// carries the same revision used by the client cache freshness check.
+func TestTemplateGetIncludesRevisionMetadata(t *testing.T) {
+	s, _ := wallChainFixture(t)
+	const id = "themeone"
+	if _, err := s.store.SaveTemplateUpload(id, "Army", "<p>one</p>", "body{color:#111}", "", "", "", 100); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	s.handleTemplateGet(rec, httptest.NewRequest(http.MethodGet, "/v1/template?id="+id, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	var out map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["id"] != id || out["created_at"] != "100" || out["version"] != "1" {
+		t.Fatalf("template metadata = %+v", out)
 	}
 }
 

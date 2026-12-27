@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -45,9 +47,9 @@ func TestLocalBotDropsFilesAndMemory(t *testing.T) {
 	if !strings.Contains(c.localBot("", "/info mem"), "injoignable") {
 		t.Fatal("/info should explain that the server is down")
 	}
-	c.appendPM("bot", "bot", "bonjour")
-	c.appendPM("bob", "bob", "salut")
-	c.clearBotChat()
+	c.appendPM("", "bot", "bot", "bonjour")
+	c.appendPM("", "bob", "bob", "salut")
+	c.clearBotChat("")
 	if len(c.pm["bot"]) != 0 {
 		t.Fatal("the assistant thread should be empty")
 	}
@@ -60,7 +62,7 @@ func TestLocalBotDropsFilesAndMemory(t *testing.T) {
 	c.mu.Lock()
 	c.serverLatency = 40 * time.Millisecond
 	c.conns["abc"] = nil
-	c.relayMode["def"] = true
+	c.relayMode = map[string]map[string]bool{"community": {"def": true}}
 	c.mu.Unlock()
 	got := c.localDiag(25 * time.Millisecond)
 	if !strings.Contains(got, "Latence de la commande : 25 ms") || !strings.Contains(got, "40 ms") {
@@ -68,5 +70,39 @@ func TestLocalBotDropsFilesAndMemory(t *testing.T) {
 	}
 	if !strings.Contains(got, "1 directe(s), 1 en relais") {
 		t.Fatalf("links: %q", got)
+	}
+}
+
+func TestBotClearKeepsOtherCommunityHistory(t *testing.T) {
+	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
+	c, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.appendPM("community-a", "bot", "bot", "a")
+	c.appendPM("community-b", "bot", "bot", "b")
+	c.clearBotChat("community-a")
+	messages := c.pm["bot"]
+	if len(messages) != 1 || messages[0].CommunityID != "community-b" || messages[0].Text != "b" {
+		t.Fatalf("cross-community bot history was cleared: %+v", messages)
+	}
+}
+
+// TestBotUIRejectsUnknownCommunity ensures that a stale request cannot be
+// redirected to the first joined community for a bot or moderation action.
+func TestBotUIRejectsUnknownCommunity(t *testing.T) {
+	c, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.config.Communities = []CommunityConfig{{Name: "one", ID: "one"}, {Name: "two", ID: "two"}}
+	req := httptest.NewRequest(http.MethodPost, "/bot", strings.NewReader(`{"community":"missing","message":"hello"}`))
+	rec := httptest.NewRecorder()
+	c.handleBotUI(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown community status = %d", rec.Code)
+	}
+	if len(c.pm["bot"]) != 0 {
+		t.Fatalf("unknown community created bot history: %+v", c.pm["bot"])
 	}
 }

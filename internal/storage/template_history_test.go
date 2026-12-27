@@ -17,9 +17,16 @@ func TestTemplateHistoryKeepsTheLastUploads(t *testing.T) {
 	s := openHistoryStore(t)
 	defer s.Close()
 	for i := 1; i <= templates.TemplateHistoryCap+5; i++ {
-		if err := s.NoteTemplateUpload("asimov", fmt.Sprintf("a%d", i), "add", int64(i)); err != nil {
+		id := fmt.Sprintf("a%d", i)
+		if err := s.SaveTemplate(id, "Asimov", "", "", "", ""); err != nil {
 			t.Fatal(err)
 		}
+		if err := s.NoteTemplateUpload("asimov", id, "add", int64(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SaveTemplate("g1", "Gunnm", "", "", "", ""); err != nil {
+		t.Fatal(err)
 	}
 	if err := s.NoteTemplateUpload("Gunnm", "g1", "add", 7); err != nil {
 		t.Fatal(err)

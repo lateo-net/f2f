@@ -1,17 +1,20 @@
 package client
 
 import (
-	"bufio"
 	"crypto/ed25519"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
 	"f2f/internal/protocol"
 	"f2f/internal/session"
 )
+
+const maxHandshakeLineBytes = 16 * 1024
 
 func tuneTCP(conn net.Conn) {
 	if tc, ok := conn.(*net.TCPConn); ok {
@@ -21,14 +24,59 @@ func tuneTCP(conn net.Conn) {
 	}
 }
 
+// readBoundedLine reads one line without reading beyond its newline.
+// The byte-at-a-time read is deliberate: the following nonce exchange must
+// still see every byte that arrives after the handshake line.
+func readBoundedLine(conn net.Conn, max int) (string, error) {
+	if max <= 0 {
+		return "", fmt.Errorf("invalid line limit")
+	}
+	var line strings.Builder
+	one := []byte{0}
+	for line.Len() < max {
+		if _, err := io.ReadFull(conn, one); err != nil {
+			return "", err
+		}
+		line.WriteByte(one[0])
+		if one[0] == '\n' {
+			return line.String(), nil
+		}
+	}
+	return "", fmt.Errorf("handshake line exceeds %d bytes", max)
+}
+
+// writeAll writes the complete buffer or returns an error.
+func writeAll(conn net.Conn, data []byte) error {
+	for len(data) > 0 {
+		n, err := conn.Write(data)
+		if err != nil {
+			return err
+		}
+		if n <= 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
 // DialPeer attempts a direct TCP connection, performs handshake + nonce exchange,
-// and returns a SecureConn if successful.
-func DialPeer(endpoint, communitySecret string, id *protocol.PeerIdentity, communityID string) (*session.SecureConn, error) {
+// and returns a SecureConn if successful. expectedPeerID authenticates the responder.
+func DialPeer(endpoint, communitySecret string, id *protocol.PeerIdentity, communityID, expectedPeerID string) (*session.SecureConn, error) {
+	if id == nil || !protocol.ValidCommunityID(communityID) || expectedPeerID == "" {
+		return nil, fmt.Errorf("invalid handshake identity")
+	}
 	conn, err := net.DialTimeout("tcp", endpoint, 5*time.Second)
 	if err != nil {
 		return nil, err
 	}
 	tuneTCP(conn)
+	// Bound both the initial write and the handshake response. The nonce exchange
+	// applies its own deadline before the secure session starts.
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		conn.Close()
+		return nil, err
+	}
 
 	// HELLO
 	ts := time.Now().Unix()
@@ -41,21 +89,41 @@ func DialPeer(endpoint, communitySecret string, id *protocol.PeerIdentity, commu
 		ts,
 		base64.StdEncoding.EncodeToString(sig),
 	)
-	if _, err := conn.Write([]byte(msg)); err != nil {
+	if err := writeAll(conn, []byte(msg)); err != nil {
 		conn.Close()
 		return nil, err
 	}
 
-	// Read OK
+	// The responder signs OK with its own identity and binds both peer IDs.
 	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	response, err := bufio.NewReader(conn).ReadString('\n')
+	response, err := readBoundedLine(conn, maxHandshakeLineBytes)
 	if err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("handshake read: %w", err)
 	}
-	if !strings.HasPrefix(response, "OK ") {
+	fields := strings.Fields(response)
+	if len(fields) != 6 || fields[0] != "OK" || fields[1] != communityID || fields[2] != expectedPeerID {
 		conn.Close()
 		return nil, fmt.Errorf("bad handshake response")
+	}
+	pub, err := VerifyPeerKey(fields[2], fields[3])
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("bad responder key: %w", err)
+	}
+	responseTS, err := strconv.ParseInt(fields[4], 10, 64)
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("bad responder timestamp")
+	}
+	responseSig, err := base64.StdEncoding.DecodeString(fields[5])
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("bad responder signature")
+	}
+	if !protocol.Verify(pub, communityID, expectedPeerID, responseTS, []byte("ok:"+id.ID), responseSig) {
+		conn.Close()
+		return nil, fmt.Errorf("bad responder signature")
 	}
 	conn.SetReadDeadline(time.Time{})
 
@@ -65,32 +133,65 @@ func DialPeer(endpoint, communitySecret string, id *protocol.PeerIdentity, commu
 		conn.Close()
 		return nil, err
 	}
-	key := session.DeriveKey(communitySecret, localNonce, remoteNonce)
-	return session.NewSecureConn(conn, key)
+	sendKey, recvKey := session.DeriveSessionKeys(communitySecret, localNonce, remoteNonce, true)
+	sec, err := session.NewSecureConn(conn, sendKey, recvKey)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return sec, nil
+}
+
+// DialPeerEndpoints tries endpoints in order and returns the first authenticated
+// session. The caller supplies private endpoints before public fallbacks.
+func DialPeerEndpoints(endpoints []string, communitySecret string, id *protocol.PeerIdentity, communityID, expectedPeerID string) (*session.SecureConn, error) {
+	if len(endpoints) == 0 {
+		return nil, fmt.Errorf("no peer endpoint")
+	}
+	var last error
+	for _, endpoint := range endpoints {
+		sec, err := DialPeer(endpoint, communitySecret, id, communityID, expectedPeerID)
+		if err == nil {
+			return sec, nil
+		}
+		last = err
+	}
+	return nil, last
 }
 
 // HandleHandshake reads a HELLO from an incoming connection and verifies it.
-// Returns the remote peer ID, public key and the community ID claimed.
-func HandleHandshake(conn net.Conn) (peerID string, pub ed25519.PublicKey, communityID string, err error) {
-	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	line, err := bufio.NewReader(conn).ReadString('\n')
+// The signed OK response authenticates the responder to the initiating peer.
+func HandleHandshake(conn net.Conn, localID *protocol.PeerIdentity) (peerID string, pub ed25519.PublicKey, communityID string, err error) {
+	if localID == nil {
+		return "", nil, "", fmt.Errorf("local identity is required")
+	}
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return "", nil, "", err
+	}
+	line, err := readBoundedLine(conn, maxHandshakeLineBytes)
 	if err != nil {
 		return "", nil, "", err
 	}
-	// Very simple parse: HELLO <community> <peerid> <pubb64> <ts> <sigb64>
-	var pubB64, sigB64 string
-	var ts int64
-	_, err = fmt.Sscanf(line, "HELLO %s %s %s %d %s", &communityID, &peerID, &pubB64, &ts, &sigB64)
-	if err != nil {
-		return "", nil, "", fmt.Errorf("parse hello: %w", err)
+	fields := strings.Fields(line)
+	if len(fields) != 6 || fields[0] != "HELLO" {
+		return "", nil, "", fmt.Errorf("parse hello")
 	}
-
-	// Caller should check that communityID is one we belong to
+	communityID = fields[1]
+	peerID = fields[2]
+	if !protocol.ValidCommunityID(communityID) {
+		return "", nil, "", fmt.Errorf("invalid community id")
+	}
+	pubB64 := fields[3]
+	ts, parseErr := strconv.ParseInt(fields[4], 10, 64)
+	if parseErr != nil {
+		return "", nil, "", fmt.Errorf("bad timestamp")
+	}
 	pub, err = VerifyPeerKey(peerID, pubB64)
 	if err != nil {
 		return "", nil, "", err
 	}
-	sig, err := base64.StdEncoding.DecodeString(sigB64)
+	sig, err := base64.StdEncoding.DecodeString(fields[5])
 	if err != nil {
 		return "", nil, "", err
 	}
@@ -98,8 +199,20 @@ func HandleHandshake(conn net.Conn) (peerID string, pub ed25519.PublicKey, commu
 		return "", nil, "", fmt.Errorf("bad signature")
 	}
 
-	// Reply
-	fmt.Fprintf(conn, "OK %s\n", peerID)
-	conn.SetReadDeadline(time.Time{})
+	responseTS := time.Now().Unix()
+	responseSig := localID.Sign(communityID, localID.ID, responseTS, []byte("ok:"+peerID))
+	response := fmt.Sprintf("OK %s %s %s %d %s\n",
+		communityID,
+		localID.ID,
+		base64.StdEncoding.EncodeToString(localID.PublicKey),
+		responseTS,
+		base64.StdEncoding.EncodeToString(responseSig),
+	)
+	if err := writeAll(conn, []byte(response)); err != nil {
+		return "", nil, "", err
+	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		return "", nil, "", err
+	}
 	return peerID, pub, communityID, nil
 }

@@ -213,20 +213,26 @@ func (s *Server) allowInfo(peer string) bool {
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if next, ok := s.infoNext[peer]; ok {
+		if now.Before(next) {
+			return false
+		}
+		// An existing peer keeps its deadline state even when the map is full.
+		s.infoNext[peer] = now.Add(infoGap)
+		return true
+	}
 	if s.infoNext == nil {
 		s.infoNext = map[string]time.Time{}
 	}
-	if next, ok := s.infoNext[peer]; ok && now.Before(next) {
+	for id, at := range s.infoNext {
+		if !at.After(now) {
+			delete(s.infoNext, id)
+		}
+	}
+	if len(s.infoNext) >= maxInfoNextEntries {
 		return false
 	}
 	s.infoNext[peer] = now.Add(infoGap)
-	if len(s.infoNext) > 1024 {
-		for id, at := range s.infoNext {
-			if !at.After(now) {
-				delete(s.infoNext, id)
-			}
-		}
-	}
 	return true
 }
 

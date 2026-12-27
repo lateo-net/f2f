@@ -30,13 +30,13 @@ L’onglet **Documentation** affiche les guides du projet. Il utilise les fichie
 3. Choisis un **secret fort** (voir ci-dessous)
 4. L’interface vérifie d’abord si l’admin autorise les créations
 5. Si oui, le client demande un défi au serveur, puis calcule un proof-of-work de 26 bits. Sur un processeur récent, compte souvent quelques secondes à une vingtaine de secondes ; un tirage malchanceux peut durer autour d’une minute. Le défi expire au bout de 3 minutes et ne sert qu’une fois : le même résultat ne peut pas créer une deuxième communauté.
-6. Le serveur valide le secret et approuve la communauté
+6. Le client dérive une clé publique de communauté et la transmet au serveur ; le serveur approuve cette clé sans recevoir le secret
 
 Si l’admin a désactivé les créations, un message clair s’affiche.
 
 ### Secret fort (obligatoire)
 
-Le client **et le serveur** refusent un secret de moins de 24 caractères, ou sans lettre.
+Le client refuse un secret de moins de 24 caractères, ou sans lettre. Le serveur ne reçoit pas le secret et ne le valide pas.
 
 Règles :
 - **Minimum 24 caractères** (32+ recommandé pour les passphrases)
@@ -57,7 +57,7 @@ Exemples **bons** (passphrases) :
 
 ### Rejoindre une communauté existante
 
-- En important un fichier `.f2finvite` reçu d’un membre
+- En important un fichier `.f2finvite` reçu d’un membre. L’import utilise l’adresse du serveur contenue dans le fichier pour créer ou rejoindre la communauté, puis l’installe comme serveur courant.
 
 ## Inviter quelqu’un
 
@@ -111,7 +111,7 @@ Dans **Paramètres**, parcours les dossiers avec la liste et le bouton **Dossier
 
 ### Indexer et rechercher
 
-Le client conserve l’index local dans `f2f-index.json`, à côté de la configuration. Toutes les huit minutes, il compare les noms, les tailles et les dates des fichiers déjà indexés, sans les relire. Une indexation incrémentale ne part que si quelque chose a changé, et jamais pendant qu’une autre indexation est déjà en cours. **Pause** suspend le parcours ; **Reprendre** le relance. Le choix est conservé après redémarrage.
+Le client conserve l’index local dans `f2f-index.json`, à côté de la configuration. Toutes les seize minutes, il compare les noms, les tailles et les dates des fichiers déjà indexés, sans les relire. Une indexation incrémentale ne part que si quelque chose a changé, et jamais pendant qu’une autre indexation est déjà en cours. **Pause** suspend le parcours ; **Reprendre** le relance. Le choix est conservé après redémarrage. Une erreur de parcours ou de validation ne remplace pas l’index précédent par un résultat partiel. Une pause pendant une passe conserve aussi cet index, le marque comme incomplet et bloque sa publication jusqu’à une passe réussie. Si deux dossiers partagés contiennent le même chemin relatif, la passe est refusée plutôt que de choisir silencieusement l’un des fichiers. Les liens symboliques sont exclus ; sur Linux et FreeBSD, les fichiers ayant plusieurs liens physiques sont également refusés. Si la racine configurée est remplacée pendant une passe, celle-ci échoue et l’index précédent est conservé.
 
 L’index part une fois à chaque démarrage du client, même si les noms publiés sont déjà connus : le serveur peut avoir perdu sa copie. Un ajout de dossier ou l’arrêt d’un partage le renvoie seulement quand ces noms ont changé. Le serveur peut aussi le redemander pendant que le client reste ouvert : dans les 8 dernières heures avant l’échéance de la copie (128 h par défaut), au plus un envoi toutes les 8 minutes, et si ce client n’a encore rien déposé, une fois après environ 2 heures puis au plus une fois toutes les 8 heures. Ces demandes sont étalées pour ne pas partir toutes en même temps, et elles se taisent quand la mémoire des index est pleine. Si le serveur a encore la copie au démarrage et que l’index local est celui du dernier envoi accepté, le gros envoi est sauté. Un index plus récent part quand même : la copie du serveur peut dater d’avant ce changement. Le mur et les signaux ne sont relus que lorsqu’ils ont changé. Un blob identique ne fait que renouveler la date côté serveur. Il est chiffré : le serveur ne voit pas les noms de fichiers ni la requête de recherche.
 
@@ -123,7 +123,7 @@ Une recherche demande au moins deux caractères. Le menu de filtre permet de lim
 
 La section **Téléchargements** choisit le dossier de destination, proposé par défaut sous `Downloads/f2f`. Le dossier personnel entier et le dossier de configuration ne peuvent pas servir de destination. **Utiliser ce dossier** est le seul bouton d’enregistrement de la section : il est placé au-dessus des réglages qui s’appliquent tout seuls. **Partager ce dossier** est décoché par défaut ; si tu l’actives, les fichiers reçus seront proposés dans toutes tes communautés après leur indexation. La même section fixe combien de transferts partent en même temps : 4 téléchargements et 2 envois par défaut, entre 1 et 32. Au-delà, les fichiers attendent. Baisser la limite n’arrête pas un transfert déjà commencé. Le débit montant des envois est illimité par défaut : **0** et **-1** gardent cette absence de limite. Une limite se règle en Mo/s, au moins 1 et au plus 1024, et elle est partagée par tous les envois en cours. Elle ralentit les octets encore à envoyer. Le partage, le nombre de transferts et le débit sont enregistrés quand le champ est quitté ou quand les flèches changent la valeur. Pendant la saisie, le rafraîchissement de la page laisse le chiffre en cours.
 
-L’onglet **Transferts** sépare les réceptions et les envois. Une réception en cours ou en attente peut être mise en pause ou supprimée. La pause libère la place : les fichiers suivants continuent, et le fichier en pause ne reprend que si tu le demandes. Clique sur le nom d’un téléchargement terminé pour ouvrir son dossier. Un téléchargement interrompu revient en file quand le membre est de nouveau relié. Plusieurs sources directes restent possibles, dans la limite des téléchargements simultanés.
+L’onglet **Transferts** sépare les réceptions et les envois. Une réception en cours ou en attente peut être mise en pause ou supprimée. La pause libère la place : les fichiers suivants continuent, et le fichier en pause ne reprend que si tu le demandes. Clique sur le nom d’un téléchargement terminé pour ouvrir son dossier. Un téléchargement interrompu revient en file quand le membre est de nouveau relié. Plusieurs sources directes restent possibles, dans la limite des téléchargements simultanés. Les parties temporaires sont écrites sans suivre les liens, et le renommage final ne remplace pas un fichier existant. Avec plusieurs sources, le fichier n’est finalisé que lorsque toutes les plages sont présentes ; un EOF prématuré marque la source en erreur et supprimer une source annule le groupe logique.
 
 ### État du réseau
 

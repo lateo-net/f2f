@@ -11,10 +11,10 @@ import (
 // It contains the minimum data needed to join a community.
 // The secret is stored in cleartext inside the file — treat the file as sensitive.
 type File struct {
-	Version int    `json:"v"`
-	Name    string `json:"name"`
-	Secret  string `json:"secret"`
-	Server  string `json:"server,omitempty"`
+	Version  int    `json:"v"`
+	Name     string `json:"name"`
+	Secret   string `json:"secret"`
+	Server   string `json:"server,omitempty"`
 	Checksum string `json:"checksum"` // sha256 of name||secret to detect corruption
 }
 

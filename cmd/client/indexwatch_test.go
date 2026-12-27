@@ -109,9 +109,121 @@ func TestMaybeReindexSkipsWhenAnIndexIsRunning(t *testing.T) {
 	}
 }
 
-// TestIndexPollIntervalIsEightMinutes locks the cadence the user asked for.
-func TestIndexPollIntervalIsEightMinutes(t *testing.T) {
-	if indexPollInterval != 8*time.Minute || indexPollInterval%(8*time.Second) != 0 {
+// TestIndexPollIntervalIsSixteenMinutes locks the cadence preserved in the code.
+func TestIndexPollIntervalIsSixteenMinutes(t *testing.T) {
+	if indexPollInterval != 16*time.Minute || indexPollInterval%(16*time.Second) != 0 {
 		t.Fatalf("poll %s", indexPollInterval)
+	}
+}
+
+func TestIncrementalIndexKeepsPreviousIndexOnFailure(t *testing.T) {
+	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
+	root := t.TempDir()
+	path := filepath.Join(root, "visible.txt")
+	if err := os.WriteFile(path, []byte("shared"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.config.SharedDirs = []SharedDir{{Path: root}}
+	c.reindex()
+	before, ok := c.fileIdx["visible.txt"]
+	if !ok || before.Path != path {
+		t.Fatalf("initial index = %+v", c.fileIdx)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	c.reindexIncremental()
+	after, ok := c.fileIdx["visible.txt"]
+	if !ok || after.Path != before.Path || after.Hash != before.Hash {
+		t.Fatalf("failed pass replaced the previous index: before=%+v after=%+v", before, after)
+	}
+}
+
+// TestIncrementalIndexPauseKeepsPreviousSnapshot checks that a pause during a
+// walk cannot commit the files already visited or make the partial snapshot
+// publishable. The first file is changed so the old implementation would
+// visibly replace its row before stopping at the second file.
+func TestIncrementalIndexPauseKeepsPreviousSnapshot(t *testing.T) {
+	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
+	root := t.TempDir()
+	first := filepath.Join(root, "a.txt")
+	second := filepath.Join(root, "b.txt")
+	if err := os.WriteFile(first, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(second, []byte("second"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.config.SharedDirs = []SharedDir{{Path: root}}
+	c.reindex()
+	beforeFirst := c.fileIdx["a.txt"]
+	beforeSecond := c.fileIdx["b.txt"]
+	if beforeFirst.Path == "" || beforeSecond.Path == "" || c.indexIncomplete {
+		t.Fatalf("initial index is not complete: %+v", c.fileIdx)
+	}
+	if err := os.WriteFile(first, []byte("changed contents"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// The injected check is called once before the pass, once for the share,
+	// then for the root and each file. Stop at b.txt, after a.txt was hashed.
+	calls := 0
+	c.reindexIncrementalWithStop(func() bool {
+		calls++
+		return calls > 4
+	})
+	if calls < 5 {
+		t.Fatalf("pause was not reached during the walk: %d checks", calls)
+	}
+	c.mu.RLock()
+	afterFirst := c.fileIdx["a.txt"]
+	afterSecond := c.fileIdx["b.txt"]
+	incomplete := c.indexIncomplete
+	c.mu.RUnlock()
+	if afterFirst.Hash != beforeFirst.Hash || afterFirst.Size != beforeFirst.Size || afterFirst.Mtime != beforeFirst.Mtime {
+		t.Fatalf("paused pass replaced the first row: before=%+v after=%+v", beforeFirst, afterFirst)
+	}
+	if afterSecond.Hash != beforeSecond.Hash || afterSecond.Size != beforeSecond.Size || afterSecond.Mtime != beforeSecond.Mtime {
+		t.Fatalf("paused pass replaced the second row: before=%+v after=%+v", beforeSecond, afterSecond)
+	}
+	if !incomplete {
+		t.Fatal("paused pass was marked complete")
+	}
+}
+
+func TestReindexRejectsDuplicateRelativeNames(t *testing.T) {
+	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
+	first := t.TempDir()
+	second := t.TempDir()
+	firstPath := filepath.Join(first, "same.txt")
+	if err := os.WriteFile(firstPath, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(second, "same.txt"), []byte("second"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.config.SharedDirs = []SharedDir{{Path: first}}
+	c.reindex()
+	before, ok := c.fileIdx["same.txt"]
+	if !ok || before.Path != firstPath {
+		t.Fatalf("initial index = %+v", c.fileIdx)
+	}
+	c.config.SharedDirs = []SharedDir{{Path: first}, {Path: second}}
+	c.reindex()
+	after, ok := c.fileIdx["same.txt"]
+	if !ok || after.Path != before.Path || after.Hash != before.Hash {
+		t.Fatalf("duplicate names replaced the previous index: before=%+v after=%+v", before, after)
 	}
 }

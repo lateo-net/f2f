@@ -80,6 +80,20 @@ func resolveClientIP(r *http.Request, token string) (ip string, trusted, reject 
 	return "", false, true
 }
 
+// observedPublicIP returns the normalized visitor IP known to the server.
+// It is observation metadata only: the HTTP source port is not a P2P port and
+// is never turned into a dial endpoint.
+func observedPublicIP(r *http.Request) string {
+	parsed := net.ParseIP(strings.Trim(clientIP(r), "[]"))
+	if parsed == nil || parsed.IsUnspecified() {
+		return ""
+	}
+	if v4 := parsed.To4(); v4 != nil {
+		return v4.String()
+	}
+	return parsed.String()
+}
+
 // guardRequests applies the whitelist and the blocklist before any route.
 // On /health it sets X-F2F-Proxy: accepted when the token matched, including
 // when the forwarded address is itself blocked. The wrapper uses that header

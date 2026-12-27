@@ -30,12 +30,13 @@ type networkFile struct {
 }
 
 // metasForCommunity copies the files this community is allowed to see.
-// A share with an empty community is visible in every community. The local
-// path is removed so the encrypted copy does not publish this computer's folders.
-func metasForCommunity(metas []files.FileMeta, comm CommunityConfig) []files.FileMeta {
+// A share with an empty community is visible in every community. The complete
+// community list is supplied so legacy name stamps cannot become ambiguous.
+// The local path is removed so the encrypted copy does not publish folders.
+func metasForCommunity(metas []files.FileMeta, comm CommunityConfig, comms []CommunityConfig) []files.FileMeta {
 	out := make([]files.FileMeta, 0, len(metas))
 	for _, m := range metas {
-		if !shareVisible(m.Community, comm.ID, comm.Name) {
+		if !shareVisible(m.Community, comm, comms) {
 			continue
 		}
 		// A stale local row must not be encrypted into the published index.
@@ -48,10 +49,25 @@ func metasForCommunity(metas []files.FileMeta, comm CommunityConfig) []files.Fil
 	return out
 }
 
-// shareVisible reports whether a file stamped with community belongs in
-// id or name. An empty stamp is shared with every community.
-func shareVisible(community, id, name string) bool {
-	return community == "" || community == id || (name != "" && community == name)
+// shareVisible reports whether a file stamp belongs to comm. Empty stamps are
+// shared with every community; a non-empty stamp must resolve uniquely to
+// comm's canonical identifier. This rejects duplicate names and name/ID
+// collisions instead of exposing a file to the wrong community.
+func shareVisible(stamp string, comm CommunityConfig, comms []CommunityConfig) bool {
+	matches := 0
+	for _, other := range comms {
+		if other.ID == comm.ID {
+			matches++
+		}
+	}
+	if matches != 1 {
+		return false
+	}
+	if stamp == "" {
+		return true
+	}
+	resolved, ok := canonicalCommunityScope(comms, stamp)
+	return ok && resolved == comm.ID
 }
 
 // shareVisibleOn reports whether a file stamped with stamp may be offered
@@ -64,7 +80,7 @@ func (c *Client) shareVisibleOn(stamp, communityID string) bool {
 	if !ok {
 		return false
 	}
-	return shareVisible(stamp, comm.ID, comm.Name)
+	return shareVisible(stamp, comm, c.config.Communities)
 }
 
 // filesOfferedOn returns the local matches a peer may see on communityID.
@@ -75,6 +91,12 @@ func (c *Client) filesOfferedOn(communityID, query, kind string) []files.FileMet
 	defer c.mu.RUnlock()
 	out := make([]files.FileMeta, 0, len(matches))
 	for _, m := range matches {
+		// The index may have been paused while a share was removed or moved
+		// to another community. Recheck the current configuration before
+		// publishing the name and hash; GET performs the filesystem recheck.
+		if _, _, ok := c.shareForMetaLocked(m); !ok {
+			continue
+		}
 		if !c.shareVisibleOn(m.Community, communityID) {
 			continue
 		}
@@ -98,23 +120,24 @@ func collectSeenHits(byCommunity map[string][]networkFile, comms []CommunityConf
 			if f.PeerID == "" || f.PeerID == self {
 				continue
 			}
-			if !shareVisible(f.Meta.Community, comm.ID, comm.Name) {
+			if !shareVisible(f.Meta.Community, comm, comms) {
 				continue
 			}
 			if !peerHitOK(f.Meta, query, kind) {
 				continue
 			}
-			key := f.PeerID + "\n" + f.Meta.Name + "\n" + f.Meta.Hash
+			key := comm.ID + "\n" + f.PeerID + "\n" + f.Meta.Name + "\n" + f.Meta.Hash
 			if skip[key] || taken[key] {
 				continue
 			}
 			taken[key] = true
 			out = append(out, SearchHit{
-				Name:   f.Meta.Name,
-				Size:   f.Meta.Size,
-				Hash:   f.Meta.Hash,
-				PeerID: f.PeerID,
-				Seen:   true,
+				CommunityID: comm.ID,
+				Name:        f.Meta.Name,
+				Size:        f.Meta.Size,
+				Hash:        f.Meta.Hash,
+				PeerID:      f.PeerID,
+				Seen:        true,
 			})
 			if len(out) == limit {
 				return out
@@ -124,12 +147,25 @@ func collectSeenHits(byCommunity map[string][]networkFile, comms []CommunityConf
 	return out
 }
 
-// replaceSeenHits swaps the "recently seen" rows for the current search.
-// Live offers and local files stay. The caller must not hold c.mu.
-func (c *Client) replaceSeenHits(query, kind string) {
+// replaceSeenHits swaps the "recently seen" rows for the current search using
+// the configuration snapshot captured at the call site.
+func (c *Client) replaceSeenHits(query, kind string, generation uint64) {
+	c.mu.RLock()
+	comms := append([]CommunityConfig(nil), c.config.Communities...)
+	server := c.config.ServerURL
+	configGeneration := c.configGeneration
+	c.mu.RUnlock()
+	c.replaceSeenHitsForConfig(query, kind, generation, comms, server, configGeneration)
+}
+
+// replaceSeenHitsForConfig swaps seen rows only if the complete configuration
+// snapshot is still current. Live offers and local files stay; stale snapshots
+// cannot be installed after a server change or leave/rejoin.
+func (c *Client) replaceSeenHitsForConfig(query, kind string, generation uint64, comms []CommunityConfig, server string, configGeneration uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.searchQuery != query {
+	if c.searchGeneration != generation || c.searchQuery != query || c.searchKind != kind ||
+		!c.communitySnapshotCurrentLocked(comms, server, configGeneration) {
 		return
 	}
 	prev := c.searchResults["latest"]
@@ -141,14 +177,13 @@ func (c *Client) replaceSeenHits(query, kind string) {
 		}
 		kept = append(kept, h)
 		if !h.Local && h.PeerID != "" {
-			skip[h.PeerID+"\n"+h.Name+"\n"+h.Hash] = true
+			skip[h.CommunityID+"\n"+h.PeerID+"\n"+h.Name+"\n"+h.Hash] = true
 		}
 	}
 	var self string
 	if c.identity != nil {
 		self = c.identity.ID
 	}
-	comms := append([]CommunityConfig(nil), c.config.Communities...)
 	added := collectSeenHits(c.networkIdx, comms, query, kind, self, skip, maxSearchHits)
 	c.searchResults["latest"] = trimSearchResults(append(kept, added...))
 	if len(added) > 0 && c.searchStatus != "slow" {
@@ -158,15 +193,25 @@ func (c *Client) replaceSeenHits(query, kind string) {
 
 // refreshNetworkIndexes downloads community indexes that are older than
 // networkIndexTTL, then rebuilds the recent rows if this search is still current.
-func (c *Client) refreshNetworkIndexes(query, kind string) {
+func (c *Client) refreshNetworkIndexes(query, kind string, generation uint64) {
 	c.mu.RLock()
-	if c.searchQuery != query || c.identity == nil || c.config.ServerURL == "" {
+	comms := append([]CommunityConfig(nil), c.config.Communities...)
+	server := c.config.ServerURL
+	configGeneration := c.configGeneration
+	c.mu.RUnlock()
+	c.refreshNetworkIndexesForConfig(query, kind, generation, comms, server, configGeneration)
+}
+
+// refreshNetworkIndexesForConfig binds every fetch, failure note, cache install,
+// and seen-hit replacement to the exact configuration snapshot that started it.
+func (c *Client) refreshNetworkIndexesForConfig(query, kind string, generation uint64, comms []CommunityConfig, server string, configGeneration uint64) {
+	c.mu.RLock()
+	if c.searchGeneration != generation || c.searchQuery != query || c.searchKind != kind || c.identity == nil || server == "" ||
+		!c.communitySnapshotCurrentLocked(comms, server, configGeneration) {
 		c.mu.RUnlock()
 		return
 	}
-	server := c.config.ServerURL
 	id := c.identity
-	comms := append([]CommunityConfig(nil), c.config.Communities...)
 	var stale []CommunityConfig
 	now := time.Now()
 	for _, comm := range comms {
@@ -181,17 +226,39 @@ func (c *Client) refreshNetworkIndexes(query, kind string) {
 	c.mu.RUnlock()
 
 	for _, comm := range stale {
-		if !c.networkSearchCurrent(query) {
+		if !c.networkSearchCurrent(query, kind, generation) {
 			return
 		}
-		blobs, err := client.FetchFileIndex(server, comm.ID, id)
+		c.mu.RLock()
+		configCurrent := c.communitySnapshotCurrentLocked(comms, server, configGeneration)
+		c.mu.RUnlock()
+		if !configCurrent {
+			return
+		}
+		blobs, err := client.FetchFileIndex(server, comm.ID, id, comm.Secret)
 		if err != nil {
 			log.Printf("index fetch %s: %v", shortID(comm.ID), err)
-			c.noteNetworkIndexFailure(comm.ID)
+			c.mu.Lock()
+			if c.communitySnapshotCurrentLocked(comms, server, configGeneration) {
+				c.noteNetworkIndexFailureLocked(comm.ID)
+			}
+			c.mu.Unlock()
 			continue
 		}
-		files := decodeNetworkIndex(comm, blobs)
+		files := decodeNetworkIndex(comm, blobs, comms)
 		c.mu.Lock()
+		// The fetch can outlive this search or the configuration itself. Do not
+		// overwrite a newer snapshot or resurrect a departed community's cache.
+		if c.searchGeneration != generation || c.searchQuery != query || c.searchKind != kind ||
+			!c.communitySnapshotCurrentLocked(comms, server, configGeneration) {
+			c.mu.Unlock()
+			return
+		}
+		current, stillJoined := c.communityByID(comm.ID)
+		if !stillJoined || current != comm {
+			c.mu.Unlock()
+			continue
+		}
 		if c.networkIdx == nil {
 			c.networkIdx = make(map[string][]networkFile)
 		}
@@ -202,15 +269,17 @@ func (c *Client) refreshNetworkIndexes(query, kind string) {
 		c.networkIdxAt[comm.ID] = time.Now()
 		c.mu.Unlock()
 		log.Printf("network index %s: %d files", shortID(comm.ID), len(files))
-		c.replaceSeenHits(query, kind)
+		c.replaceSeenHitsForConfig(query, kind, generation, comms, server, configGeneration)
 	}
 }
 
-// networkSearchCurrent reports whether query is still the search on screen.
-func (c *Client) networkSearchCurrent(query string) bool {
+// networkSearchCurrent reports whether query, kind, and generation are still
+// the search on screen. The generation prevents an older asynchronous refresh
+// from appending results after a newer search with the same text.
+func (c *Client) networkSearchCurrent(query, kind string, generation uint64) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.searchQuery == query
+	return c.searchGeneration == generation && c.searchQuery == query && c.searchKind == kind
 }
 
 // noteNetworkIndexFailure delays the next download of one community.
@@ -218,6 +287,11 @@ func (c *Client) networkSearchCurrent(query string) bool {
 func (c *Client) noteNetworkIndexFailure(cid string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.noteNetworkIndexFailureLocked(cid)
+}
+
+// noteNetworkIndexFailureLocked updates the retry time while c.mu is held.
+func (c *Client) noteNetworkIndexFailureLocked(cid string) {
 	if c.networkIdxAt == nil {
 		c.networkIdxAt = make(map[string]time.Time)
 	}
@@ -226,7 +300,7 @@ func (c *Client) noteNetworkIndexFailure(cid string) {
 
 // decodeNetworkIndex decrypts one community's blobs into file names.
 // A blob that does not open with the community secret is skipped.
-func decodeNetworkIndex(comm CommunityConfig, blobs map[string][]byte) []networkFile {
+func decodeNetworkIndex(comm CommunityConfig, blobs map[string][]byte, comms []CommunityConfig) []networkFile {
 	var out []networkFile
 	for peerID, blob := range blobs {
 		metas, err := index.DecryptFileIndex(comm.Secret, blob)
@@ -237,7 +311,7 @@ func decodeNetworkIndex(comm CommunityConfig, blobs map[string][]byte) []network
 			metas = metas[:maxNetworkFilesPerPeer]
 		}
 		for _, m := range metas {
-			if !shareVisible(m.Community, comm.ID, comm.Name) {
+			if !shareVisible(m.Community, comm, comms) {
 				continue
 			}
 			// Drop the name before it can reach the recent-results list.

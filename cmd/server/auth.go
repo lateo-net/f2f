@@ -4,15 +4,24 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
-	"io"
+	"errors"
 	"net/http"
 
 	"f2f/internal/protocol"
 )
 
-// decodeCappedJSON reads at most max bytes of JSON from the request body.
+// decodeCappedJSON reads exactly one JSON value and rejects a body larger than
+// max. A decoder limited to max bytes could otherwise accept a valid object
+// followed by an unexamined suffix.
 func decodeCappedJSON(r *http.Request, max int64, dst any) error {
-	return json.NewDecoder(io.LimitReader(r.Body, max)).Decode(dst)
+	raw, tooBig, err := readBody(r.Body, max)
+	if err != nil {
+		return err
+	}
+	if tooBig {
+		return errors.New("request body too large")
+	}
+	return json.Unmarshal(raw, dst)
 }
 
 // parsePeerKey decodes a base64 Ed25519 public key and signature.

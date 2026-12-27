@@ -2,7 +2,7 @@ package main
 
 import (
 	"encoding/json"
-	"io"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -43,6 +43,7 @@ func (c *Client) pullWorkflowHooks() {
 	c.mu.RLock()
 	comms := append([]CommunityConfig(nil), c.config.Communities...)
 	server := c.config.ServerURL
+	generation := c.configGeneration
 	creators := map[string]bool{}
 	for id, yes := range c.creatorOf {
 		if yes {
@@ -60,6 +61,12 @@ func (c *Client) pullWorkflowHooks() {
 			continue
 		}
 		c.mu.Lock()
+		if !c.communityRequestCurrentLocked(comm, server, generation) || !c.creatorOf[comm.ID] {
+			// A pull response is only usable for the moderator and community
+			// configuration that requested it.
+			c.mu.Unlock()
+			continue
+		}
 		if c.hookOn == nil {
 			c.hookOn = map[string]bool{}
 		}
@@ -73,7 +80,7 @@ func (c *Client) pullWorkflowHooks() {
 			if text == "" {
 				continue
 			}
-			if err := c.postWall(comm.ID, text); err != nil {
+			if err := c.postWallForConfig(comm, server, generation, text); err != nil {
 				log.Printf("workflow hook %s: %v", hookShortID(comm.ID), err)
 			}
 		}
@@ -82,6 +89,10 @@ func (c *Client) pullWorkflowHooks() {
 		return
 	}
 	c.mu.Lock()
+	if !c.communitySnapshotCurrentLocked(comms, server, generation) {
+		c.mu.Unlock()
+		return
+	}
 	changed := false
 	for _, id := range forget {
 		if c.config.HookTokens[id] != "" {
@@ -109,18 +120,20 @@ func (c *Client) handleHook(w http.ResponseWriter, r *http.Request) {
 		ID     string `json:"id"`
 		Action string `json:"action"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.ID == "" {
+	if err := decodeJSON(r, 4096, &req); err != nil || req.ID == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	action := map[string]string{"on": "enable", "off": "disable", "rotate": "rotate"}[req.Action]
-	if action == "" || !c.hasCommunity(req.ID) {
+	c.mu.RLock()
+	comm, joined := c.communityByID(req.ID)
+	server := c.config.ServerURL
+	generation := c.configGeneration
+	c.mu.RUnlock()
+	if action == "" || !joined {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	c.mu.RLock()
-	server := c.config.ServerURL
-	c.mu.RUnlock()
 	view, err := client.HookAction(server, req.ID, action, c.identity)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -135,8 +148,10 @@ func (c *Client) handleHook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad hook token", http.StatusBadGateway)
 		return
 	}
-	if err := c.storeHook(req.ID, token, enabled, action != "disable"); err != nil {
+	if err := c.storeHook(comm, server, generation, token, enabled, action != "disable"); err != nil {
 		log.Printf("workflow hook config: %v", err)
+		http.Error(w, "community configuration changed", http.StatusConflict)
+		return
 	}
 	c.mu.RLock()
 	url := ""
@@ -161,9 +176,17 @@ func (c *Client) hasCommunity(id string) bool {
 }
 
 // storeHook remembers the workflow token and whether the server still has one.
+// The request snapshot must still be current: otherwise a late response could
+// write a token into a community that was left or reconfigured in flight.
 // markCreator is set when the server accepted an enable or rotate from this peer.
-func (c *Client) storeHook(id, token string, enabled, markCreator bool) error {
+// The configuration write stays under c.mu so leave cannot interleave with it.
+func (c *Client) storeHook(comm CommunityConfig, server string, generation uint64, token string, enabled, markCreator bool) error {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.communityRequestCurrentLocked(comm, server, generation) {
+		return fmt.Errorf("community configuration changed")
+	}
+	id := comm.ID
 	if c.config.HookTokens == nil {
 		c.config.HookTokens = map[string]string{}
 	}
@@ -182,8 +205,7 @@ func (c *Client) storeHook(id, token string, enabled, markCreator bool) error {
 		}
 		c.creatorOf[id] = true
 	}
-	c.mu.Unlock()
-	return c.saveConfig()
+	return c.writeConfig()
 }
 
 // hookState is the workflow panel for communities this peer moderates.

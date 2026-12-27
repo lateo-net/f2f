@@ -42,36 +42,48 @@ const avatarDataMax = 48 << 10
 
 // loadProfiles restores names and pictures from the last run.
 // A missing file means this client has not received a profile yet.
-// A picture that is not a small JPEG or PNG is dropped.
+// A picture that is not a small JPEG or PNG is dropped. The current file is
+// partitioned by community. An older peer-only file is deliberately not
+// imported: it cannot be attributed to one community without mixing data.
 func (c *Client) loadProfiles() {
 	b, err := os.ReadFile(statePath("f2f-profiles.json"))
 	if err != nil {
 		return
 	}
-	var raw map[string]peerProfile
+	var raw map[string]map[string]peerProfile
 	if json.Unmarshal(b, &raw) != nil || raw == nil {
 		return
 	}
-	clean := make(map[string]peerProfile, len(raw))
-	for id, p := range raw {
-		if !validHexID(id) {
+	clean := make(map[string]map[string]peerProfile, len(raw))
+	for communityID, profiles := range raw {
+		if communityID == "" || strings.ContainsAny(communityID, "\r\n|") {
 			continue
 		}
-		name, ok := protocol.CleanNickname(p.Name)
-		if !ok {
-			name = ""
+		kept := make(map[string]peerProfile, len(profiles))
+		for id, p := range profiles {
+			if !validHexID(id) {
+				continue
+			}
+			name, ok := protocol.CleanNickname(p.Name)
+			if !ok {
+				name = ""
+			}
+			if !avatarFits(p.Avatar) {
+				p.Avatar = ""
+			}
+			if name == "" && p.Avatar == "" {
+				continue
+			}
+			p.Name = name
+			kept[id] = p
 		}
-		if !avatarFits(p.Avatar) {
-			p.Avatar = ""
+		if len(kept) > 0 {
+			clean[communityID] = kept
 		}
-		if name == "" && p.Avatar == "" {
-			continue
-		}
-		p.Name = name
-		clean[id] = p
 	}
 	c.mu.Lock()
 	c.profiles = clean
+	c.evictProfilesLocked()
 	c.mu.Unlock()
 }
 
@@ -89,38 +101,45 @@ func (c *Client) saveProfiles() {
 	}
 }
 
-// notePresenceProfile remembers a signed nickname and the community used to reach this peer.
+// notePresenceProfile remembers a signed nickname in one community.
 // The caller holds c.mu. An empty name clears the stored one and leaves the picture.
 // The return value is true when the book changed and should be saved.
 func (c *Client) notePresenceProfile(peerID, communityID, name string) bool {
-	if !validHexID(peerID) || c.identity == nil || peerID == c.identity.ID {
+	if !validHexID(peerID) || communityID == "" || c.identity == nil || peerID == c.identity.ID {
 		return false
-	}
-	if c.linkCommunity == nil {
-		c.linkCommunity = map[string]string{}
-	}
-	if communityID != "" {
-		c.linkCommunity[peerID] = communityID
 	}
 	clean, ok := protocol.CleanNickname(name)
 	if !ok {
 		return false
 	}
 	if c.profiles == nil {
-		c.profiles = map[string]peerProfile{}
+		c.profiles = map[string]map[string]peerProfile{}
 	}
-	prev := c.profiles[peerID]
+	profiles := c.profiles[communityID]
+	if profiles == nil {
+		profiles = map[string]peerProfile{}
+		c.profiles[communityID] = profiles
+	}
+	prev := profiles[peerID]
 	prev.Seen = time.Now().Unix()
 	if prev.Name == clean && (clean != "" || prev.Avatar != "") {
-		c.profiles[peerID] = prev
+		profiles[peerID] = prev
 		return false
 	}
 	if clean == "" && prev.Avatar == "" {
-		delete(c.profiles, peerID)
+		delete(profiles, peerID)
+		if len(profiles) == 0 {
+			delete(c.profiles, communityID)
+		}
+		if prev.Name != "" {
+			// Removing the last visible value must invalidate the page's cached
+			// profile revision just like an insertion or update does.
+			c.profileRev++
+		}
 		return prev.Name != ""
 	}
 	prev.Name = clean
-	c.profiles[peerID] = prev
+	profiles[peerID] = prev
 	c.profileRev++
 	c.evictProfilesLocked()
 	return true
@@ -128,69 +147,106 @@ func (c *Client) notePresenceProfile(peerID, communityID, name string) bool {
 
 // evictProfilesLocked drops the oldest offline profiles past profileBookCap.
 // The caller holds c.mu. Online members are removed only when every entry is online.
+// The cap is global, but membership and eviction decisions stay community-scoped.
 func (c *Client) evictProfilesLocked() {
-	online := map[string]bool{}
-	for _, list := range c.peers {
+	online := map[string]map[string]bool{}
+	for communityID, list := range c.peers {
+		online[communityID] = map[string]bool{}
 		for _, p := range list {
-			online[p.PeerID] = true
+			online[communityID][p.PeerID] = true
 		}
 	}
-	for len(c.profiles) > profileBookCap {
-		drop := ""
+	total := 0
+	for _, profiles := range c.profiles {
+		total += len(profiles)
+	}
+	for total > profileBookCap {
+		dropCommunity, dropPeer := "", ""
 		oldest := int64(1<<63 - 1)
-		fallback := ""
+		fallbackCommunity, fallbackPeer := "", ""
 		fallbackSeen := oldest
-		for id, p := range c.profiles {
-			if p.Seen < fallbackSeen {
-				fallbackSeen = p.Seen
-				fallback = id
-			}
-			if online[id] {
-				continue
-			}
-			if p.Seen < oldest {
-				oldest = p.Seen
-				drop = id
+		for communityID, profiles := range c.profiles {
+			for id, p := range profiles {
+				if p.Seen < fallbackSeen {
+					fallbackSeen = p.Seen
+					fallbackCommunity, fallbackPeer = communityID, id
+				}
+				if online[communityID][id] {
+					continue
+				}
+				if p.Seen < oldest {
+					oldest = p.Seen
+					dropCommunity, dropPeer = communityID, id
+				}
 			}
 		}
-		if drop == "" {
-			drop = fallback
+		if dropCommunity == "" {
+			dropCommunity, dropPeer = fallbackCommunity, fallbackPeer
 		}
-		if drop == "" {
+		if dropCommunity == "" {
 			return
 		}
-		delete(c.profiles, drop)
+		delete(c.profiles[dropCommunity], dropPeer)
+		if len(c.profiles[dropCommunity]) == 0 {
+			delete(c.profiles, dropCommunity)
+		}
+		total--
 	}
 }
 
-// beginProfile reports whether this peer may update a profile now.
-// The clock moves even when the picture is later refused, so a flood of
-// bad images is decoded at most once per profileGap.
-func (c *Client) beginProfile(from string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.profileAt == nil {
-		c.profileAt = map[string]time.Time{}
-	}
-	if time.Since(c.profileAt[from]) < profileGap {
+// beginProfile reports whether this peer may update a profile now in one
+// community. The clock moves even when the picture is later refused, so a
+// flood of bad images is decoded at most once per profileGap.
+func (c *Client) beginProfile(from, communityID string) bool {
+	return c.beginProfileForSession(from, communityID, nil)
+}
+
+// beginProfileForSession also binds the rate-limit update to the direct session
+// that carried the profile, before any picture decoding can occur.
+func (c *Client) beginProfileForSession(from, communityID string, sec *session.SecureConn) bool {
+	if communityID == "" {
 		return false
 	}
-	c.profileAt[from] = time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.peerAdmittedLocked(from, communityID) || !c.directFrameAllowedLocked(from, communityID, sec) {
+		return false
+	}
+	if c.profileAt == nil {
+		c.profileAt = map[string]map[string]time.Time{}
+	}
+	byPeer := c.profileAt[communityID]
+	if byPeer == nil {
+		byPeer = map[string]time.Time{}
+		c.profileAt[communityID] = byPeer
+	}
+	if time.Since(byPeer[from]) < profileGap {
+		return false
+	}
+	byPeer[from] = time.Now()
 	return true
 }
 
 // handleProfile stores a nickname and picture received from a connected peer.
 // The peer id is the authenticated sender, not a field inside the payload.
+// communityID is the session or relay scope; a frame cannot choose another one.
 // A picture that is not a JPEG or a PNG is ignored and the previous picture stays.
 // An empty picture clears it. The name still updates.
-func (c *Client) handleProfile(from string, payload []byte) {
-	if !validHexID(from) || len(payload) > maxProfilePayload {
+func (c *Client) handleProfile(from, communityID string, payload []byte) {
+	c.handleProfileForSession(from, communityID, payload, nil)
+}
+
+// handleProfileForSession stores a profile only if the direct session carrying
+// it is still current when the profile is published.
+func (c *Client) handleProfileForSession(from, communityID string, payload []byte, sec *session.SecureConn) {
+	if !validHexID(from) || communityID == "" || len(payload) > maxProfilePayload {
 		return
 	}
 	c.mu.RLock()
 	self := c.identity != nil && c.identity.ID == from
+	admitted := c.peerAdmittedLocked(from, communityID) && c.directFrameAllowedLocked(from, communityID, sec)
 	c.mu.RUnlock()
-	if self || !c.beginProfile(from) {
+	if self || !admitted || !c.beginProfileForSession(from, communityID, sec) {
 		return
 	}
 	var wire struct {
@@ -214,21 +270,33 @@ func (c *Client) handleProfile(from string, payload []byte) {
 		}
 	}
 	c.mu.Lock()
-	changed := c.storeProfileLocked(from, name, avatar, avatarOK)
+	// Admission may have changed while the picture was decoded. Recheck it in
+	// the same critical section that stores the new profile.
+	if !c.peerAdmittedLocked(from, communityID) || !c.directFrameAllowedLocked(from, communityID, sec) {
+		c.mu.Unlock()
+		return
+	}
+	changed := c.storeProfileLocked(from, communityID, name, avatar, avatarOK)
 	c.mu.Unlock()
 	if changed {
-		log.Printf("profile from %s", shortID(from))
+		log.Printf("profile from %s [%s]", shortID(from), shortID(communityID))
 		c.saveProfiles()
 	}
 }
 
-// storeProfileLocked applies one accepted profile.
-// The caller holds c.mu. avatarOK is false when the picture was refused.
-func (c *Client) storeProfileLocked(from, name, avatar string, avatarOK bool) bool {
+// storeProfileLocked applies one accepted profile in one community.
+// The caller holds c.mu and has rechecked admission. avatarOK is false when
+// the picture was refused.
+func (c *Client) storeProfileLocked(from, communityID, name, avatar string, avatarOK bool) bool {
 	if c.profiles == nil {
-		c.profiles = map[string]peerProfile{}
+		c.profiles = map[string]map[string]peerProfile{}
 	}
-	prev := c.profiles[from]
+	profiles := c.profiles[communityID]
+	if profiles == nil {
+		profiles = map[string]peerProfile{}
+		c.profiles[communityID] = profiles
+	}
+	prev := profiles[from]
 	next := prev
 	next.Name = name
 	next.Seen = time.Now().Unix()
@@ -236,13 +304,16 @@ func (c *Client) storeProfileLocked(from, name, avatar string, avatarOK bool) bo
 		next.Avatar = avatar
 	}
 	if next.Name == prev.Name && next.Avatar == prev.Avatar {
-		c.profiles[from] = next
+		profiles[from] = next
 		return false
 	}
 	if next.Name == "" && next.Avatar == "" {
-		delete(c.profiles, from)
+		delete(profiles, from)
+		if len(profiles) == 0 {
+			delete(c.profiles, communityID)
+		}
 	} else {
-		c.profiles[from] = next
+		profiles[from] = next
 		c.evictProfilesLocked()
 	}
 	c.profileRev++
@@ -263,14 +334,16 @@ func (c *Client) announceProfile() {
 	for id, sec := range c.conns {
 		list = append(list, dest{id, c.linkCommunity[id], sec})
 	}
-	for id, on := range c.relayMode {
-		if !on {
-			continue
+	for communityID, peers := range c.relayMode {
+		for id, on := range peers {
+			if !on {
+				continue
+			}
+			if c.conns[id] != nil && c.linkCommunity[id] == communityID {
+				continue
+			}
+			list = append(list, dest{id, communityID, nil})
 		}
-		if _, direct := c.conns[id]; direct {
-			continue
-		}
-		list = append(list, dest{id, c.linkCommunity[id], nil})
 	}
 	server := c.config.ServerURL
 	c.mu.RUnlock()
@@ -283,33 +356,65 @@ func (c *Client) announceProfile() {
 // sec nil uses the relay and needs the community that reaches that peer.
 // A refused send forgets the payload hash so a later call tries again.
 func (c *Client) shareProfileWith(peerID, communityID string, sec *session.SecureConn, server string) {
-	if !validHexID(peerID) {
+	defer recoverP2P("profile")
+	if !validHexID(peerID) || communityID == "" {
 		return
 	}
 	payload, sum, err := c.profilePayload()
 	if err != nil {
 		return
 	}
+	// The hash reserves a send while network I/O is in flight. If the path is
+	// refused or fails, release that reservation so a later attempt can retry.
+	reserved, keep := false, false
+	defer func() {
+		if !reserved || keep {
+			return
+		}
+		c.mu.Lock()
+		if c.profileSent[communityID] != nil && c.profileSent[communityID][peerID] == sum {
+			delete(c.profileSent[communityID], peerID)
+			if len(c.profileSent[communityID]) == 0 {
+				delete(c.profileSent, communityID)
+			}
+		}
+		c.mu.Unlock()
+	}()
 	c.mu.Lock()
 	if c.identity != nil && peerID == c.identity.ID {
 		c.mu.Unlock()
 		return
 	}
 	if c.profileSent == nil {
-		c.profileSent = map[string]string{}
+		c.profileSent = map[string]map[string]string{}
 	}
-	if c.profileSent[peerID] == sum {
+	sent := c.profileSent[communityID]
+	if sent == nil {
+		sent = map[string]string{}
+		c.profileSent[communityID] = sent
+	}
+	if sent[peerID] == sum {
 		c.mu.Unlock()
 		return
 	}
-	c.profileSent[peerID] = sum
-	if communityID != "" {
-		if c.linkCommunity == nil {
-			c.linkCommunity = map[string]string{}
+	sent[peerID] = sum
+	reserved = true
+	// A profile is community data in both directions. Refuse a revoked sender,
+	// and never turn a direct link into a relay send for another community.
+	if !c.peerAdmittedLocked(peerID, communityID) {
+		c.mu.Unlock()
+		return
+	}
+	if sec != nil {
+		if c.conns[peerID] != sec || c.linkCommunity[peerID] != communityID || c.relayModeFor(peerID, communityID) {
+			c.mu.Unlock()
+			return
 		}
-		c.linkCommunity[peerID] = communityID
-	} else {
-		communityID = c.linkCommunity[peerID]
+	} else if c.conns[peerID] != nil && c.linkCommunity[peerID] == communityID {
+		// The direct path for this community is already available; do not
+		// send a duplicate profile through its relay.
+		c.mu.Unlock()
+		return
 	}
 	secret := ""
 	for _, comm := range c.config.Communities {
@@ -322,19 +427,16 @@ func (c *Client) shareProfileWith(peerID, communityID string, sec *session.Secur
 	c.mu.Unlock()
 	var sendErr error
 	if sec != nil {
-		sendErr = sec.WriteMessage(payload)
-	} else if id != nil && server != "" && secret != "" && communityID != "" {
+		sendErr = c.writeDirectMessage(peerID, communityID, sec, payload)
+	} else if id != nil && server != "" && secret != "" && c.peerCurrentlyAdmitted(peerID, communityID) {
 		sendErr = client.RelayMessage(server, communityID, secret, peerID, string(payload), id)
 	} else {
 		sendErr = errors.New("no path")
 	}
 	if sendErr != nil {
-		c.mu.Lock()
-		if c.profileSent[peerID] == sum {
-			delete(c.profileSent, peerID)
-		}
-		c.mu.Unlock()
-		log.Printf("profile to %s: %v", shortID(peerID), sendErr)
+		log.Printf("profile to %s [%s]: %v", shortID(peerID), shortID(communityID), sendErr)
+	} else {
+		keep = true
 	}
 }
 
@@ -370,29 +472,35 @@ func (c *Client) profilePayload() ([]byte, string, error) {
 	return frame, hex.EncodeToString(sum[:]), nil
 }
 
-// profilesForUI is the book the page paints, without the eviction clock.
-// The caller holds c.mu.
-func (c *Client) profilesForUI() map[string]map[string]string {
-	out := map[string]map[string]string{}
-	for id, p := range c.profiles {
-		if c.identity != nil && id == c.identity.ID {
-			continue
+// profilesForUI is the community-partitioned book the page paints, without
+// the eviction clock. The caller holds c.mu. Keeping the community as the first
+// key prevents a peer's profile in one community from being reused in another.
+func (c *Client) profilesForUI() map[string]map[string]map[string]string {
+	out := map[string]map[string]map[string]string{}
+	for communityID, profiles := range c.profiles {
+		for id, p := range profiles {
+			if c.identity != nil && id == c.identity.ID {
+				continue
+			}
+			avatar := ""
+			if avatarFits(p.Avatar) {
+				avatar = p.Avatar
+			}
+			if p.Name == "" && avatar == "" {
+				continue
+			}
+			item := map[string]string{}
+			if p.Name != "" {
+				item["name"] = p.Name
+			}
+			if avatar != "" {
+				item["avatar"] = avatar
+			}
+			if out[communityID] == nil {
+				out[communityID] = map[string]map[string]string{}
+			}
+			out[communityID][id] = item
 		}
-		avatar := ""
-		if avatarFits(p.Avatar) {
-			avatar = p.Avatar
-		}
-		if p.Name == "" && avatar == "" {
-			continue
-		}
-		item := map[string]string{}
-		if p.Name != "" {
-			item["name"] = p.Name
-		}
-		if avatar != "" {
-			item["avatar"] = avatar
-		}
-		out[id] = item
 	}
 	return out
 }

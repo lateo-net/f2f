@@ -112,7 +112,11 @@ func previewBytes(dataURL string) ([]byte, string, bool) {
 	default:
 		return nil, "", false
 	}
-	raw, err := base64.StdEncoding.DecodeString(dataURL[len(prefix):])
+	encoded := dataURL[len(prefix):]
+	if len(encoded) > base64.StdEncoding.EncodedLen(MaxImageBytes) {
+		return nil, "", false
+	}
+	raw, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil || len(raw) == 0 || len(raw) > MaxImageBytes {
 		return nil, "", false
 	}
@@ -126,7 +130,10 @@ func previewDecode(raw []byte, format string) (image.Image, bool) {
 	if err != nil || got != format {
 		return nil, false
 	}
-	if cfg.Width < 1 || cfg.Height < 1 || cfg.Width > MaxImageEdge || cfg.Height > MaxImageEdge || cfg.Width*cfg.Height > MaxImageEdge*MaxImageEdge {
+	if cfg.Width < 1 || cfg.Height < 1 || cfg.Width > MaxImageEdge || cfg.Height > MaxImageEdge {
+		return nil, false
+	}
+	if cfg.Width > imageutil.MaxPixels/cfg.Height {
 		return nil, false
 	}
 	img, got, err := image.Decode(bytes.NewReader(raw))

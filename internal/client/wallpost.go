@@ -104,20 +104,20 @@ func SetWallPost(serverURL, communityID string, modOnly bool, id *protocol.PeerI
 	return nil
 }
 
-// GetWallPost reads the flag and the moderator id. Any signed peer may call it.
-func GetWallPost(serverURL, communityID string, id *protocol.PeerIdentity) (WallPost, error) {
+// GetWallPost reads the flag and the moderator id for an admitted peer.
+func GetWallPost(serverURL, communityID string, id *protocol.PeerIdentity, communitySecret string) (WallPost, error) {
 	var out WallPost
-	if id == nil {
-		return out, fmt.Errorf("missing identity")
+	st, err := SignStampWithCommunity(communityID, "wallpost-read", id, communitySecret)
+	if err != nil {
+		return out, err
 	}
-	ts := time.Now().Unix()
-	sig := id.Sign(communityID, id.ID, ts, []byte("wallpost-read"))
 	q := url.Values{}
 	q.Set("community_id", communityID)
 	q.Set("peer_id", id.ID)
-	q.Set("timestamp", strconv.FormatInt(ts, 10))
-	q.Set("signature", base64.StdEncoding.EncodeToString(sig))
-	q.Set("public_key", base64.StdEncoding.EncodeToString(id.PublicKey))
+	q.Set("timestamp", strconv.FormatInt(st.Timestamp, 10))
+	q.Set("signature", st.Signature)
+	q.Set("public_key", st.PublicKey)
+	q.Set("community_signature", st.CommunitySignature)
 	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(serverURL, "/")+"/v1/community/wall-post?"+q.Encode(), nil)
 	if err != nil {
 		return out, err

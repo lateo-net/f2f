@@ -2,8 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"f2f/internal/files"
+	"f2f/internal/session"
 )
 
 // peerResultCount counts files offered live by other members.
@@ -56,13 +57,26 @@ func trimSearchResults(hits []SearchHit) []SearchHit {
 // communityID is the session that carried the answer. A file stamped for
 // another community is dropped: an older peer may still offer its whole index.
 func (c *Client) handleSearchResp(from, communityID string, payload []byte) {
+	c.handleSearchRespForSession(from, communityID, payload, nil)
+}
+
+// handleSearchRespForSession accepts search results only from the direct session
+// that carried the corresponding request generation.
+func (c *Client) handleSearchRespForSession(from, communityID string, payload []byte, sec *session.SecureConn) {
 	var resp files.SearchResp
 	if err := json.Unmarshal(payload, &resp); err != nil {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.searchQuery == "" || time.Now().After(c.searchUntil) {
+	if c.searchQuery == "" || time.Now().After(c.searchUntil) || !c.peerAdmittedLocked(from, communityID) || !c.directFrameAllowedLocked(from, communityID, sec) {
+		return
+	}
+	generation, requested := c.searchPeerGeneration[communityID+"\x00"+from]
+	if !requested || generation != c.searchGeneration {
+		// A response is valid only for the request generation sent to this
+		// exact peer and community. In particular, a rate-limited newer UI
+		// request invalidates every older asynchronous response.
 		return
 	}
 	key := "latest"
@@ -78,10 +92,11 @@ func (c *Client) handleSearchResp(from, communityID string, payload []byte) {
 			continue
 		}
 		c.searchResults[key] = append(c.searchResults[key], SearchHit{
-			Name:   f.Name,
-			Size:   f.Size,
-			Hash:   f.Hash,
-			PeerID: from,
+			CommunityID: communityID,
+			Name:        f.Name,
+			Size:        f.Size,
+			Hash:        f.Hash,
+			PeerID:      from,
 		})
 		kept++
 	}
@@ -113,6 +128,11 @@ func (c *Client) revealLocation(path string) error {
 			indexed = abs
 		}
 		if indexed == clean {
+			// The cache entry alone is not permission to open a path: the
+			// share or community scope must still be eligible now.
+			if _, _, eligible := c.shareForMetaLocked(m); !eligible {
+				continue
+			}
 			match = clean
 			break
 		}
@@ -184,14 +204,47 @@ func openDownloadFolder(dir string) error {
 	return cmd.Start()
 }
 
+// downloadSourceAllowedLocked checks the community binding of a transfer
+// source. A connected source must own a direct session for communityID and be
+// currently admitted. An offline source may wait only when its known link or
+// current member list identifies the same community.
+// The caller must hold c.mu for reading.
+func (c *Client) downloadSourceAllowedLocked(peerID, communityID string, requireDirect bool) bool {
+	if !validHexID(peerID) || communityID == "" || c.relayModeFor(peerID, communityID) {
+		return false
+	}
+	if _, ok := c.communityByID(communityID); !ok {
+		return false
+	}
+	sec := c.conns[peerID]
+	linked := c.linkCommunity[peerID]
+	admitted := c.peerAdmittedLocked(peerID, communityID)
+	if sec != nil {
+		return linked == communityID && admitted
+	}
+	if requireDirect {
+		return false
+	}
+	if linked != "" {
+		return linked == communityID
+	}
+	return admitted
+}
+
 // startDownload queues one incoming file.
 // A free slot and a direct connection start it; otherwise it waits.
 // The bool is false when the name is refused or the waiting list is full.
-func (c *Client) startDownload(peerID, name string, total int64) bool {
-	if !validHexID(peerID) || !acceptTransferName(name) || total < 0 {
+func (c *Client) startDownload(peerID, communityID, name string, total int64) bool {
+	if !acceptTransferName(name) || total < 0 {
 		return false
 	}
-	return c.enqueueDownload(peerID, name, total, -1, 0)
+	c.mu.RLock()
+	allowed := c.downloadSourceAllowedLocked(peerID, communityID, false)
+	c.mu.RUnlock()
+	if !allowed {
+		return false
+	}
+	return c.enqueueDownload(peerID, communityID, name, total, -1, 0)
 }
 
 // scoreOf returns the recent transfer speed of one peer.
@@ -229,41 +282,95 @@ func (c *Client) sortPeersByScore(peers []string) []string {
 	return out
 }
 
-// startMultiDownload queues one range per peer.
-// Each range uses one download slot. Peers past the limit wait.
-// The bool is false when nothing was queued or the waiting list refused a range.
-func (c *Client) startMultiDownload(name string, total int64, peers []string) bool {
-	if !acceptTransferName(name) || total < 0 || len(peers) == 0 {
-		return false
+// nextDownloadGroup returns a process-unique identifier for one logical
+// multi-source file. The identifier is local state, not a wire value.
+func (c *Client) nextDownloadGroup() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.downloadGroupSeq++
+	return fmt.Sprintf("multi-%d", c.downloadGroupSeq)
+}
+
+// multiDownloadRows divides total bytes across peers without creating empty
+// or out-of-bounds ranges. When there are fewer bytes than peers, only the
+// peers with a real byte range are returned.
+func multiDownloadRows(total int64, peers []string) []downloadGroupRow {
+	if total <= 0 || len(peers) == 0 {
+		return nil
 	}
-	peers = c.sortPeersByScore(peers)
-	chunk := total / int64(len(peers))
-	if chunk < 1 {
-		chunk = total
-	}
-	accepted := false
-	refused := false
+	n := int64(len(peers))
+	base := total / n
+	remainder := total % n
+	rows := make([]downloadGroupRow, 0, len(peers))
+	var start int64
 	for i, peerID := range peers {
-		if !validHexID(peerID) {
-			refused = true
-			continue
-		}
-		start := int64(i) * chunk
-		length := chunk
-		if i == len(peers)-1 {
-			length = total - start
+		length := base
+		if int64(i) < remainder {
+			length++
 		}
 		if length <= 0 {
 			continue
 		}
-		if c.enqueueDownload(peerID, name, total, start, start+length) {
-			accepted = true
-			log.Printf("multi-source queued: %s [%d-%d] from %s", name, start, start+length, shortID(peerID))
-		} else {
-			refused = true
-		}
+		rows = append(rows, downloadGroupRow{peerID: peerID, offset: start, end: start + length})
+		start += length
 	}
-	return accepted && !refused
+	return rows
+}
+
+// startMultiDownload queues one range per peer.
+// Each range uses one download slot. Peers past the limit wait.
+// The bool is false when nothing was queued or the waiting list refused a range.
+func (c *Client) startMultiDownload(communityID, name string, total int64, peers []string) bool {
+	if !acceptTransferName(name) || total < 0 || len(peers) == 0 {
+		return false
+	}
+	// Bound and deduplicate here as well as in the HTTP handler: this function
+	// is also used by internal callers and must not create unbounded workers.
+	// Compare the deduplicated request with the allowed set, not with the raw
+	// input: repeating a source must not make an otherwise valid request fail.
+	unique := make([]string, 0, len(peers))
+	seen := make(map[string]bool, len(peers))
+	for _, peerID := range peers {
+		if seen[peerID] {
+			continue
+		}
+		seen[peerID] = true
+		unique = append(unique, peerID)
+	}
+	if len(unique) == 0 || len(unique) > maxDownloadSources {
+		return false
+	}
+	c.mu.RLock()
+	allowed := make([]string, 0, len(unique))
+	for _, peerID := range unique {
+		if !c.downloadSourceAllowedLocked(peerID, communityID, true) {
+			c.mu.RUnlock()
+			return false
+		}
+		allowed = append(allowed, peerID)
+	}
+	c.mu.RUnlock()
+	if len(allowed) == 0 {
+		return false
+	}
+	peers = c.sortPeersByScore(allowed)
+	if total == 0 {
+		// A zero-length file has no ranges to distribute. Queue one ordinary
+		// source and let the EOF completion path create the empty local file.
+		return c.enqueueDownload(peers[0], communityID, name, 0, 0, 0)
+	}
+	group := c.nextDownloadGroup()
+	rows := multiDownloadRows(total, peers)
+	if len(rows) == 0 {
+		return false
+	}
+	if !c.enqueueDownloadGroupBatch(communityID, name, total, rows, group) {
+		return false
+	}
+	for _, row := range rows {
+		log.Printf("multi-source queued: %s [%d-%d] from %s", name, row.offset, row.end, shortID(row.peerID))
+	}
+	return true
 }
 
 // acceptSearchQuery keeps a short trimmed query.
@@ -335,8 +442,18 @@ func peerHitOK(f files.FileMeta, query, kind string) bool {
 
 // allowPeerSearch lets one member ask at most once every four seconds.
 func (c *Client) allowPeerSearch(from string) bool {
+	return c.allowPeerSearchForSession(from, "", nil)
+}
+
+// allowPeerSearchForSession binds the search rate-limit update to the direct
+// session that carried the request, so a stale frame cannot consume the peer's
+// next valid search opportunity.
+func (c *Client) allowPeerSearchForSession(from, communityID string, sec *session.SecureConn) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.directFrameAllowedLocked(from, communityID, sec) {
+		return false
+	}
 	if c.searchSeen == nil {
 		c.searchSeen = make(map[string]time.Time)
 	}
@@ -392,15 +509,45 @@ func (c *Client) searchLocal(query, kind string) []files.FileMeta {
 	return matches
 }
 
+// localSearchHits returns only rows that still belong to a configured share.
+// searchLocal is deliberately a pure index query; the UI uses this wrapper so
+// removing a share immediately hides its stale rows instead of offering them
+// as local files or opening them through a stale path.
+func (c *Client) localSearchHits(query, kind string) []files.FileMeta {
+	matches := c.searchLocal(query, kind)
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make([]files.FileMeta, 0, len(matches))
+	for _, m := range matches {
+		if _, _, ok := c.shareForMetaLocked(m); !ok {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
 // handleSearch answers one peer search with the files visible in communityID.
 // The session does not name a second community, and a folder limited to
 // another community must not appear in this answer.
 func (c *Client) handleSearch(from, communityID string, payload []byte) {
+	c.handleSearchForSession(from, communityID, payload, nil)
+}
+
+// handleSearchForSession answers a search only on the direct session that
+// carried the request, including after any rate-limit or index work.
+func (c *Client) handleSearchForSession(from, communityID string, payload []byte, sec *session.SecureConn) {
 	var req files.SearchReq
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return
 	}
-	if !c.allowPeerSearch(from) {
+	c.mu.RLock()
+	admitted := c.peerAdmittedLocked(from, communityID) && c.directFrameAllowedLocked(from, communityID, sec)
+	c.mu.RUnlock()
+	if !admitted {
+		return
+	}
+	if !c.allowPeerSearchForSession(from, communityID, sec) {
 		return
 	}
 	q, ok := acceptSearchQuery(req.Query)
@@ -423,10 +570,16 @@ func (c *Client) handleSearch(from, communityID string, payload []byte) {
 		return
 	}
 	c.mu.RLock()
-	sec, live := c.conns[from]
+	if !c.peerAdmittedLocked(from, communityID) || !c.directFrameAllowedLocked(from, communityID, sec) {
+		c.mu.RUnlock()
+		return
+	}
+	currentSec := c.directConnForCommunityLocked(from, communityID)
 	c.mu.RUnlock()
-	if live {
-		sec.WriteMessage(b)
+	if currentSec != nil {
+		// A response is written only on the session that carried the request.
+		// A link opened for another community must not receive these names.
+		c.writeDirectMessage(from, communityID, currentSec, b)
 	}
 }
 
@@ -435,6 +588,12 @@ func (c *Client) handleSearch(from, communityID string, payload []byte) {
 // another community is refused even when the name is known.
 // The bytes leave in runUpload when an upload slot is free, so this read loop stays short.
 func (c *Client) handleGet(from, communityID string, payload []byte) {
+	c.handleGetForSession(from, communityID, payload, nil)
+}
+
+// handleGetForSession queues an upload only for the direct session that carried
+// the GET. The upload admission itself rechecks that exact session.
+func (c *Client) handleGetForSession(from, communityID string, payload []byte, sec *session.SecureConn) {
 	var req files.GetReq
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return
@@ -443,9 +602,14 @@ func (c *Client) handleGet(from, communityID string, payload []byte) {
 		return
 	}
 	c.mu.RLock()
+	admitted := c.peerAdmittedLocked(from, communityID)
+	direct := c.directConnForCommunityLocked(from, communityID) != nil && c.directFrameAllowedLocked(from, communityID, sec)
 	meta, ok := c.fileIdx[req.Name]
 	visible := ok && c.shareVisibleOn(meta.Community, communityID)
 	c.mu.RUnlock()
+	if !admitted || !direct {
+		return
+	}
 	if !ok || !visible {
 		return
 	}
@@ -453,8 +617,18 @@ func (c *Client) handleGet(from, communityID string, payload []byte) {
 	if files.SensitiveMeta(req.Name, meta) {
 		return
 	}
-	if c.admitUpload(from, req.Name, meta.Path, req.Offset, req.Length, meta.Size) {
-		go c.runUpload(from, req.Name)
+	root, rel, ok := c.validatedShare(meta)
+	if !ok {
+		return
+	}
+	c.mu.RLock()
+	stillAllowed := c.peerAdmittedLocked(from, communityID) && c.directConnForCommunityLocked(from, communityID) != nil && c.directFrameAllowedLocked(from, communityID, sec)
+	c.mu.RUnlock()
+	if !stillAllowed {
+		return
+	}
+	if ok, gen := c.admitUploadAtMetadataForSession(from, communityID, req.Name, root, rel, meta.Path, req.Offset, req.Length, meta.Size, meta.Mtime, meta.Hash, sec); ok {
+		go c.runUploadForGenerationAndSession(from, communityID, req.Name, gen, sec)
 	}
 }
 
@@ -462,12 +636,12 @@ func (c *Client) handleGet(from, communityID string, payload []byte) {
 // A missing row is ignored: creating one here would bypass the upload limit.
 // gen must match the row, so a send retired by a newer GET cannot mark it done or failed.
 // Speed is published only after speedWindow, from the bytes sent in that time.
-func (c *Client) noteUpload(peerID, name string, offset, total int64, status string, justWrote int, gen int64) {
+func (c *Client) noteUpload(peerID, communityID, name string, offset, total int64, status string, justWrote int, gen int64) {
 	key := peerID + "|" + name
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	up := c.uploads[key]
-	if up == nil || up.Status != "active" || up.Gen != gen {
+	if communityID == "" || up == nil || up.Status != "active" || up.CommunityID != communityID || up.Gen != gen {
 		return
 	}
 	up.Offset = offset
@@ -483,39 +657,146 @@ func (c *Client) noteUpload(peerID, name string, offset, total int64, status str
 	}
 }
 
+// downloadRangeComplete reports whether one source has received its complete
+// assigned range. A ranged row must reach End; an ordinary row must reach Total.
+func downloadRangeComplete(dl *Download) bool {
+	if dl == nil || dl.Total < 0 || dl.Offset < 0 || dl.Offset > dl.Total || dl.End < 0 || dl.End > dl.Total {
+		return false
+	}
+	if dl.End > 0 {
+		return dl.Offset == dl.End
+	}
+	return dl.Offset == dl.Total
+}
+
+// downloadGroupCompleteLocked checks every row in a logical multi-source
+// download. The caller holds c.mu and downloadWriteMu, so no chunk write or
+// final rename can overlap this check.
+func (c *Client) downloadGroupCompleteLocked(dl *Download) bool {
+	if !downloadRangeComplete(dl) {
+		return false
+	}
+	if dl.Group == "" {
+		return true
+	}
+	found := 0
+	for _, other := range c.downloads {
+		if other == nil || other.Group != dl.Group {
+			continue
+		}
+		found++
+		if dl.GroupSize > 0 && other.GroupSize != dl.GroupSize {
+			return false
+		}
+		if other.Name != dl.Name || other.CommunityID != dl.CommunityID || other.Path != dl.Path || other.Total != dl.Total {
+			return false
+		}
+		if other.Status == "error" || !downloadRangeComplete(other) {
+			return false
+		}
+	}
+	if dl.GroupSize > 0 && found != dl.GroupSize {
+		return false
+	}
+	return found > 0
+}
+
+// downloadPathInUseLocked reports whether another row still uses a partial
+// path. The caller holds c.mu; it is used before removing an orphaned file.
+func (c *Client) downloadPathInUseLocked(path string) bool {
+	for _, other := range c.downloads {
+		if other != nil && other.Path == path {
+			return true
+		}
+	}
+	return false
+}
+
 // handleBinaryData writes one block of a download this client asked for.
 // A deleted or paused row is left alone, so a late block cannot recreate it or finish it.
 // A block that does not continue at the current offset is ignored: it belongs to the
 // stream that was paused, and the resumed request fills from the bytes already kept.
 // Speed is published only after speedWindow, from the bytes received in that time.
-func (c *Client) handleBinaryData(from, name string, offset int64, data []byte, eof bool) {
+// A multi-source file is renamed only after every source range is present.
+func (c *Client) handleBinaryData(from, communityID, name string, offset int64, data []byte, eof bool) {
+	c.handleBinaryDataForSession(from, communityID, name, offset, data, eof, nil)
+}
+
+// handleBinaryDataForSession writes a block only while the direct session that
+// carried it is current. The client write lock is held across the filesystem
+// write and the offset/publication update: a replacement session therefore
+// cannot slip between the check, the write, and the state transition.
+func (c *Client) handleBinaryDataForSession(from, communityID, name string, offset int64, data []byte, eof bool, sec *session.SecureConn) {
+	if communityID == "" || offset < 0 {
+		return
+	}
 	key := from + "|" + name
+	c.downloadWriteMu.Lock()
+	promote := false
+	completed := false
 	c.mu.Lock()
-	dl := c.downloads[key]
-	if dl == nil || dl.Status != "active" || (len(data) > 0 && offset != dl.Offset) {
+	defer func() {
 		c.mu.Unlock()
+		c.downloadWriteMu.Unlock()
+		if completed {
+			c.notify("Téléchargement terminé", name)
+		}
+		if promote {
+			c.promoteDownloads()
+		}
+	}()
+
+	dl := c.downloads[key]
+	if !c.directFrameAllowedLocked(from, communityID, sec) {
+		return
+	}
+	if dl != nil && dl.CommunityID == communityID && dl.PeerID == from && c.peerAdmittedLocked(from, communityID) && !c.downloadPathSafeLocked(dl) {
+		// A corrupt or legacy row must not turn a peer frame into an arbitrary
+		// filesystem write. Fail the row instead of leaving it active forever.
+		dl.Status = "error"
+		dl.RangeDone = false
+		resetTransferSpeed(dl)
+		promote = true
+		return
+	}
+	if dl == nil || dl.CommunityID != communityID || !c.peerAdmittedLocked(from, communityID) || dl.Status != "active" || dl.RangeDone || (len(data) > 0 && offset != dl.Offset) || dl.Total < 0 || dl.Offset < 0 || dl.Offset > dl.Total || dl.End < 0 || dl.End > dl.Total {
 		return
 	}
 	path := dl.Path
 	expect := dl.Offset
-	c.mu.Unlock()
+	original := dl
+	if len(data) > 0 && (int64(len(data)) > dl.Total-offset || (dl.End > 0 && (dl.End < offset || int64(len(data)) > dl.End-offset))) {
+		return
+	}
 
 	if len(data) > 0 {
 		if err := writeDownloadChunk(path, offset, data); err != nil {
-			return
-		}
-		now := time.Now()
-		c.mu.Lock()
-		dl = c.downloads[key]
-		if dl == nil {
-			c.mu.Unlock()
-			if strings.HasSuffix(path, ".part") {
-				os.Remove(path)
+			current := c.downloads[key]
+			if current == dl && current.CommunityID == communityID && current.Offset == expect && c.directFrameAllowedLocked(from, communityID, sec) {
+				current.Status = "error"
+				current.RangeDone = false
+				resetTransferSpeed(current)
+				promote = true
 			}
 			return
 		}
-		if dl.Status != "active" || dl.Offset != expect {
-			c.mu.Unlock()
+		now := time.Now()
+		dl = c.downloads[key]
+		if dl != original || dl == nil || dl.CommunityID != communityID || !c.directFrameAllowedLocked(from, communityID, sec) {
+			orphan := dl == nil && c.downloadPathSafeLocked(original) && !c.downloadPathInUseLocked(path)
+			if orphan {
+				_ = os.Remove(path)
+			}
+			return
+		}
+		if !c.downloadPathSafeLocked(dl) {
+			dl.Status = "error"
+			dl.RangeDone = false
+			resetTransferSpeed(dl)
+			promote = true
+			return
+		}
+		if dl.Status != "active" || dl.RangeDone || dl.Offset != expect || !c.peerAdmittedLocked(from, communityID) {
 			return
 		}
 		dl.Offset = offset + int64(len(data))
@@ -527,12 +808,10 @@ func (c *Client) handleBinaryData(from, name string, offset int64, data []byte, 
 				c.peerScores[from] = (prev*3 + dl.Speed) / 4
 			}
 		}
-		c.mu.Unlock()
 	}
 	if !eof {
 		return
 	}
-	c.mu.Lock()
 	dl = c.downloads[key]
 	// The end frame must land on the next byte we still need. An earlier stream
 	// can finish past a hole left by a pause; that end does not close the file.
@@ -540,21 +819,94 @@ func (c *Client) handleBinaryData(from, name string, offset int64, data []byte, 
 	if len(data) > 0 {
 		end = offset + int64(len(data))
 	}
-	if dl == nil || dl.Status != "active" || dl.Offset != end {
-		c.mu.Unlock()
+	if dl != original || dl == nil || dl.CommunityID != communityID || !c.peerAdmittedLocked(from, communityID) || !c.directFrameAllowedLocked(from, communityID, sec) || dl.Status != "active" || dl.RangeDone || dl.Offset != end {
 		return
 	}
-	final := strings.TrimSuffix(path, ".part")
-	dl.Status = "done"
-	dl.Path = final
-	resetTransferSpeed(dl)
-	c.mu.Unlock()
-	if path != final {
-		os.Rename(path, final)
+	expectedEnd := dl.Total
+	if dl.End > 0 {
+		expectedEnd = dl.End
 	}
+	if end != expectedEnd || !downloadRangeComplete(dl) {
+		// An early EOF is a failed source, not a completed file. Keep the
+		// partial bytes for a later retry and release this source's slot.
+		dl.Status = "error"
+		dl.RangeDone = false
+		resetTransferSpeed(dl)
+		promote = true
+		return
+	}
+	if !c.downloadGroupCompleteLocked(dl) {
+		if dl.Group != "" && downloadRangeComplete(dl) {
+			// This source is finished, but other ranges are not. Park the row
+			// so it frees its slot without ever publishing a partial file.
+			dl.Status = "paused"
+			dl.RangeDone = true
+			resetTransferSpeed(dl)
+			promote = true
+		}
+		return
+	}
+
+	// The final name is the remote basename, not the partial path with a
+	// suffix removed. Partial paths are request-specific, so "foo.part" and
+	// "foo" can never alias one another. Recheck the name here as well: a row
+	// left by an older client must not publish outside the download directory.
+	failPublication := func() {
+		for _, other := range c.downloads {
+			if other == dl || (dl.Group != "" && other != nil && other.Group == dl.Group) {
+				other.Status = "error"
+				other.RangeDone = false
+				resetTransferSpeed(other)
+			}
+		}
+		promote = true
+	}
+	if !c.downloadPathSafeLocked(dl) {
+		failPublication()
+		return
+	}
+	finalBase := filepath.Base(dl.Name)
+	final := filepath.Join(filepath.Dir(path), finalBase)
+	if path == final {
+		// A row that aliases its destination must never bypass the length and
+		// no-overwrite checks below.
+		failPublication()
+		return
+	}
+	var renameErr error
+	if dl.Total == 0 {
+		renameErr = ensureEmptyDownloadFile(path)
+	}
+	if renameErr == nil {
+		// Offsets prove which ranges were acknowledged, not the final file
+		// length. Reject stale trailing bytes or a sparse/incomplete partial
+		// before it can be published under the user's final name.
+		var info os.FileInfo
+		info, renameErr = files.RegularFileInfo(filepath.Dir(path), filepath.Base(path))
+		if renameErr == nil && info.Size() != dl.Total {
+			renameErr = errors.New("download partial length does not match its ranges")
+		}
+	}
+	if renameErr == nil {
+		renameErr = files.RenameWithin(filepath.Dir(path), filepath.Base(path), finalBase)
+	}
+	if renameErr != nil {
+		// Do not overwrite an existing destination or leave rows that claim
+		// the file is complete when the rename failed.
+		failPublication()
+		return
+	}
+	for _, other := range c.downloads {
+		if other == dl || (dl.Group != "" && other != nil && other.Group == dl.Group) {
+			other.Status = "done"
+			other.Path = final
+			other.RangeDone = false
+			resetTransferSpeed(other)
+		}
+	}
+	completed = true
+	promote = true
 	log.Printf("download complete: %s from %s", name, shortID(from))
-	c.notify("Téléchargement terminé", name)
-	c.promoteDownloads()
 }
 
 // reassignStalled moves a stalled active download to a faster connected peer.
@@ -562,11 +914,19 @@ func (c *Client) handleBinaryData(from, name string, offset int64, data []byte, 
 // An interrupted row becomes queued when no slot is free, so it does not jump the limit.
 func (c *Client) reassignStalled() {
 	now := time.Now().Unix()
+	c.downloadWriteMu.Lock()
+	writeLocked := true
+	defer func() {
+		if writeLocked {
+			c.downloadWriteMu.Unlock()
+		}
+	}()
 	c.mu.Lock()
-	var connected []string
+	connected := make(map[string]bool, len(c.conns))
 	for id, sec := range c.conns {
-		if sec != nil && !c.relayMode[id] {
-			connected = append(connected, id)
+		communityID := c.linkCommunity[id]
+		if sec != nil && !c.relayModeFor(id, communityID) && communityID != "" && c.peerAdmittedLocked(id, communityID) {
+			connected[transferConnectionKey(id, communityID)] = true
 		}
 	}
 	if len(connected) == 0 {
@@ -576,11 +936,12 @@ func (c *Client) reassignStalled() {
 	var jobs []downloadJob
 	limit := transferSlots(c.config.MaxDownloads, defaultMaxDownloads)
 	for key, dl := range c.downloads {
-		if dl == nil || (dl.Status != "active" && dl.Status != "interrupted") {
+		if dl == nil || dl.CommunityID == "" || dl.RangeDone || (dl.Status != "active" && dl.Status != "interrupted") {
 			continue
 		}
-		_, stillConnected := c.conns[dl.PeerID]
-		stalled := !stillConnected || c.relayMode[dl.PeerID] || (dl.LastData > 0 && now-dl.LastData > 45)
+		want := dl.CommunityID
+		stillConnected := connected[transferConnectionKey(dl.PeerID, want)]
+		stalled := !stillConnected || (dl.LastData > 0 && now-dl.LastData > 45)
 		if !stalled {
 			continue
 		}
@@ -589,12 +950,14 @@ func (c *Client) reassignStalled() {
 		// The replacement must be reached in the same community as the
 		// stalled source. Another session would ask for a file that
 		// community may not be allowed to see.
-		want := c.linkCommunity[dl.PeerID]
-		for _, id := range connected {
-			if id == dl.PeerID {
+		for id := range c.conns {
+			if id == dl.PeerID || c.linkCommunity[id] != want || !connected[transferConnectionKey(id, want)] {
 				continue
 			}
-			if want == "" || c.linkCommunity[id] != want {
+			newKey := id + "|" + dl.Name
+			if existing := c.downloads[newKey]; existing != nil {
+				// Never overwrite a done, error, or unrelated row while
+				// moving this one. The next reassignment pass can retry.
 				continue
 			}
 			sc := c.peerScores[id]
@@ -607,14 +970,17 @@ func (c *Client) reassignStalled() {
 			continue
 		}
 		remainingStart := dl.Offset
-		remainingLen := dl.Total - remainingStart
-		if dl.End > dl.Offset {
-			span := dl.End - dl.Offset
-			if span < remainingLen {
-				remainingLen = span
-			}
+		rangeEnd := dl.Total
+		if dl.End > 0 {
+			rangeEnd = dl.End
 		}
-		if remainingLen <= 0 {
+		remainingLen := rangeEnd - remainingStart
+		if remainingStart < 0 || remainingLen <= 0 || rangeEnd > dl.Total {
+			// A fully received range still needs its EOF. Never expand it
+			// into another source's range or issue a zero-length data GET.
+			dl.Status = "error"
+			dl.RangeDone = false
+			resetTransferSpeed(dl)
 			continue
 		}
 		if dl.Status != "active" && countTransfer(c.downloads, "active") >= limit {
@@ -629,14 +995,16 @@ func (c *Client) reassignStalled() {
 		dl.LastData = now
 		resetTransferSpeed(dl)
 		dl.Offset = remainingStart
-		dl.End = remainingStart + remainingLen
+		dl.End = rangeEnd
 		c.downloads[newPeer+"|"+dl.Name] = dl
 		jobs = append(jobs, downloadJob{
-			peer: newPeer, name: dl.Name, offset: remainingStart, length: remainingLen, conn: c.conns[newPeer],
+			peer: newPeer, community: want, name: dl.Name, offset: remainingStart, length: remainingLen, conn: c.conns[newPeer], row: dl,
 		})
 		log.Printf("reassigned %s [%d..] from %s → %s", dl.Name, remainingStart, shortID(old), shortID(newPeer))
 	}
 	c.mu.Unlock()
+	c.downloadWriteMu.Unlock()
+	writeLocked = false
 	for _, job := range jobs {
 		c.sendDownloadGET(job)
 	}
@@ -645,6 +1013,8 @@ func (c *Client) reassignStalled() {
 // resumePending starts queued downloads and uploads whose peers are connected again.
 // A paused download stays paused. An interrupted one returns to the tail of the queue.
 func (c *Client) resumePending() {
+	defer recoverP2P("resume pending")
+	c.downloadWriteMu.Lock()
 	c.mu.Lock()
 	now := time.Now().UnixNano()
 	for _, dl := range c.downloads {
@@ -655,6 +1025,7 @@ func (c *Client) resumePending() {
 		}
 	}
 	c.mu.Unlock()
+	c.downloadWriteMu.Unlock()
 	c.promoteDownloads()
 	c.promoteUploads()
 }
@@ -680,6 +1051,66 @@ func (c *Client) handleSearchResults(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(c.searchResults["latest"])
 }
 
+// searchTarget identifies one direct session and the community it serves.
+type searchTarget struct {
+	peerID      string
+	communityID string
+}
+
+// markSearchRequest records the generation sent to one exact peer/community.
+// The response handler requires this entry, so an unsolicited or older reply
+// cannot append results after a newer UI search.
+func (c *Client) markSearchRequest(target searchTarget, generation uint64) bool {
+	c.mu.RLock()
+	comms := append([]CommunityConfig(nil), c.config.Communities...)
+	server := c.config.ServerURL
+	configGeneration := c.configGeneration
+	c.mu.RUnlock()
+	return c.markSearchRequestForConfig(target, generation, comms, server, configGeneration)
+}
+
+// markSearchRequestForConfig records a request only while its configuration
+// snapshot is still current, so a rejoined community cannot inherit old replies.
+func (c *Client) markSearchRequestForConfig(target searchTarget, generation uint64, comms []CommunityConfig, server string, configGeneration uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.searchGeneration != generation || c.searchQuery == "" ||
+		!c.communitySnapshotCurrentLocked(comms, server, configGeneration) {
+		return false
+	}
+	if c.searchPeerGeneration == nil {
+		c.searchPeerGeneration = make(map[string]uint64)
+	}
+	c.searchPeerGeneration[target.communityID+"\x00"+target.peerID] = generation
+	return true
+}
+
+// writeSearchTarget sends a search only on a currently admitted direct session
+// owned by target.communityID. It never falls back to another community's link.
+func (c *Client) writeSearchTarget(target searchTarget, payload []byte) {
+	c.mu.RLock()
+	comms := append([]CommunityConfig(nil), c.config.Communities...)
+	server := c.config.ServerURL
+	configGeneration := c.configGeneration
+	c.mu.RUnlock()
+	c.writeSearchTargetForConfig(target, payload, comms, server, configGeneration)
+}
+
+// writeSearchTargetForConfig also verifies the snapshot immediately before the
+// direct write; the connection and community admission are checked under c.mu.
+func (c *Client) writeSearchTargetForConfig(target searchTarget, payload []byte, comms []CommunityConfig, server string, configGeneration uint64) {
+	c.mu.RLock()
+	if !c.communitySnapshotCurrentLocked(comms, server, configGeneration) {
+		c.mu.RUnlock()
+		return
+	}
+	sec := c.directConnForCommunityLocked(target.peerID, target.communityID)
+	c.mu.RUnlock()
+	if sec != nil {
+		c.writeDirectMessage(target.peerID, target.communityID, sec, payload)
+	}
+}
+
 // handleSearchUI runs a local and peer search.
 func (c *Client) handleSearchUI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -690,10 +1121,23 @@ func (c *Client) handleSearchUI(w http.ResponseWriter, r *http.Request) {
 		Query string `json:"query"`
 		Kind  string `json:"kind"`
 	}
-	json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
+	if err := decodeJSON(r, 4096, &req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
 	q, qok := acceptSearchQuery(req.Query)
 	kind, kok := acceptSearchKind(req.Kind)
 	c.mu.Lock()
+	// Every new request invalidates older asynchronous work, including a
+	// request refused by the rate limiter. Otherwise an old refresh can append
+	// results after the page has moved to a different query or kind.
+	c.searchGeneration++
+	generation := c.searchGeneration
+	c.searchResults["latest"] = nil
+	c.searchPeerGeneration = make(map[string]uint64)
+	c.searchQuery = ""
+	c.searchKind = ""
+	c.searchUntil = time.Time{}
 	if !c.lastUISearch.IsZero() && time.Since(c.lastUISearch) < searchInterval {
 		c.searchStatus = "slow"
 		c.mu.Unlock()
@@ -702,7 +1146,6 @@ func (c *Client) handleSearchUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.lastUISearch = time.Now()
-	c.searchResults["latest"] = nil
 	if !qok || !kok {
 		c.searchStatus = "need_query"
 		c.searchQuery = ""
@@ -716,24 +1159,46 @@ func (c *Client) handleSearchUI(w http.ResponseWriter, r *http.Request) {
 	c.searchKind = kind
 	c.searchUntil = time.Now().Add(20 * time.Second)
 	indexed := len(c.fileIdx)
-	var fast, slow []string
+	var fast, slow []searchTarget
 	for id := range c.conns {
+		communityID := c.linkCommunity[id]
+		if communityID == "" || c.relayModeFor(id, communityID) || c.directConnForCommunityLocked(id, communityID) == nil {
+			continue
+		}
+		target := searchTarget{peerID: id, communityID: communityID}
 		if c.peerScores[id] > 100_000 { // >100 KB/s
-			fast = append(fast, id)
+			fast = append(fast, target)
 		} else {
-			slow = append(slow, id)
+			slow = append(slow, target)
 		}
 	}
+	comms := append([]CommunityConfig(nil), c.config.Communities...)
+	server := c.config.ServerURL
+	configGeneration := c.configGeneration
 	c.mu.Unlock()
 
-	local := c.searchLocal(q, kind)
+	local := c.localSearchHits(q, kind)
 	if len(local) > maxSearchHits {
 		local = local[:maxSearchHits]
 	}
 	c.mu.Lock()
+	if c.searchGeneration != generation || c.searchQuery != q || c.searchKind != kind ||
+		!c.communitySnapshotCurrentLocked(comms, server, configGeneration) {
+		c.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	for _, m := range local {
+		communityID := m.Community
+		if communityID != "" {
+			if id, ok := canonicalCommunityScope(c.config.Communities, communityID); ok {
+				communityID = id
+			} else {
+				communityID = ""
+			}
+		}
 		c.searchResults["latest"] = append(c.searchResults["latest"], SearchHit{
-			Name: m.Name, Size: m.Size, Hash: m.Hash, PeerID: c.identity.ID,
+			CommunityID: communityID, Name: m.Name, Size: m.Size, Hash: m.Hash, PeerID: c.identity.ID,
 			Local: true, Path: m.Path,
 		})
 	}
@@ -751,8 +1216,8 @@ func (c *Client) handleSearchUI(w http.ResponseWriter, r *http.Request) {
 	c.mu.Unlock()
 	log.Printf("search %q: %d local hit(s), %d peer(s), %d indexed file(s)", q, len(local), peers, indexed)
 
-	c.replaceSeenHits(q, kind)
-	go c.refreshNetworkIndexes(q, kind)
+	c.replaceSeenHitsForConfig(q, kind, generation, comms, server, configGeneration)
+	go c.refreshNetworkIndexesForConfig(q, kind, generation, comms, server, configGeneration)
 	if peers == 0 {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -762,29 +1227,26 @@ func (c *Client) handleSearchUI(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	c.mu.RLock()
-	for _, id := range fast {
-		if sec, live := c.conns[id]; live {
-			sec.WriteMessage(b)
+	for _, target := range fast {
+		if c.markSearchRequestForConfig(target, generation, comms, server, configGeneration) {
+			c.writeSearchTargetForConfig(target, b, comms, server, configGeneration)
 		}
 	}
-	c.mu.RUnlock()
 	go func() {
 		time.Sleep(800 * time.Millisecond)
 		c.mu.RLock()
 		n := peerResultCount(c.searchResults["latest"])
-		still := c.searchQuery == q
+		still := c.searchGeneration == generation && c.searchQuery == q && c.searchKind == kind &&
+			c.communitySnapshotCurrentLocked(comms, server, configGeneration)
 		c.mu.RUnlock()
 		if !still || n >= minPeerHitsBeforeSlow {
 			return
 		}
-		c.mu.RLock()
-		for _, id := range slow {
-			if sec, live := c.conns[id]; live {
-				sec.WriteMessage(b)
+		for _, target := range slow {
+			if c.markSearchRequestForConfig(target, generation, comms, server, configGeneration) {
+				c.writeSearchTargetForConfig(target, b, comms, server, configGeneration)
 			}
 		}
-		c.mu.RUnlock()
 	}()
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -798,7 +1260,7 @@ func (c *Client) handleOpenLocation(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Path string `json:"path"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 4096, &req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
@@ -818,7 +1280,7 @@ func (c *Client) handleOpenDownloadFolder(w http.ResponseWriter, r *http.Request
 	var req struct {
 		Name string `json:"name"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 4096, &req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
@@ -829,6 +1291,63 @@ func (c *Client) handleOpenDownloadFolder(w http.ResponseWriter, r *http.Request
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// resolveDownloadCommunityLocked determines the community for a download
+// request. New pages send it explicitly; the fallback accepts only one
+// unambiguous community from the known link or matching search hits.
+// The caller must hold c.mu for reading.
+func (c *Client) resolveDownloadCommunityLocked(peer string, peers []string, name, requested string) (string, bool) {
+	if requested != "" {
+		comm, ok := c.communityByIDOrName(requested)
+		if !ok {
+			return "", false
+		}
+		return comm.ID, true
+	}
+	candidates := make(map[string]bool)
+	add := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, ok := c.communityByID(id); ok {
+			candidates[id] = true
+		}
+	}
+	if peer != "" {
+		add(c.linkCommunity[peer])
+	}
+	for _, id := range peers {
+		add(c.linkCommunity[id])
+	}
+	for _, hit := range c.searchResults["latest"] {
+		if hit.Name != name || hit.CommunityID == "" {
+			continue
+		}
+		if peer != "" && hit.PeerID != peer {
+			continue
+		}
+		if len(peers) > 0 {
+			found := false
+			for _, id := range peers {
+				if hit.PeerID == id {
+					found = true
+					break
+				}
+			}
+			if !found {
+				continue
+			}
+		}
+		add(hit.CommunityID)
+	}
+	if len(candidates) != 1 {
+		return "", false
+	}
+	for id := range candidates {
+		return id, true
+	}
+	return "", false
+}
+
 // handleDownloadUI starts one download from connected peers.
 func (c *Client) handleDownloadUI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -836,12 +1355,13 @@ func (c *Client) handleDownloadUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Peer  string   `json:"peer"`
-		Peers []string `json:"peers"` // optional multi-source
-		Name  string   `json:"name"`
-		Size  int64    `json:"size"`
+		Community string   `json:"community"`
+		Peer      string   `json:"peer"`
+		Peers     []string `json:"peers"` // optional multi-source
+		Name      string   `json:"name"`
+		Size      int64    `json:"size"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 4096, &req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
@@ -849,57 +1369,33 @@ func (c *Client) handleDownloadUI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	peer := req.Peer
+	if peer == "" && len(req.Peers) == 1 {
+		peer = req.Peers[0]
+	}
+	c.mu.RLock()
+	communityID, ok := c.resolveDownloadCommunityLocked(peer, req.Peers, req.Name, req.Community)
+	relay := c.relayModeFor(peer, communityID)
+	c.mu.RUnlock()
+	if !ok || (peer != "" && !validHexID(peer)) {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
 	if len(req.Peers) > 1 {
-		// Use only distinct, connected direct sources and cap fan-out so a
-		// crafted local request cannot create unbounded transfer workers.
-		c.mu.RLock()
-		seen := make(map[string]bool, len(req.Peers))
-		peers := make([]string, 0, min(len(req.Peers), maxDownloadSources))
-		for _, id := range req.Peers {
-			if !validHexID(id) || seen[id] || c.relayMode[id] {
-				continue
-			}
-			if _, connected := c.conns[id]; !connected {
-				continue
-			}
-			seen[id] = true
-			peers = append(peers, id)
-			if len(peers) == maxDownloadSources {
-				break
-			}
-		}
-		c.mu.RUnlock()
-		if len(peers) == 0 {
-			http.Error(w, "no connected direct sources", http.StatusServiceUnavailable)
-			return
-		}
-		var accepted bool
-		if len(peers) > 1 {
-			accepted = c.startMultiDownload(req.Name, req.Size, peers)
-		} else {
-			accepted = c.startDownload(peers[0], req.Name, req.Size)
-		}
-		if !accepted {
+		if !c.startMultiDownload(communityID, req.Name, req.Size, req.Peers) {
 			http.Error(w, "trop de téléchargements", http.StatusTooManyRequests)
 			return
 		}
 	} else {
-		peer := req.Peer
-		if peer == "" && len(req.Peers) == 1 {
-			peer = req.Peers[0]
-		}
 		if !validHexID(peer) {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		c.mu.RLock()
-		if c.relayMode[peer] {
-			c.mu.RUnlock()
+		if relay {
 			http.Error(w, "file sharing disabled in relay mode", http.StatusForbidden)
 			return
 		}
-		c.mu.RUnlock()
-		if !c.startDownload(peer, req.Name, req.Size) {
+		if !c.startDownload(peer, communityID, req.Name, req.Size) {
 			http.Error(w, "trop de téléchargements", http.StatusTooManyRequests)
 			return
 		}

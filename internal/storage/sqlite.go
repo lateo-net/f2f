@@ -9,9 +9,11 @@ package storage
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -33,18 +35,38 @@ type Store struct {
 	db *sql.DB
 }
 
-// Open opens (or creates) the community database.
+// Open opens (or creates) the community database. SQLite can report a busy
+// lock while two processes initialize WAL or take the migration write lock;
+// retry only that condition with a bounded backoff. Other errors are returned
+// immediately, and every migration attempt is rolled back before retrying.
 func Open(path string) (*Store, error) {
-	db, err := openSQLite(path)
-	if err != nil {
-		return nil, err
+	const attempts = 4
+	var lastErr error
+	for attempt := 0; attempt < attempts; attempt++ {
+		db, err := openSQLite(path)
+		if err == nil {
+			s := &Store{db: db}
+			if err = s.migrate(); err == nil {
+				return s, nil
+			} else {
+				err = fmt.Errorf("database migration: %w", err)
+			}
+			db.Close()
+		}
+		lastErr = err
+		if !isSQLiteBusy(err) || attempt == attempts-1 {
+			return nil, lastErr
+		}
+		time.Sleep(time.Duration(attempt+1) * 50 * time.Millisecond)
 	}
-	s := &Store{db: db}
-	if err := s.migrate(); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return s, nil
+	return nil, lastErr
+}
+
+// isSQLiteBusy recognizes SQLITE_BUSY without depending on the driver's
+// concrete error text. The primary result code is the low byte of Code().
+func isSQLiteBusy(err error) bool {
+	var coded interface{ Code() int }
+	return errors.As(err, &coded) && coded.Code()&0xff == 5
 }
 
 // openSQLite opens one database so that a long read does not fail a concurrent
@@ -67,7 +89,7 @@ func openSQLite(path string) (*sql.DB, error) {
 	var mode string
 	if err := db.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
 		db.Close()
-		return nil, err
+		return nil, fmt.Errorf("read sqlite journal mode: %w", err)
 	}
 	if mode != "wal" {
 		db.Close()
@@ -76,7 +98,7 @@ func openSQLite(path string) (*sql.DB, error) {
 	var busy int
 	if err := db.QueryRow(`PRAGMA busy_timeout`).Scan(&busy); err != nil {
 		db.Close()
-		return nil, err
+		return nil, fmt.Errorf("read sqlite busy timeout: %w", err)
 	}
 	if busy != sqliteBusyTimeoutMS {
 		db.Close()

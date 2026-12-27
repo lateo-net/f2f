@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"f2f/internal/protocol"
@@ -11,9 +12,15 @@ import (
 
 // TestFetchFileIndexReadsCiphertext checks that a search can download the
 // opaque indexes without sending the query, and that this client's own blob
-// is left out.
+// is left out. Both the peer and derived-community signatures are checked.
 func TestFetchFileIndexReadsCiphertext(t *testing.T) {
 	id, err := protocol.NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secret = "secret-fort-123456789"
+	cid := protocol.CommunityID("test", secret)
+	communityKey, err := protocol.DeriveCommunityKey(cid, secret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,17 +30,26 @@ func TestFetchFileIndexReadsCiphertext(t *testing.T) {
 			t.Errorf("query was sent: %s", r.URL.RawQuery)
 		}
 		q := r.URL.Query()
-		ts := q.Get("timestamp")
-		var n int64
-		for _, c := range ts {
-			n = n*10 + int64(c-'0')
+		ts, err := strconv.ParseInt(q.Get("timestamp"), 10, 64)
+		if err != nil {
+			t.Errorf("timestamp: %v", err)
+			return
 		}
 		sig, err := base64.StdEncoding.DecodeString(q.Get("signature"))
 		if err != nil {
-			t.Fatal(err)
+			t.Errorf("signature: %v", err)
+			return
 		}
-		if !protocol.Verify(id.PublicKey, q.Get("community_id"), id.ID, n, []byte("GET /v1/index"), sig) {
-			t.Fatal("signature")
+		if !protocol.Verify(id.PublicKey, cid, id.ID, ts, []byte("GET /v1/index"), sig) {
+			t.Error("peer signature")
+		}
+		communitySig, err := base64.StdEncoding.DecodeString(q.Get("community_signature"))
+		if err != nil {
+			t.Errorf("community signature: %v", err)
+			return
+		}
+		if !protocol.VerifyCommunity(communityKey.PublicKey, cid, id.ID, ts, []byte("GET /v1/index"), communitySig) {
+			t.Error("community signature")
 		}
 		w.Header().Set("Content-Type", "application/json")
 		own := base64.StdEncoding.EncodeToString([]byte("mine"))
@@ -42,7 +58,7 @@ func TestFetchFileIndexReadsCiphertext(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	got, err := FetchFileIndex(srv.URL, "community", id)
+	got, err := FetchFileIndex(srv.URL, cid, id, secret)
 	if err != nil {
 		t.Fatal(err)
 	}

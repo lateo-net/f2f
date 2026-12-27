@@ -1,8 +1,6 @@
 package main
 
 import (
-	"encoding/json"
-	"io"
 	"net/http"
 	"strconv"
 
@@ -13,20 +11,26 @@ import (
 // A failed read leaves the previous flag in place.
 func (c *Client) refreshWallPosts() {
 	c.mu.RLock()
-	ids := make([]string, 0, len(c.config.Communities))
-	for _, comm := range c.config.Communities {
-		if comm.ID != "" {
-			ids = append(ids, comm.ID)
-		}
-	}
+	comms := append([]CommunityConfig(nil), c.config.Communities...)
 	server := c.config.ServerURL
+	generation := c.configGeneration
 	c.mu.RUnlock()
-	for _, id := range ids {
-		view, err := client.GetWallPost(server, id, c.identity)
+	for _, comm := range comms {
+		if comm.ID == "" {
+			continue
+		}
+		id := comm.ID
+		view, err := client.GetWallPost(server, id, c.identity, comm.Secret)
 		if err != nil {
 			continue
 		}
 		c.mu.Lock()
+		if !c.communityRequestCurrentLocked(comm, server, generation) {
+			// The response belongs to the configuration snapshot used for the
+			// request. Do not resurrect policy state after a leave or a rejoin.
+			c.mu.Unlock()
+			continue
+		}
 		if c.wallModOnly == nil {
 			c.wallModOnly = map[string]bool{}
 		}
@@ -58,17 +62,19 @@ func (c *Client) handleWallPost(w http.ResponseWriter, r *http.Request) {
 		ModOnly     bool   `json:"mod_only"`
 		RestorePeer string `json:"restore_peer"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.ID == "" {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	if !c.hasCommunity(req.ID) {
+	if err := decodeJSON(r, 4096, &req); err != nil || req.ID == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	c.mu.RLock()
+	comm, joined := c.communityByID(req.ID)
 	server := c.config.ServerURL
+	generation := c.configGeneration
 	c.mu.RUnlock()
+	if !joined {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
 	var err error
 	if req.RestorePeer != "" {
 		err = client.RestoreWallPoster(server, req.ID, req.RestorePeer, c.identity)
@@ -85,6 +91,11 @@ func (c *Client) handleWallPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.mu.Lock()
+	if !c.communityRequestCurrentLocked(comm, server, generation) {
+		c.mu.Unlock()
+		http.Error(w, "community configuration changed", http.StatusConflict)
+		return
+	}
 	if c.wallModOnly == nil {
 		c.wallModOnly = map[string]bool{}
 	}
@@ -120,6 +131,21 @@ func (c *Client) markWallBanned(communityID string) {
 	}
 	c.wallBanned[communityID] = true
 	c.mu.Unlock()
+}
+
+// markWallBannedForConfig applies a review verdict only while the requesting
+// community configuration is still current. The check and write share c.mu.
+func (c *Client) markWallBannedForConfig(comm CommunityConfig, server string, generation uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.communityRequestCurrentLocked(comm, server, generation) {
+		return false
+	}
+	if c.wallBanned == nil {
+		c.wallBanned = map[string]bool{}
+	}
+	c.wallBanned[comm.ID] = true
+	return true
 }
 
 // isWallBanned reports only the individual posting revocation, not a moderator-only wall.

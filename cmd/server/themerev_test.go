@@ -10,6 +10,37 @@ import (
 	"f2f/internal/storage"
 )
 
+// TestThemeCatalogRevReadsOtherProcessWrites checks that a revision is not
+// pinned to the process that happened to save the last theme.
+func TestThemeCatalogRevReadsOtherProcessWrites(t *testing.T) {
+	path := t.TempDir() + "/f2f.db"
+	first, err := storage.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := storage.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	s := &Server{store: first}
+	before := s.themeCatalogRev()
+	if err := second.SaveTemplate("abcdef0123456789", "Army", "<p>a</p>", "body{color:#111}", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	after := s.themeCatalogRev()
+	if after == "" || after == before {
+		t.Fatalf("another process did not change the revision: %s -> %s", before, after)
+	}
+	if err := second.SaveTemplate("abcdef0123456789", "Army", "<p>a</p>", "body{color:#222}", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.themeCatalogRev(); got == after {
+		t.Fatalf("same-second save did not change the revision: %s", got)
+	}
+}
+
 // TestThemeCatalogRevChangesWhenAThemeIsSaved checks that the announced
 // revision moves after an upload, and that light and dark do not move it.
 func TestThemeCatalogRevChangesWhenAThemeIsSaved(t *testing.T) {
@@ -26,14 +57,12 @@ func TestThemeCatalogRevChangesWhenAThemeIsSaved(t *testing.T) {
 		t.Fatal("empty catalog should still have a revision")
 	}
 	s.ensureBuiltinTemplates()
-	s.forgetThemeCatalog()
 	if got := s.themeCatalogRev(); got != before {
 		t.Fatalf("builtin rewrite changed the revision: %s -> %s", before, got)
 	}
 	if err := store.SaveTemplate("abcdef0123456789", "Army", "<p>a</p>", "body{color:#111}", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	s.forgetThemeCatalog()
 	after := s.themeCatalogRev()
 	if after == "" || after == before {
 		t.Fatalf("save did not change the revision: %s", after)
@@ -61,7 +90,7 @@ func TestThemeCatalogRevChangesWhenAThemeIsSaved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := postPresenceAt(live, cid, id, "127.0.0.1:1")
+	rec := postPresenceAt(live, cid, id, "127.0.0.1:40000", "")
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("presence: %d %s", rec.Code, rec.Body.String())
 	}

@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -24,9 +26,9 @@ import (
 // one is set, applies as well. The limiter is rebuilt when the rate changes,
 // so a save takes effect on the next chunk. A frame larger than the burst
 // cannot wait: the 1 MiB/s floor keeps a 512 KiB chunk inside that burst.
-func (c *Client) applyRateLimit(peerID string, n int) {
+func (c *Client) applyRateLimit(peerID string, n int) error {
 	if n <= 0 {
-		return
+		return nil
 	}
 	c.mu.Lock()
 	bps := uploadBytesPerSecond(c.config)
@@ -53,17 +55,52 @@ func (c *Client) applyRateLimit(peerID string, n int) {
 	}
 	c.mu.Unlock()
 	if g != nil {
-		g.WaitN(context.Background(), n)
+		if err := g.WaitN(context.Background(), n); err != nil {
+			return err
+		}
 	}
 	if p != nil {
-		p.WaitN(context.Background(), n)
+		if err := p.WaitN(context.Background(), n); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // writeLimited sends a message after applying rate limits.
+// New community-scoped paths should use writeLimitedForCommunity instead.
 func (c *Client) writeLimited(peerID string, sec *session.SecureConn, msg []byte) error {
-	c.applyRateLimit(peerID, len(msg))
+	if err := c.applyRateLimit(peerID, len(msg)); err != nil {
+		return err
+	}
 	return sec.WriteMessage(msg)
+}
+
+// errDirectConnectionChanged reports that a captured direct session is no
+// longer the current admitted session for its community.
+var errDirectConnectionChanged = errors.New("direct connection changed")
+
+// writeDirectMessage rechecks the captured session and holds the client read
+// lock across the actual write. The session itself is community-scoped; a
+// replacement or revoked link cannot slip between the check and the frame.
+// Callers must release c.mu before calling this helper.
+func (c *Client) writeDirectMessage(peerID, communityID string, sec *session.SecureConn, msg []byte) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if sec == nil || c.directConnForCommunityLocked(peerID, communityID) != sec {
+		return errDirectConnectionChanged
+	}
+	return sec.WriteMessage(msg)
+}
+
+// writeLimitedForCommunity applies rate limiting and then rechecks the direct
+// session before the write. The final check is after any limiter wait, which
+// is where a connection could otherwise be replaced while the caller sleeps.
+func (c *Client) writeLimitedForCommunity(peerID, communityID string, sec *session.SecureConn, msg []byte) error {
+	if err := c.applyRateLimit(peerID, len(msg)); err != nil {
+		return err
+	}
+	return c.writeDirectMessage(peerID, communityID, sec, msg)
 }
 
 // startListener binds the peer port and starts accepting links.
@@ -86,7 +123,9 @@ func (c *Client) bindPeerListenerLocked() error {
 		return c.listenAndSwapLocked(addr)
 	}
 	host, portText, err := net.SplitHostPort(addr)
-	if err != nil || host == "" {
+	if err != nil {
+		// Only malformed addresses get the historical IPv4 fallback. An empty
+		// host is a valid wildcard and must remain dual-stack/IPv6 capable.
 		host = "0.0.0.0"
 		portText = "0"
 	}
@@ -111,9 +150,24 @@ var errNoClientPort = errors.New("no allowed client port could be bound")
 // The new accept loop starts before the old socket is closed, so a rebind
 // does not leave the client without a listener. The caller holds listenMu.
 func (c *Client) listenAndSwapLocked(addr string) error {
+	if _, portText, err := net.SplitHostPort(addr); err == nil {
+		if port, err := strconv.Atoi(portText); err == nil && port > 0 && !protocol.ValidClientPort(port) {
+			return fmt.Errorf("client port %d is not allowed", port)
+		}
+	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
+	}
+	_, portText, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || !protocol.ValidClientPort(port) {
+		_ = ln.Close()
+		return fmt.Errorf("client listener has invalid port %q", portText)
 	}
 	c.mu.Lock()
 	old := c.ln
@@ -191,7 +245,7 @@ func (c *Client) fetchClientPorts() {
 		ClientPorts    [][]int `json:"client_ports"`
 		PeerEventsHold bool    `json:"peer_events_hold"`
 	}
-	if json.NewDecoder(resp.Body).Decode(&info) != nil {
+	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&info) != nil {
 		return
 	}
 	c.noteClientPorts(info.ClientPorts)
@@ -214,28 +268,71 @@ func (c *Client) holdsPeerEvents() bool {
 	return c.peerEventsHold
 }
 
-// advertisedListenAddr replaces a wildcard listener host with a usable local IPv4 address.
+// advertisedListenAddr replaces a wildcard listener host with a usable local
+// address of the same IP family.
 func advertisedListenAddr(addr string) string {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return addr
-	}
-	ip := net.ParseIP(host)
-	if ip != nil && !ip.IsUnspecified() {
-		return addr
-	}
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		return addr
 	}
+	return advertisedListenAddrFrom(addr, addrs)
+}
+
+// advertisedListenAddrFrom replaces a wildcard listener host with a local
+// address of the same IP family, using the host's interface zone resolver.
+func advertisedListenAddrFrom(addr string, addrs []net.Addr) string {
+	return advertisedListenAddrFromWithZone(addr, addrs, ipv6ZoneForCandidate)
+}
+
+// ipv6ZoneResolver resolves the zone needed by a link-local IPv6 address.
+type ipv6ZoneResolver func(netip.Addr) (string, bool)
+
+// advertisedListenAddrFromWithZone selects an address of the listener's IP
+// family. An empty host is a dual-stack wildcard. Interface discovery and zone
+// resolution are separate so selection can be tested deterministically.
+func advertisedListenAddrFromWithZone(addr string, addrs []net.Addr, zoneFor ipv6ZoneResolver) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	familyKnown := host != ""
+	want6 := false
+	if familyKnown {
+		ip, err := netip.ParseAddr(host)
+		if err != nil {
+			return addr
+		}
+		ip = ip.Unmap()
+		if !ip.IsUnspecified() {
+			return addr
+		}
+		want6 = ip.Is6()
+	}
 	var fallback string
 	for _, candidate := range addrs {
-		ipNet, ok := candidate.(*net.IPNet)
-		if !ok || ipNet.IP.IsLoopback() || ipNet.IP.To4() == nil {
+		candidateIP, ok := ipFromNetAddr(candidate)
+		if !ok {
 			continue
 		}
-		candidateAddr := net.JoinHostPort(ipNet.IP.To4().String(), port)
-		if ipNet.IP.IsPrivate() {
+		candidateIP = candidateIP.Unmap().WithZone("")
+		if familyKnown && candidateIP.Is6() != want6 {
+			continue
+		}
+		if candidateIP.IsLoopback() || candidateIP.IsUnspecified() || candidateIP.IsMulticast() {
+			continue
+		}
+		if candidateIP.Is6() && candidateIP.IsLinkLocalUnicast() {
+			if zoneFor == nil {
+				continue
+			}
+			zone, ok := zoneFor(candidateIP)
+			if !ok || zone == "" {
+				continue
+			}
+			candidateIP = candidateIP.WithZone(zone)
+		}
+		candidateAddr := net.JoinHostPort(candidateIP.String(), port)
+		if candidateIP.IsPrivate() {
 			return candidateAddr
 		}
 		if fallback == "" {
@@ -248,8 +345,54 @@ func advertisedListenAddr(addr string) string {
 	return addr
 }
 
+// ipFromNetAddr converts the IP address forms returned by the net package.
+func ipFromNetAddr(addr net.Addr) (netip.Addr, bool) {
+	switch a := addr.(type) {
+	case *net.IPNet:
+		return netip.AddrFromSlice(a.IP)
+	case *net.IPAddr:
+		return netip.AddrFromSlice(a.IP)
+	default:
+		return netip.Addr{}, false
+	}
+}
+
+// ipv6ZoneForCandidate finds the interface name for a link-local IPv6 address.
+func ipv6ZoneForCandidate(target netip.Addr) (string, bool) {
+	target = target.WithZone("")
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return "", false
+	}
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, candidate := range addrs {
+			ip, ok := ipFromNetAddr(candidate)
+			if !ok {
+				continue
+			}
+			if ip.Unmap().WithZone("") == target {
+				return iface.Name, true
+			}
+		}
+	}
+	return "", false
+}
+
+// recoverP2P contains a panic at a peer-goroutine boundary.
+// Validation remains the primary defense; this only prevents process termination.
+func recoverP2P(where string) {
+	if r := recover(); r != nil {
+		log.Printf("P2P %s panic: %v", where, r)
+	}
+}
+
 // acceptLoop accepts incoming peer connections.
 func (c *Client) acceptLoop(ln net.Listener) {
+	defer recoverP2P("accept loop")
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -273,25 +416,48 @@ func (c *Client) acceptLoop(ln net.Listener) {
 
 // handleIncoming finishes one incoming peer handshake.
 func (c *Client) handleIncoming(conn net.Conn) {
+	defer recoverP2P("incoming")
 	defer conn.Close()
-	peerID, _, communityID, err := client.HandleHandshake(conn)
+	peerID, _, communityID, err := client.HandleHandshake(conn, c.identity)
 	if err != nil {
 		log.Printf("handshake failed from %s: %v", conn.RemoteAddr(), err)
 		return
 	}
 
-	// Find the secret for this community
+	// Capture the community configuration used for the handshake. The nonce
+	// exchange can outlive a leave/rejoin, so the final install must recheck
+	// this exact snapshot rather than accepting a new generation's membership.
 	c.mu.RLock()
-	var secret string
-	for _, comm := range c.config.Communities {
-		if comm.ID == communityID {
-			secret = comm.Secret
+	var comm CommunityConfig
+	joined := false
+	for _, candidate := range c.config.Communities {
+		if candidate.ID == communityID {
+			comm = candidate
+			joined = true
 			break
 		}
 	}
+	server := c.config.ServerURL
+	generation := c.configGeneration
 	c.mu.RUnlock()
-	if secret == "" {
-		log.Printf("rejected peer %s: unknown community %s", peerID[:8], communityID[:8])
+	if !joined || comm.Secret == "" {
+		log.Printf("rejected peer %s: unknown community %s", shortID(peerID), shortID(communityID))
+		return
+	}
+	secret := comm.Secret
+	c.mu.RLock()
+	_, alreadyConnected := c.conns[peerID]
+	// This handshake would create a new session. Require a fresh full
+	// list at both the initial check and the final installation; an
+	// already installed session continues through directMessageCurrentLocked.
+	admitted := c.peerListOK[communityID] && c.peerAdmittedLocked(peerID, communityID)
+	c.mu.RUnlock()
+	if !admitted {
+		log.Printf("rejected peer %s: not a current member of %s", shortID(peerID), shortID(communityID))
+		return
+	}
+	if alreadyConnected {
+		log.Printf("rejected duplicate peer connection %s in community %s", shortID(peerID), shortID(communityID))
 		return
 	}
 
@@ -301,23 +467,26 @@ func (c *Client) handleIncoming(conn net.Conn) {
 		log.Printf("nonce exchange failed: %v", err)
 		return
 	}
-	key := session.DeriveKey(secret, localNonce, remoteNonce)
-	sec, err := session.NewSecureConn(conn, key)
+	sendKey, recvKey := session.DeriveSessionKeys(secret, localNonce, remoteNonce, false)
+	sec, err := session.NewSecureConn(conn, sendKey, recvKey)
 	if err != nil {
 		log.Printf("secure conn: %v", err)
 		return
 	}
 
-	log.Printf("secure P2P established with %s in community %s", peerID[:8], communityID[:8])
 	c.mu.Lock()
-	c.conns[peerID] = sec
-	delete(c.relayMode, peerID)
-	if c.linkCommunity == nil {
-		c.linkCommunity = map[string]string{}
+	if !c.communityRequestCurrentLocked(comm, server, generation) {
+		c.mu.Unlock()
+		log.Printf("rejected stale peer connection %s in community %s", shortID(peerID), shortID(communityID))
+		return
 	}
-	c.linkCommunity[peerID] = communityID
-	server := c.config.ServerURL
+	if !c.installAdmittedDirectConnLocked(peerID, communityID, sec) {
+		c.mu.Unlock()
+		log.Printf("rejected duplicate peer connection %s in community %s", shortID(peerID), shortID(communityID))
+		return
+	}
 	c.mu.Unlock()
+	log.Printf("secure P2P established with %s in community %s", shortID(peerID), shortID(communityID))
 	go c.shareProfileWith(peerID, communityID, sec, server)
 	go c.sendPendingChatToPeer(peerID)
 	go c.resumePending()
@@ -326,19 +495,25 @@ func (c *Client) handleIncoming(conn net.Conn) {
 
 // messageLoop reads frames from one connected peer.
 func (c *Client) messageLoop(sec *session.SecureConn, remotePeer, communityID string) {
+	defer recoverP2P("message loop")
 	defer func() {
 		sec.Close()
+		c.downloadWriteMu.Lock()
 		c.mu.Lock()
-		delete(c.conns, remotePeer)
+		removed := c.removeDirectConnLocked(remotePeer, communityID, sec)
 		// An active download must not keep its slot after the peer is gone.
 		// Interrupted waits until the peer returns; it does not block the queue.
-		for _, dl := range c.downloads {
-			if dl != nil && dl.PeerID == remotePeer && dl.Status == "active" {
-				dl.Status = "interrupted"
-				resetTransferSpeed(dl)
+		// A replaced session must not interrupt rows owned by the new session.
+		if removed {
+			for _, dl := range c.downloads {
+				if dl != nil && dl.PeerID == remotePeer && dl.CommunityID == communityID && dl.Status == "active" && !dl.RangeDone {
+					dl.Status = "interrupted"
+					resetTransferSpeed(dl)
+				}
 			}
 		}
 		c.mu.Unlock()
+		c.downloadWriteMu.Unlock()
 		log.Printf("connection to %s closed, will retry via refresh", shortID(remotePeer))
 		c.promoteDownloads()
 		c.promoteUploads()
@@ -347,10 +522,18 @@ func (c *Client) messageLoop(sec *session.SecureConn, remotePeer, communityID st
 		msg, err := sec.ReadMessage()
 		if err != nil {
 			if err != io.EOF {
-				log.Printf("read from %s: %v (will reconnect)", remotePeer[:8], err)
+				log.Printf("read from %s: %v (will reconnect)", shortID(remotePeer), err)
 			}
 			return
 		}
-		c.handleMessage(remotePeer, communityID, msg)
+		c.mu.RLock()
+		current := c.directMessageCurrentLocked(remotePeer, communityID, sec)
+		c.mu.RUnlock()
+		if !current {
+			// A replaced or revoked session must not inject frames into the
+			// community that the old connection used to serve.
+			return
+		}
+		c.handleMessageForSession(remotePeer, communityID, msg, sec)
 	}
 }

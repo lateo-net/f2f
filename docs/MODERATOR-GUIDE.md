@@ -52,6 +52,8 @@ La première ligne d’une publication porte les deux actions.
 
 Le client garde les 50 signalements les plus récents de chaque communauté. Un message de plus de 2 000 caractères est coupé dans cette liste. Le serveur ne reçoit pas la liste : le client la relit dans le mur chiffré qu’il a déjà.
 
+Si la file locale des opérations du mur est pleine, une réaction, un signalement, une suppression ou un ignore est refusé sans modifier la vue locale ; l’utilisateur peut réessayer après le vidage de la file.
+
 La relecture d’un message signalé par l’assistant du serveur se règle sur le serveur (`review_reported`), pas dans le client. Le détail est dans le [Guide administrateur](ADMIN-GUIDE.md).
 
 ## Thèmes
@@ -125,7 +127,7 @@ Un autre nom est refusé, pour ne pas prendre le rôle de la mauvaise communaut�
 
 Dans la même liste, **Activer les notifications** crée une adresse secrète. GitHub ou Forgejo peut alors faire publier une ligne sur le mur. Le secret de la communauté ne part pas vers la forge. Le mode d’emploi (adresse, Actions, webhook natif, limites) est dans [Webhooks de forge](WEBHOOKS.md).
 
-Ton client recopie les avis sur le mur chiffré. S’il est fermé, ils attendent sur le serveur (20 au plus). La case qui réserve le mur au modérateur ne les bloque pas : c’est ton client qui les publie.
+Ton client recopie les avis sur le mur chiffré. S’il est fermé, ils attendent sur le serveur (16 au plus). La case qui réserve le mur au modérateur ne les bloque pas : c’est ton client qui les publie.
 
 ## Modération du mur
 

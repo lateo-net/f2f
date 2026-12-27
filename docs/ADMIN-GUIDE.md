@@ -41,6 +41,8 @@ Aucun flag métier n’est nécessaire (seul `-config` ou `F2F_CONFIG`).
   "index_ttl_hours": 128,
   "max_clients": 32,
   "allow_create": true,
+  "allow_private": false,
+  "allow_loopback": false,
   "filter_words": true,
   "blocklist": "/etc/f2f/blocklist.txt",
   "ip_whitelist": [],
@@ -79,6 +81,7 @@ La configuration est relue au démarrage. Après une modification, redémarre le
 | `F2F_IP_WHITELIST` | Plages CIDR IPv4/IPv6 autorisées, séparées par des virgules ; `none` désactive la whitelist |
 | `F2F_PROXY_TOKEN` | Jeton du wrapper d’hébergement mutualisé. Vide : aucun en-tête d’adresse visiteur n’est lu. Le jeton n’est pas journalisé |
 | `F2F_AUTO_BLUETACK` | `1` ou `true` pour activer Level1 |
+| `F2F_ALLOW_LOOPBACK` | `true` pour autoriser les sources IPv4 loopback (`127.0.0.0/8`) pour un test local direct ; `false` par défaut |
 | `OLLAMA_URL` | URL Ollama (vide = bot sans LLM) |
 | `OLLAMA_MODEL` | Modèle Ollama |
 | `OLLAMA_EXPERT_MODEL` | Modèle expert optionnel, proposé aux membres dans le chat privé du bot |
@@ -99,30 +102,33 @@ Le fichier SQLite porte alors les blobs. Une lecture les charge le temps de la r
 
 ### Ranges IP privés (air-gap)
 
-Par défaut les ranges privés (RFC1918 : 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) sont **autorisés**.  
-Indispensable en LAN / air-gap.
-
-Pour les bloquer (serveur exposé sur Internet uniquement) :
+Par défaut, les ranges privés (RFC1918 : 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) sont **bloqués**. Pour les autoriser sur un LAN / air-gap, active explicitement :
 ```json
-"allow_private": false
+"allow_private": true
 ```
+
+`allow_loopback` est **désactivé par défaut**. Pour un test local direct uniquement, mettez `"allow_loopback": true` pour autoriser les sources IPv4 loopback (`127.0.0.0/8`).
+
+Dans l'implémentation actuelle, cette option retire uniquement cette plage du blocklist embarqué. Elle ne modifie pas `listen`, les autres bogons, les blocklists locales ou distantes, ni l'authentification d'un proxy. Elle ne change pas non plus le traitement du loopback IPv6.
+
+Elle ne restreint pas `listen` et ne doit pas être utilisée pour exposer un serveur de test. Ne l'activez pas pour contourner les contrôles d'adresse des clients distants ni avec le wrapper WSGI d'hébergement mutualisé.
 
 ### Ports des clients
 
-Par défaut, chaque client choisit son port pair-à-pair. `listen_addr` vaut `0.0.0.0:0` et le système attribue un port libre. L’administrateur peut limiter ces ports :
+Par défaut, chaque client choisit son port pair-à-pair. `listen_addr` vaut `0.0.0.0:0` et le système attribue un port libre supérieur à 1024. L’administrateur peut limiter ces ports :
 
 ```json
 "client_ports": ["40000-40100", "41000"]
 ```
 
-- Une entrée est un port, ou deux ports séparés par un tiret. Les bornes sont comprises, entre 1 et 65535.
+- Une entrée est un port, ou deux ports séparés par un tiret. Les bornes d’entrée sont comprises, entre 1 et 65535 ; les ports retenus vont de 1025 à 65535. Une plage qui chevauche 1024 est tronquée à 1025 ; une entrée entièrement inférieure est ignorée.
 - Au plus 16 entrées. Une entrée illisible est ignorée et journalisée. Les plages qui se chevauchent ou se touchent sont fusionnées.
-- Une liste vide ou absente laisse le choix libre.
+- Une liste vide ou absente laisse le choix libre, mais uniquement dans la plage 1025–65535.
 - `GET /v1/info` publie `client_ports` sous la forme `[[40000,40100],[41000,41000]]`.
 - Une présence dont le port annoncé est hors plage reçoit `403` et le texte `port not allowed`. Le pair n’est pas inscrit.
 - Le client livré lit cette liste avant d’écouter. Il garde un port déjà enregistré s’il est encore dans une plage, sinon il en prend un autre dans l’union. Si le serveur ne répond pas au démarrage, le client écoute comme d’habitude, puis change de port dès que la liste est connue et que le port courant est hors plage.
 - Le port `1337` de l’interface locale reste inchangé.
-- Ces ports doivent être joignables sur les machines clientes lorsque les pairs ne sont pas sur le même réseau. Un port inférieur à 1024 demande des droits élevés sur le client.
+- Ces ports doivent être joignables sur les machines clientes lorsque les pairs ne sont pas sur le même réseau. Les ports inférieurs ou égaux à 1024 sont impossibles à attribuer ; le minimum accepté est 1025.
 - Le journal de démarrage indique `[config] client ports any`, ou la liste fusionnée.
 
 La configuration est relue au démarrage. Après une modification, redémarre le serveur puis le client.
@@ -153,9 +159,9 @@ Les exemples de configuration sont dans le dossier `examples/` :
 
 ### Templates d’interface
 
-Les utilisateurs choisissent une apparence dans la liste renvoyée par `GET /v1/templates`. `light` (apparence d’origine) et `dark` sont toujours disponibles. Les utilisateurs peuvent aussi soumettre un template avec `POST /v1/templates`. Le client conserve une copie des thèmes déjà récupérés : un thème déjà présent est appliqué depuis cette copie, sans nouveau téléchargement. Sans serveur, ces thèmes restent sélectionnables. Un thème retiré du serveur disparaît de cette copie dès que le client revoit la liste. `GET /v1/info` publie `themes_rev`, et la présence acceptée publie `X-F2f-Themes` : la révision des thèmes envoyés. Elle change à l’ajout, à un nouvel enregistrement, à un renommage ou à un retrait. Tant que cette révision ne change pas, le client ne relit pas la liste. Lorsqu’elle change, il lit les versions et met à jour le thème actif si besoin. `light` et `dark` n’entrent pas dans cette révision. Au démarrage, le client journalise `template list requested` et `template revision` suivi de la révision reçue. Un téléchargement de feuille de style journalise `template <id> downloaded` côté client et `template <id> downloaded by <adresse>` côté serveur. Un envoi ou une mise à jour journalise `template <id> added` ou `updated`, avec la nouvelle révision.
+Les utilisateurs choisissent une apparence dans la liste renvoyée par `GET /v1/templates`. `light` (apparence d’origine) et `dark` sont toujours disponibles. Les utilisateurs peuvent aussi soumettre un template avec `POST /v1/templates`. Le client conserve une copie des thèmes déjà récupérés : tant que la version du serveur correspond, le thème est appliqué depuis cette copie, sans nouveau téléchargement ; une version absente ou différente déclenche une vérification du stylesheet, même si la date reste inchangée. Sans serveur, ces thèmes restent sélectionnables. Un thème retiré du serveur disparaît de cette copie dès que le client revoit la liste. `GET /v1/info` publie `themes_rev`, et la présence acceptée publie `X-F2f-Themes` : la révision des thèmes envoyés. Elle change à l’ajout, à un nouvel enregistrement, à un renommage ou à un retrait. Tant que cette révision ne change pas, le client ne relit pas la liste. Lorsqu’elle change, il lit les versions et met à jour le thème actif si besoin. `light` et `dark` n’entrent pas dans cette révision. Au démarrage, le client journalise `template list requested` et `template revision` suivi de la révision reçue. Un téléchargement de feuille de style journalise `template <id> downloaded` côté client et `template <id> downloaded by <adresse>` côté serveur. Un envoi ou une mise à jour journalise `template <id> added` ou `updated`, avec la nouvelle révision.
 
-Les templates sont **globaux**, sans lien avec une communauté, et filtrés à l’ingestion : pas de script ni d’événement, balises limitées à une liste autorisée. Les images doivent être incluses dans l’archive (PNG, JPEG ou GIF) ; les adresses distantes ne sont pas acceptées. L’archive fait au plus 1024 Ko et huit fichiers. Le thème stocké, images intégrées, fait au plus 2048 Ko. Le nom est capitalisé. `POST /v1/templates/drop` retire une copie plus ancienne du même nom ; `light` et `dark` ne sont pas concernés. L’adresse est limitée à quelques appels. `GET /v1/templates` inclut `history` : pour chaque nom capitalisé, les 25 derniers envois (`id`, date unix `at`, `add` ou `update`). `add` est le premier enregistrement de cet identifiant. `update` est un nouvel envoi du même identifiant. L’ancienne feuille de style n’est pas conservée. Le même GET inclut `reported`, les identifiants signalés. `POST /v1/templates/report` enregistre un signalement signé. `POST /v1/templates/remove` ne retire un thème que pour un modérateur, et seulement si ce thème a été signalé. `POST /v1/templates/ignore` efface les signalements d’un thème et le conserve. `light` et `dark` restent. `GET /v1/template/preview` sert un JPEG d’au plus 480 pixels, aux proportions de l’image. Il est créé au dépôt, puis toutes les 24 heures pour les thèmes qui n’en ont pas. Un dépôt signé (`template-upload|id`) enregistre le pair dans `uploader`. `POST /v1/templates/reports` renvoie ce pair. Le champ `author` reste un libellé.
+Les templates sont **globaux**, sans lien avec une communauté, et filtrés à l’ingestion : pas de script ni d’événement, balises limitées à une liste autorisée. Les images doivent être incluses dans l’archive (PNG, JPEG ou GIF) ; les adresses distantes ne sont pas acceptées. L’archive fait au plus 1024 Ko et huit fichiers. Le thème stocké, images intégrées, fait au plus 2048 Ko. Le nom est capitalisé. `POST /v1/templates/drop` retire une copie plus ancienne du même nom ; `light` et `dark` ne sont pas concernés. La requête doit porter une signature `template-drop|id1,id2,...` sous la portée `templates`, couvrant la liste exacte des identifiants ; elle est refusée sans signature. L’adresse est limitée à quelques appels. `GET /v1/templates` inclut `history` : pour chaque nom capitalisé, les 25 derniers envois (`id`, date unix `at`, `add` ou `update`). `add` est le premier enregistrement de cet identifiant. `update` est un nouvel envoi du même identifiant. L’ancienne feuille de style n’est pas conservée. Le même GET inclut `reported`, les identifiants signalés. `POST /v1/templates/report` enregistre un signalement signé. `POST /v1/templates/remove` ne retire un thème que pour un modérateur, et seulement si ce thème a été signalé. `POST /v1/templates/ignore` efface les signalements d’un thème et le conserve. `light` et `dark` restent. `GET /v1/template/preview` sert un JPEG d’au plus 480 pixels, aux proportions de l’image. Il est créé au dépôt, puis toutes les 24 heures pour les thèmes qui n’en ont pas. Un dépôt signé (`template-upload|id`) enregistre le pair dans `uploader`. `POST /v1/templates/reports` renvoie ce pair. Le champ `author` reste un libellé.
 
 Voir `TEMPLATE-GUIDE.md`.
 
@@ -168,13 +174,13 @@ Ou : `F2F_ALLOW_CREATE=0`
 
 Les clients affichent alors « Création de communautés interdite par l’admin ».
 
-Quand la création est autorisée, une même adresse IP peut créer au plus **4 communautés par jour**. Chaque création exige en plus un proof-of-work de 26 bits, sur un défi émis par le serveur, à usage unique et valable 3 minutes. Le calcul est fait par le client (souvent de l’ordre de quelques secondes à une vingtaine de secondes). Un client qui réenvoie un vieux résultat est refusé.
+Quand la création est autorisée, une même adresse IP peut créer au plus **4 communautés par jour**. Chaque création exige en plus un proof-of-work de 26 bits, sur un défi émis par le serveur, à usage unique et valable 3 minutes. Le calcul est fait par le client (souvent de l’ordre de quelques secondes à une vingtaine de secondes). Un client qui réenvoie un vieux résultat est refusé. L’émission du défi est en outre limitée à une rafale de **4 demandes**, puis à **1 demande par seconde et par adresse** ; des compartiments hachés bornent la mémoire utilisée.
 
 ### Index de recherche
 
 La recherche elle-même ne passe pas par le serveur : le texte cherché reste entre les clients. Le serveur ne stocke que l’index chiffré qui sert d’accélérateur.
 
-`GET /v1/index` est limité à **2 requêtes par seconde** et par adresse (rafale de 8). `POST /v1/index` est limité à part, avant la lecture du corps : **une requête toutes les 30 secondes** et par adresse (rafale de 4). Un contenu différent de l’index déjà stocké est en plus limité à **un remplacement par minute** pour un même membre dans une communauté (rafale de 2). Un envoi identique ne réécrit pas le blob : il renouvelle seulement sa date de réception. Le serveur demande cet envoi dans la réponse de présence (`X-F2f-Index-Refresh`). La valeur `1`, pendant les 8 dernières heures avant expiration, est honorée au plus une fois toutes les 8 minutes. La valeur `2`, pour un client présent sans index, attend 2 heures plus un décalage d’au plus une heure, puis se répète au plus toutes les 8 heures pendant 8 minutes de présence ; le client y répond au plus une fois toutes les 8 heures. Un pair qui a manqué cette fenêtre est sollicité une fois à son retour. Ni `1` ni `2` n’est envoyé tant que le budget mémoire des index est haut ou plein. `X-F2f-Index-Held: 1` évite qu’un redémarrage renvoie une copie encore présente seulement lorsque l’index local est celui du dernier dépôt accepté. Un index différent est renvoyé. `X-F2f-Wall-Rev` et `X-F2f-Signal` évitent les lectures de mur et de signaux lorsqu’ils n’ont pas changé.
+`GET /v1/index` est limité à **2 requêtes par seconde** et par adresse (rafale de 8). `POST /v1/index` est limité à part, avant la lecture du corps : **une requête toutes les 30 secondes** et par adresse (rafale de 4). Un contenu différent de l’index déjà stocké est en plus limité à **un remplacement par minute** pour un même membre dans une communauté (rafale de 2). Un envoi identique ne réécrit pas le blob : il renouvelle seulement sa date de réception. Le serveur demande cet envoi dans la réponse de présence (`X-F2f-Index-Refresh`). La valeur `1`, pendant les 8 dernières heures avant expiration, est honorée au plus une fois toutes les 8 minutes. La valeur `2`, pour un client présent sans index, attend 2 heures plus un décalage d’au plus une heure, puis se répète au plus toutes les 8 heures pendant 32 minutes de présence ; le client y répond au plus une fois toutes les 8 heures. Un pair qui a manqué cette fenêtre est sollicité une fois à son retour. Ni `1` ni `2` n’est envoyé tant que le budget mémoire des index est haut ou plein. `X-F2f-Index-Held: 1` évite qu’un redémarrage renvoie une copie encore présente seulement lorsque l’index local est celui du dernier dépôt accepté. Un index différent est renvoyé. `X-F2f-Wall-Rev` et `X-F2f-Signal` évitent les lectures de mur et de signaux lorsqu’ils n’ont pas changé.
 
 `max_clients` (défaut **32**, ou `F2F_MAX_CLIENTS`) est le nombre de clients autorisés dans une communauté. Le serveur conserve au plus un index par client autorisé, et refuse un client de plus à la présence.
 
@@ -195,7 +201,7 @@ Seuils :
 - Charge moyenne : `warn` à partir d’un point par cœur ; `crit` à partir de deux.
 - Les pourcentages sont toujours affichés ; le détail de RAM disponible reste réservé au créateur.
 
-`GET /v1/info` expose `index_memory` (`ok`, `high` ou `full`) et `index_memory_percent`. Les chemins disque, arguments de processus et messages d’erreur bruts ne sont pas publiés. L’état Ollama apparaît dans son bloc dédié ; SQLite et les listes de blocage demandées apparaissent dans la ligne des services quand ils échouent.
+`GET /v1/info` ne publie pas `index_memory` (`ok`, `high` ou `full`) ni `index_memory_percent` à une requête anonyme. Ces champs ne sont ajoutés que lorsque le créateur fournit les signatures de la charge `info` et une présence courante ; les autres membres ne les reçoivent pas. Les chemins disque, arguments de processus et messages d’erreur bruts ne sont pas publiés. L’état Ollama apparaît dans son bloc dédié ; SQLite et les listes de blocage demandées apparaissent dans la ligne des services quand ils échouent.
 
 ### Relecture des messages signalés
 
@@ -228,7 +234,7 @@ Le créateur d’une communauté peut, via `POST /v1/mod` :
 
 Le silence est stocké en mémoire et expiré automatiquement.
 
-Un membre peut quitter (`POST /v1/community/leave`, payload signé `leave`). S’il était le créateur, la colonne `creator` est vidée et le serveur journalise que le rôle est ouvert. La communauté reste. Un autre membre la reprend avec `/claim` auprès du bot. Le créateur peut aussi donner le rôle tout de suite (`POST /v1/community/transfer`, payload `transfer|{peer}`) à un pair présent et non banni. Le départ retire l’index de fichiers de ce pair. Un pair banni peut quand même quitter : l’exclusion reste enregistrée, il ne peut ni reprendre le rôle ni le recevoir.
+Un membre peut quitter (`POST /v1/community/leave`, payload signé `leave`). S’il était le créateur, la colonne `creator` est vidée et le serveur journalise que le rôle est ouvert. La communauté reste. Un autre membre la reprend avec `/claim` auprès du bot. Le créateur peut aussi donner le rôle tout de suite (`POST /v1/community/transfer`, payload `transfer|{peer}`) à un pair présent et non banni. Le départ retire l’index de fichiers de ce pair. Un pair banni peut quand même quitter : l’exclusion reste enregistrée, il ne peut ni reprendre le rôle ni le recevoir. La lecture du rôle exige une présence fraîche et ne conditionne pas le départ ; le client peut tenter la requête signée même si cette lecture échoue, et le serveur reste l’unique autorité pour confirmer le départ.
 
 ## Bot Ollama
 
@@ -240,7 +246,7 @@ Configuration des modèles :
 
 - `ollama_model` choisit le modèle standard ; sans cette clé, le serveur demande `ministral-3:3b`.
 - `ollama_expert_model` définit l’unique modèle alternatif proposé aux membres dans le chat privé du bot. Le client choisit un profil (`default` ou `expert`), jamais un nom de modèle.
-- `ollama_decision_model` réserve le tag d’un futur modèle décisionnel. Pour l’instant, il est uniquement affiché par `/info llm` et n’est pas chargé ni utilisé.
+- `ollama_decision_model` réserve le tag d’un modèle décisionnel destiné à accélérer les évaluations YES/NO. Pour l’instant, il est uniquement affiché par `/info llm` et n’est pas chargé ni utilisé.
 - Une valeur vide, ou identique au modèle standard, désactive le choix expert.
 - Le modèle standard reste utilisé pour la modération, les commandes, les relectures et les réponses par défaut.
 - Le serveur exécute jusqu’à quatre générations expertes à la fois et limite chaque membre à une requête toutes les 4 secondes. Si les quatre places sont prises, une demande attend au plus 30 secondes. Ollama met en file les générations admises. Ollama alloue la fenêtre de contexte au chargement, selon sa propre configuration (`OLLAMA_CONTEXT_LENGTH`, paramètre du modèle, ou défaut lié à la VRAM). Le serveur lit cette fenêtre dans `/api/ps`, compacte d’abord l’historique puis la documentation si le prompt ne tient pas, et demande à Ollama de refuser une coupe silencieuse. `/status` indique la fenêtre chargée. Si le contexte a été réduit ou si la réponse a été coupée, le chat l’indique. Le premier appel peut charger le modèle et durer jusqu’à huit minutes. Les appels standard utilisent également un délai maximal de quatre minutes.
@@ -250,7 +256,7 @@ Au démarrage, le journal indique si Ollama est configuré et si le modèle stan
 Quand elle est activée :
 - Assistance conversationnelle. Pour les questions sur f2f, le modèle reçoit au plus deux sections pertinentes des guides compilés (guide utilisateur, installation client, webhooks, et guide du modérateur si l’auteur est modérateur). Le guide administrateur n’est pas envoyé. Pour les autres questions, le bot répond normalement.
 - Évaluation du mur selon le niveau et le prompt configurés. Une indisponibilité n’autorise pas le message.
-- L’analyse périodique des anomalies par modèle décisionnel n’est pas encore implémentée.
+- L’accélération des évaluations YES/NO par modèle décisionnel n’est pas encore implémentée.
 
 Configuration :
 
@@ -273,16 +279,17 @@ Si le créateur d’une communauté définit son propre niveau / prompt, **le pl
 ### Endpoint utile
 
 - `POST /v1/moderate-text` — évalue un texte signé sur son empreinte SHA-256 (4 096 caractères au plus). Limite : une requête par adresse toutes les 2 secondes, rafale de 4. Le texte et la règle ne sont pas journalisés. Si Ollama est configuré mais indisponible, l’action est `unavailable` et le client ne publie pas le message du mur. Sans Ollama, la route utilise une courte liste de mots-clés.
-- `GET` et `POST /v1/community/mod` — le modérateur lit ou remplace le niveau et la règle de sa communauté. Le texte de la règle n’est pas journalisé. Le formulaire client se trouve dans **Paramètres** ; il est inactif sans Ollama.
+- `GET` et `POST /v1/community/mod` — le modérateur lit ou remplace le niveau et la règle de sa communauté. La lecture exige les signatures pair et de communauté (`mod-read`) ainsi qu’une présence courante ; l’écriture conserve la signature pair et le contrôle du rôle. Le texte de la règle n’est pas journalisé. Le formulaire client se trouve dans **Paramètres** ; il est inactif sans Ollama.
 - `GET` et `POST /v1/community/wall-post` — le modérateur réserve (`wallpost|mod`) ou rouvre (`wallpost|all`) la publication. La lecture (`wallpost-read`) donne les restrictions individuelles. Une réponse de modération `ban` révoque le droit de publier sur le mur, stocké dans SQLite ; le modérateur le rétablit avec `wallpost-restore|<peer_id>`. Le serveur refuse les publications d’un pair absent, d’un pair révoqué ou d’un autre membre quand le mur est réservé. Les réactions et les avis relayés par le modérateur restent possibles.
 - `GET` et `POST /v1/community/word-filter` — configure le masquage des grossièretés dans le salon et le chat privé. La lecture est signée `wordfilter-read` ; l’écriture, réservée au modérateur, est signée `wordfilter|on` ou `wordfilter|off`. Sans réglage de communauté, les clients suivent `filter_words` (vrai par défaut).
 - `GET /v1/info` — indique `ollama`, `ollama_up` et `filter_words`, sans publier l’adresse d’Ollama. Le badge **LLM** est vert seulement si l’endpoint répond et si le modèle standard est présent.
 
 ## Blocklist
 
-- Bogons embarqués (toujours actifs)
+- Bogons embarqués, avec une exception loopback uniquement si `allow_loopback` est activé
 - Fichier local (format PeerGuardian ou texte)
-- Listes distantes optionnelles
+- Listes distantes optionnelles : HTTPS uniquement, redirections refusées et taille bornée (les anciennes URL Bluetack sont converties en HTTPS)
+- Plages IPv4/IPv6, adresses seules et CIDR acceptées dans les fichiers PeerGuardian
 - `auto_bluetack_level1` : **désactivé par défaut** (compatible air-gap)
 - Mise à jour manuelle : `POST /v1/blocklist/update` recharge les listes configurées. La route n’accepte qu’une connexion locale.
 
@@ -301,6 +308,10 @@ La whitelist CIDR décrite dans [Whitelist d’adresses IP](#whitelist-dadresses
 
 Le serveur f2f écoute par défaut sur `:8080`.  
 En production, place-le derrière un reverse proxy.
+
+Pour un déploiement sur un compte mutualisé avec Passenger ou mod_wsgi, consultez le [guide d’hébergement mutualisé](SHARED-HOSTING.md).
+
+> **Attention — configurations indicatives et non testées :** Les configurations Nginx/Caddy et le fichier `f2f-server-proxy.json` fournis sont **indicatifs et non testés**. Adaptez les chemins, le jeton, les en-têtes et la topologie réseau, puis validez-les avec `nginx -t` ou `caddy validate` dans votre environnement.
 
 ### Recommandation
 
@@ -341,14 +352,22 @@ server {
         }
 
         proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-F2F-Proxy-Token "REPLACE_WITH_A_LONG_RANDOM_SECRET";
+        proxy_set_header X-F2F-Client-IP $remote_addr;
         proxy_set_header X-Client-DN $ssl_client_s_dn;
-
+        proxy_set_header X-Client-Verify $ssl_client_verify;
+        proxy_hide_header X-F2F-Proxy;
+        proxy_buffering off;
+        proxy_cache off;
         proxy_read_timeout 8m;
-        proxy_send_timeout 60s;
+        proxy_send_timeout 8m;
+        client_max_body_size 64m;
     }
 }
 ```
@@ -431,9 +450,11 @@ Nginx refuse la connexion (`403`) si le certificat est absent ou invalide.
 
 ```caddy
 f2f.example.com {
-    encode gzip
     reverse_proxy 127.0.0.1:8080 {
         header_up X-Real-IP {remote_host}
+        header_up X-F2F-Proxy-Token "REPLACE_WITH_A_LONG_RANDOM_SECRET"
+        header_up X-F2F-Client-IP {remote_host}
+        header_down -X-F2F-Proxy
         flush_interval -1
     }
     header {

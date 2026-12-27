@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,8 +48,49 @@ func sanitize(text string) string {
 func (c *Client) handleWall(from, communityID string, raw []byte) {
 }
 
+// lockWallEdit serializes one local wall edit with uploads and community leave.
+// It also rejects an edit for a community that is no longer joined. The caller
+// must release wallFlush when the operation finishes.
+func (c *Client) lockWallEdit(communityID string) error {
+	c.wallFlush.Lock()
+	c.mu.RLock()
+	_, joined := c.communityByID(communityID)
+	c.mu.RUnlock()
+	if !joined {
+		c.wallFlush.Unlock()
+		return fmt.Errorf("communauté inconnue")
+	}
+	return nil
+}
+
 // postWall stores a wall message, sends it to connected peers, and pushes the encrypted wall.
 func (c *Client) postWall(communityID, text string) error {
+	if err := c.lockWallEdit(communityID); err != nil {
+		return err
+	}
+	defer c.wallFlush.Unlock()
+	return c.postWallHeld(communityID, text)
+}
+
+// postWallForConfig publishes a wall line only if the community configuration
+// that requested it is still current. The generation check is made after the
+// wall edit lock is acquired, so leave cannot interleave with the publication.
+func (c *Client) postWallForConfig(comm CommunityConfig, server string, generation uint64, text string) error {
+	if err := c.lockWallEdit(comm.ID); err != nil {
+		return err
+	}
+	defer c.wallFlush.Unlock()
+	c.mu.RLock()
+	current := c.communityRequestCurrentLocked(comm, server, generation)
+	c.mu.RUnlock()
+	if !current {
+		return fmt.Errorf("community configuration changed")
+	}
+	return c.postWallHeld(comm.ID, text)
+}
+
+// postWallHeld is postWall with wallFlush already held by the caller.
+func (c *Client) postWallHeld(communityID, text string) error {
 	text = imageutil.SanitizeMessage(text)
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("message vide")
@@ -81,13 +123,16 @@ func (c *Client) postWall(communityID, text string) error {
 	c.mu.RUnlock()
 
 	for peer, sec := range conns {
-		if err := sec.WriteMessage(wire); err != nil {
-			log.Printf("send wall to %s: %v", peer[:8], err)
+		if err := c.writeDirectMessage(peer, communityID, sec, wire); err != nil {
+			log.Printf("send wall to %s: %v", shortID(peer), err)
 		}
 	}
 	for _, peer := range relayPeers {
+		if !c.peerCurrentlyAdmitted(peer, communityID) {
+			continue
+		}
 		if err := client.RelayMessage(server, communityID, relaySecret, peer, string(wire), c.identity); err != nil {
-			log.Printf("relay wall to %s: %v", peer[:8], err)
+			log.Printf("relay wall to %s: %v", shortID(peer), err)
 		}
 	}
 
@@ -105,15 +150,11 @@ func (c *Client) postWall(communityID, text string) error {
 	c.enqueueWallJob(communityID, wallJob{Kind: "msg", Plain: plain, Rev: c.wallRev[communityID]})
 	c.mu.Unlock()
 	c.saveWall(communityID)
-	var secret string
-	for _, comm := range c.config.Communities {
-		if comm.ID == communityID {
-			secret = comm.Secret
-			break
-		}
-	}
-	if secret != "" {
-		go c.pushWall(communityID, secret)
+	// relaySecret was captured under c.mu with the other send parameters. Do
+	// not reread the community configuration after releasing the lock: leaving
+	// or joining a community concurrently must not race this publication.
+	if relaySecret != "" {
+		go c.pushWall(communityID, relaySecret)
 	}
 	return nil
 }
@@ -129,11 +170,11 @@ func (c *Client) wallNoticePeers(communityID string) (direct, relay []string) {
 		}
 	}
 	for peer := range members {
-		if _, linked := c.conns[peer]; linked && c.linkCommunity[peer] == communityID {
+		if c.directConnForCommunityLocked(peer, communityID) != nil {
 			direct = append(direct, peer)
 			continue
 		}
-		if c.relayMode[peer] {
+		if c.relayModeFor(peer, communityID) {
 			relay = append(relay, peer)
 		}
 	}
@@ -165,13 +206,54 @@ func (c *Client) setWallLoading(communityID string, on bool) {
 // Pending local posts are flushed first, so a queue left by a refused write
 // is tried again after presence. It returns false when the download did not succeed.
 func (c *Client) syncWall(communityID, secret string, offset int) bool {
+	c.mu.RLock()
+	comm, joined := c.communityByID(communityID)
+	server := c.config.ServerURL
+	generation := c.configGeneration
+	c.mu.RUnlock()
+	if !joined || comm.Secret != secret {
+		return false
+	}
+	return c.syncWallForConfig(comm, server, generation, offset)
+}
+
+// syncWallForConfig downloads one wall only while its original server and
+// community configuration are current. Leave serializes with wallSyncMu; the
+// generation check also covers an identical leave/rejoin or a server change.
+func (c *Client) syncWallForConfig(comm CommunityConfig, server string, generation uint64, offset int) bool {
+	communityID := comm.ID
+	secret := comm.Secret
+	// Leave takes wallSyncMu before wallFlush. Holding the download lock here
+	// makes the configuration check valid through the request and local fold.
+	c.wallSyncMu.Lock()
+	defer c.wallSyncMu.Unlock()
+	c.mu.RLock()
+	current := c.communityRequestCurrentLocked(comm, server, generation)
+	c.mu.RUnlock()
+	if !current {
+		return false
+	}
 	c.setWallLoading(communityID, true)
 	defer c.setWallLoading(communityID, false)
 	if secret != "" {
 		c.pushWall(communityID, secret)
 	}
-	url := fmt.Sprintf("%s/v1/wall?community_id=%s&offset=%d&limit=%d", c.config.ServerURL, communityID, offset, wallPageSize)
-	resp, err := httpClient.Get(url)
+	st, err := client.SignStampWithCommunity(communityID, "wall-read", c.identity, secret)
+	if err != nil {
+		c.noteWallMiss(communityID, offset)
+		return false
+	}
+	query := url.Values{}
+	query.Set("community_id", communityID)
+	query.Set("peer_id", c.identity.ID)
+	query.Set("timestamp", fmt.Sprintf("%d", st.Timestamp))
+	query.Set("signature", st.Signature)
+	query.Set("public_key", st.PublicKey)
+	query.Set("community_signature", st.CommunitySignature)
+	query.Set("offset", fmt.Sprintf("%d", offset))
+	query.Set("limit", fmt.Sprintf("%d", wallPageSize))
+	requestURL := strings.TrimRight(server, "/") + "/v1/wall?" + query.Encode()
+	resp, err := httpClient.Get(requestURL)
 	if err != nil {
 		c.noteWallMiss(communityID, offset)
 		return false
@@ -192,7 +274,13 @@ func (c *Client) syncWall(communityID, secret string, offset int) bool {
 		c.noteWallMiss(communityID, offset)
 		return false
 	}
-	c.absorbWall(communityID, secret, offset, out)
+	c.mu.RLock()
+	current = c.communityRequestCurrentLocked(comm, server, generation)
+	c.mu.RUnlock()
+	if !current {
+		return false
+	}
+	c.absorbWallHeld(communityID, secret, offset, out)
 	return true
 }
 
@@ -228,8 +316,13 @@ func (c *Client) wallOlderState() map[string]bool {
 }
 
 // reportWallMessage marks a wall message as reported by this member.
-// The author of the message cannot report it.
+// The author of the message cannot report it. If the queue is full, the
+// operation is refused without changing the visible message.
 func (c *Client) reportWallMessage(communityID string, ts int64) error {
+	if err := c.lockWallEdit(communityID); err != nil {
+		return err
+	}
+	defer c.wallFlush.Unlock()
 	c.mu.Lock()
 	for i, m := range c.wall[communityID] {
 		if m.TS != ts {
@@ -239,13 +332,17 @@ func (c *Client) reportWallMessage(communityID string, ts int64) error {
 			c.mu.Unlock()
 			return fmt.Errorf("tu ne peux pas signaler ton propre message")
 		}
-		c.wall[communityID][i].Reported = true
-		c.wall[communityID][i].Reports++
-		c.bumpWallRev(communityID)
 		plain, _ := json.Marshal(struct {
 			TS int64 `json:"ts"`
 		}{ts})
-		c.enqueueWallJob(communityID, wallJob{Kind: "report", Plain: plain, Rev: c.wallRev[communityID]})
+		rev := c.wallRev[communityID] + 1
+		if !c.enqueueWallJob(communityID, wallJob{Kind: "report", Plain: plain, Rev: rev}) {
+			c.mu.Unlock()
+			return fmt.Errorf("file d'attente du mur pleine")
+		}
+		c.wall[communityID][i].Reported = true
+		c.wall[communityID][i].Reports++
+		c.bumpWallRev(communityID)
 		break
 	}
 	c.mu.Unlock()
@@ -261,7 +358,7 @@ func (c *Client) reportWallMessage(communityID string, ts int64) error {
 	review := c.reviewReported
 	c.mu.RUnlock()
 	if secret != "" {
-		c.pushWall(communityID, secret)
+		c.pushWallHeld(communityID, secret)
 	}
 	// The server administrator decides whether a report is re-read.
 	// The client only forwards the text, because the wall stored on the server is encrypted.
@@ -274,29 +371,34 @@ func (c *Client) reportWallMessage(communityID string, ts int64) error {
 // botReviewReported asks the assistant to review one reported wall line.
 func (c *Client) botReviewReported(communityID, secret string, ts int64) {
 	c.mu.RLock()
+	comm, joined := c.communityByID(communityID)
+	server := c.config.ServerURL
+	generation := c.configGeneration
 	var text string
-	for _, m := range c.wall[communityID] {
-		if m.TS == ts {
-			text = m.Text
-			break
+	if joined {
+		for _, m := range c.wall[comm.ID] {
+			if m.TS == ts {
+				text = m.Text
+				break
+			}
 		}
 	}
 	c.mu.RUnlock()
-	if text == "" {
+	if !joined || text == "" || secret != comm.Secret {
 		return
 	}
-	c.mu.RLock()
-	server := c.config.ServerURL
-	c.mu.RUnlock()
-	action, err := c.askWallReview(server, communityID, wallProse(text), "report")
+	action, err := c.askWallReview(server, comm.ID, wallProse(text), "report")
 	if err != nil {
 		log.Printf("LLM review failed: %v", err)
 		return
 	}
 	log.Printf("LLM review of reported msg: action=%s", action)
 	if action == "censor" || action == "ban" {
-		c.deleteWallMessage(communityID, ts)
-		log.Printf("bot auto-deleted reported message in %s", communityID[:8])
+		if err := c.deleteWallMessageForConfig(comm, server, generation, ts); err != nil {
+			log.Printf("LLM wall delete failed: %v", err)
+			return
+		}
+		log.Printf("bot auto-deleted reported message in %s", shortID(comm.ID))
 	}
 }
 
@@ -304,8 +406,35 @@ func (c *Client) botReviewReported(communityID, secret string, ts int64) {
 // The author can do this for a post that is on screen. The moderator can
 // also do it for a reported post that is outside that window. The matching
 // report lines leave the local list at once. A later download puts them
-// back if the server did not store the delete.
+// back if the server did not store the delete. If the queue is full, the
+// operation is refused without hiding the message locally.
 func (c *Client) deleteWallMessage(communityID string, ts int64) error {
+	if err := c.lockWallEdit(communityID); err != nil {
+		return err
+	}
+	defer c.wallFlush.Unlock()
+	return c.deleteWallMessageHeld(communityID, ts)
+}
+
+// deleteWallMessageForConfig deletes a line only if the configuration that
+// requested the asynchronous review is still current. The wall edit lock makes
+// the check and deletion atomic with community leave.
+func (c *Client) deleteWallMessageForConfig(comm CommunityConfig, server string, generation uint64, ts int64) error {
+	if err := c.lockWallEdit(comm.ID); err != nil {
+		return err
+	}
+	defer c.wallFlush.Unlock()
+	c.mu.RLock()
+	current := c.communityRequestCurrentLocked(comm, server, generation)
+	c.mu.RUnlock()
+	if !current {
+		return fmt.Errorf("community configuration changed")
+	}
+	return c.deleteWallMessageHeld(comm.ID, ts)
+}
+
+// deleteWallMessageHeld is deleteWallMessage with wallFlush already held.
+func (c *Client) deleteWallMessageHeld(communityID string, ts int64) error {
 	c.mu.Lock()
 	moderator := c.creatorOf != nil && c.creatorOf[communityID]
 	msgs := c.wall[communityID]
@@ -317,25 +446,38 @@ func (c *Client) deleteWallMessage(communityID string, ts int64) error {
 			kept = append(kept, m)
 			continue
 		}
+		// Check authorization again under the lock. The UI pre-check is only a
+		// convenience and may be stale after a role transfer. A member can remove
+		// only their own messages, even when several authors share a timestamp.
+		if m.From != c.identity.ID && !moderator {
+			kept = append(kept, m)
+			continue
+		}
 		removed = true
 		// The ciphertext leaves the server only for the author or the moderator.
 		// A delete record still hides it on honest clients when there is no hash.
-		if m.Rec != "" && (m.From == c.identity.ID || moderator) {
+		if m.Rec != "" {
 			drops = append(drops, m.Rec)
 		}
 	}
+	if !removed && !moderator {
+		c.mu.Unlock()
+		return fmt.Errorf("not allowed to delete this wall message")
+	}
 	if removed || (moderator && ts != 0) {
-		c.bumpWallRev(communityID)
 		plain, _ := json.Marshal(struct {
 			TS int64 `json:"ts"`
 		}{ts})
-		rev := c.wallRev[communityID]
-		if c.enqueueWallJob(communityID, wallJob{Kind: "delete", Plain: plain, Rev: rev}) {
-			for _, hash := range drops {
-				c.enqueueWallJob(communityID, wallJob{Kind: "drop", Hash: hash, Rev: rev})
-			}
-			c.omitWallReports(communityID, ts)
+		rev := c.wallRev[communityID] + 1
+		if !c.enqueueWallJob(communityID, wallJob{Kind: "delete", Plain: plain, Rev: rev}) {
+			c.mu.Unlock()
+			return fmt.Errorf("file d'attente du mur pleine")
 		}
+		for _, hash := range drops {
+			c.enqueueWallJob(communityID, wallJob{Kind: "drop", Hash: hash, Rev: rev})
+		}
+		c.omitWallReports(communityID, ts)
+		c.bumpWallRev(communityID)
 	}
 	if removed {
 		c.wall[communityID] = kept
@@ -353,7 +495,7 @@ func (c *Client) deleteWallMessage(communityID string, ts int64) error {
 	}
 	c.mu.RUnlock()
 	if secret != "" {
-		c.pushWall(communityID, secret)
+		c.pushWallHeld(communityID, secret)
 	}
 	return nil
 }
@@ -362,6 +504,10 @@ func (c *Client) deleteWallMessage(communityID string, ts int64) error {
 // The post stays. The local report lines leave until the next download.
 // A member is refused, and a full queue leaves the lines in place.
 func (c *Client) ignoreWallReport(communityID string, ts int64) error {
+	if err := c.lockWallEdit(communityID); err != nil {
+		return err
+	}
+	defer c.wallFlush.Unlock()
 	c.mu.Lock()
 	if c.creatorOf == nil || !c.creatorOf[communityID] || ts == 0 {
 		c.mu.Unlock()
@@ -390,7 +536,7 @@ func (c *Client) ignoreWallReport(communityID string, ts int64) error {
 	}
 	c.mu.RUnlock()
 	if secret != "" {
-		c.pushWall(communityID, secret)
+		c.pushWallHeld(communityID, secret)
 	}
 	return nil
 }
@@ -399,12 +545,17 @@ func (c *Client) ignoreWallReport(communityID string, ts int64) error {
 // The page polls every 2 seconds, so the amber state has to outlast that first refresh.
 const wallConfirmDelay = 2 * time.Second
 
-// saveWall writes one community wall next to the client config so a restart can show it
-// before the server answers, and can upload it again if the server copy is missing.
+// saveWall writes one joined community wall next to the client config so a
+// restart can show it before the server answers. The read lock remains held
+// through the write: forgetCommunity takes the write lock and removes the file,
+// so a late save cannot recreate a departed community's wall.
 func (c *Client) saveWall(communityID string) {
 	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if _, joined := c.communityByID(communityID); !joined {
+		return
+	}
 	msgs := append([]ChatMsg(nil), c.wall[communityID]...)
-	c.mu.RUnlock()
 	if err := os.MkdirAll(statePath("walls"), 0700); err != nil {
 		log.Printf("wall dir: %v", err)
 		return
@@ -418,32 +569,43 @@ func (c *Client) saveWall(communityID string) {
 	}
 }
 
-// loadWalls restores the local wall copies at startup.
+// loadWalls restores local wall copies for joined communities at startup.
+// A file left behind by an removed configuration is not imported: the wall
+// endpoint must never expose messages from a community this client no longer
+// belongs to. The membership check is repeated after reading the file so a
+// concurrent configuration change cannot publish a stale copy.
 func (c *Client) loadWalls() {
 	dir := statePath("walls")
 	os.MkdirAll(dir, 0700)
-	entries, _ := os.ReadDir(dir)
-	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".json") {
+	c.mu.RLock()
+	comms := append([]CommunityConfig(nil), c.config.Communities...)
+	c.mu.RUnlock()
+	for _, comm := range comms {
+		cid := comm.ID
+		if cid == "" {
 			continue
 		}
-		cid := strings.TrimSuffix(e.Name(), ".json")
-		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		b, err := os.ReadFile(c.wallPath(cid))
 		if err != nil {
 			continue
 		}
 		var msgs []ChatMsg
-		if json.Unmarshal(b, &msgs) == nil {
-			cleanWallMessages(msgs)
-			self := ""
-			if c.identity != nil {
-				self = c.identity.ID
-			}
-			msgs = dropForeignPending(msgs, self)
-			c.mu.Lock()
-			c.wall[cid] = msgs
-			c.mu.Unlock()
+		if json.Unmarshal(b, &msgs) != nil {
+			continue
 		}
+		cleanWallMessages(msgs)
+		self := ""
+		if c.identity != nil {
+			self = c.identity.ID
+		}
+		msgs = dropForeignPending(msgs, self)
+		c.mu.Lock()
+		if _, joined := c.communityByID(cid); !joined {
+			c.mu.Unlock()
+			continue
+		}
+		c.wall[cid] = msgs
+		c.mu.Unlock()
 	}
 }
 
@@ -459,9 +621,11 @@ const wallPageSize = 4
 func (c *Client) syncAllWalls() {
 	c.mu.RLock()
 	comms := append([]CommunityConfig(nil), c.config.Communities...)
+	server := c.config.ServerURL
+	generation := c.configGeneration
 	c.mu.RUnlock()
 	for _, comm := range comms {
-		c.syncWall(comm.ID, comm.Secret, 0)
+		c.syncWallForConfig(comm, server, generation, 0)
 	}
 }
 
@@ -472,7 +636,7 @@ func (c *Client) handleWallUI(w http.ResponseWriter, r *http.Request) {
 			Community string `json:"community"`
 			Text      string `json:"text"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil || strings.TrimSpace(req.Text) == "" {
+		if err := decodeJSON(r, 1<<20, &req); err != nil || strings.TrimSpace(req.Text) == "" {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
@@ -526,7 +690,10 @@ func (c *Client) handleWallReportUI(w http.ResponseWriter, r *http.Request) {
 		Community string `json:"community"`
 		TS        int64  `json:"ts"`
 	}
-	_ = decodeJSON(r, 4096, &req)
+	if err := decodeJSON(r, 4096, &req); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
 	if err := c.reportWallMessage(req.Community, req.TS); err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return

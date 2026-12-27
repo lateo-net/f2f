@@ -61,6 +61,8 @@ _DROP_RESPONSE_HEADERS = {
     "trailers",
     "transfer-encoding",
     "upgrade",
+    # Internal health-probe signal; it is not public API metadata.
+    "x-f2f-proxy",
 }
 
 _THREAD_LOCK = threading.Lock()
@@ -456,15 +458,18 @@ def spawn_server(st):
     raise ProxyError("502 Bad Gateway", "f2f-server ne répond pas. Voir le journal à côté du binaire.")
 
 
-def ensure_server(restart_on_token_failure=False):
+def ensure_server(restart_on_token_failure=False, st=None):
     """Start the backend when it is down, and optionally restart it once if it ignores the token.
 
     Cron calls this without the restart: a healthy process is left alone.
     A web request may restart once, so an old process started without the
     token is replaced. A second failure becomes a 502 instead of a loop.
+    When ``st`` is supplied, the caller reuses the same settings snapshot for
+    the proxied request instead of reading the configuration again.
     """
     global _RESTARTED_FOR_TOKEN
-    st = Settings()
+    if st is None:
+        st = Settings()
     with _THREAD_LOCK:
         ensure_token(st)
         read_listen(st)
@@ -477,6 +482,9 @@ def ensure_server(restart_on_token_failure=False):
             if not can_connect(st):
                 spawn_server(st)
             if token_accepted(st):
+                # A healthy probe ends the current restart episode. The next
+                # token failure may therefore trigger one new recovery attempt.
+                _RESTARTED_FOR_TOKEN = False
                 return
             # Cron only starts a dead process. A running server that ignores
             # the token is replaced by the next web request, once.
@@ -491,11 +499,13 @@ def ensure_server(restart_on_token_failure=False):
             log_line("restarting f2f-server: proxy token was rejected")
             stop_server(st)
             spawn_server(st)
-            if not token_accepted(st):
-                raise ProxyError(
-                    "502 Bad Gateway",
-                    "f2f-server ignore le jeton proxy. Il faut un binaire récent, démarré avec F2F_PROXY_TOKEN.",
-                )
+            if token_accepted(st):
+                _RESTARTED_FOR_TOKEN = False
+                return
+            raise ProxyError(
+                "502 Bad Gateway",
+                "f2f-server ignore le jeton proxy. Il faut un binaire récent, démarré avec F2F_PROXY_TOKEN.",
+            )
         finally:
             lock_handle.close()
 
@@ -555,27 +565,40 @@ def client_address(environ):
 
 
 def read_body(environ, limit):
-    """Read the request body, refusing anything larger than ``limit``.
+    """Read a bounded request body without ambiguous HTTP framing.
 
-    No ``Content-Length`` means there is no body. Reading ``wsgi.input``
-    anyway waits until the client disconnects: Passenger does not signal
-    the end of a GET, so ``/health`` would stay open until the proxy timeout.
+    A missing length is accepted only for methods that normally have no body.
+    Transfer-encoded requests are refused rather than silently losing their
+    body, and a short read is rejected instead of forwarding a truncated body.
+    This avoids both blocking on a GET and hiding request-framing errors.
     """
+    method = (environ.get("REQUEST_METHOD") or "GET").upper()
+    if environ.get("HTTP_TRANSFER_ENCODING"):
+        raise ProxyError("400 Bad Request", "Transfer-Encoding non pris en charge.")
+
     raw_length = environ.get("CONTENT_LENGTH")
     if raw_length is None or str(raw_length) == "":
-        return b""
-    stream = environ.get("wsgi.input")
-    if stream is None:
+        if method in {"POST", "PUT", "PATCH", "DELETE"}:
+            raise ProxyError("411 Length Required", "Content-Length requis pour ce corps.")
         return b""
     try:
         length = int(raw_length)
-    except ValueError as exc:
+    except (TypeError, ValueError) as exc:
         raise ProxyError("400 Bad Request", "Content-Length illisible.") from exc
-    if length < 0 or length > limit:
+    if length < 0:
+        raise ProxyError("400 Bad Request", "Content-Length invalide.")
+    if length > limit:
         raise ProxyError("413 Payload Too Large", "Requête trop volumineuse.")
     if length == 0:
         return b""
-    return stream.read(length)
+
+    stream = environ.get("wsgi.input")
+    if stream is None:
+        raise ProxyError("400 Bad Request", "Corps de requête illisible.")
+    body = stream.read(length)
+    if body is None or len(body) != length:
+        raise ProxyError("400 Bad Request", "Corps de requête incomplet.")
+    return body
 
 
 def request_headers(environ, visitor, token, body_length):
@@ -647,10 +670,8 @@ def _response_iter(resp, conn):
 def application(environ, start_response):
     """WSGI entry point. Starts the backend when needed, then proxies one request."""
     try:
-        ensure_server(restart_on_token_failure=True)
         st = Settings()
-        ensure_token(st)
-        read_listen(st)
+        ensure_server(restart_on_token_failure=True, st=st)
         visitor = client_address(environ)
         if not visitor:
             return fail(start_response, "400 Bad Request", "Adresse client illisible.")
@@ -660,13 +681,18 @@ def application(environ, start_response):
         method = environ.get("REQUEST_METHOD") or "GET"
         if method not in {"GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"}:
             raise ProxyError("405 Method Not Allowed", "Méthode refusée.")
-        conn = open_backend(st, st.timeout)
+        conn = None
         try:
+            conn = open_backend(st, st.timeout)
             conn.request(method, target, body=body if body else None, headers=headers)
             resp = conn.getresponse()
-        except OSError:
-            conn.close()
-            raise
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            if conn is not None:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+            raise ProxyError("502 Bad Gateway", "Erreur de connexion vers f2f-server.") from exc
         status = "%s %s" % (resp.status, resp.reason or "OK")
         response_headers = []
         for key, value in resp.getheaders():

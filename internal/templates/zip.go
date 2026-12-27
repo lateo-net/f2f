@@ -44,6 +44,11 @@ func ExtractTemplate(data []byte) (html, css string, err error) {
 	var total int64
 	images := map[string][]byte{}
 	for _, f := range r.File {
+		// Reject parent components before path.Clean can remove them. Cleaning
+		// first would turn ../style.css into the allowed name style.css.
+		if strings.Contains(f.Name, "..") {
+			return "", "", fmt.Errorf("path traversal rejected: %s", f.Name)
+		}
 		// reject directories and suspicious names
 		name := path.Clean("/" + f.Name)
 		if strings.Contains(name, "..") || strings.HasPrefix(name, "/.") {
@@ -60,8 +65,8 @@ func ExtractTemplate(data []byte) (html, css string, err error) {
 		if f.UncompressedSize64 > MaxUncompressed {
 			return "", "", fmt.Errorf("file too large: %s", base)
 		}
-		total += int64(f.UncompressedSize64)
-		if total > MaxUncompressed {
+		remaining := int64(MaxUncompressed) - total
+		if remaining <= 0 {
 			return "", "", fmt.Errorf("uncompressed size exceeds limit")
 		}
 
@@ -69,11 +74,20 @@ func ExtractTemplate(data []byte) (html, css string, err error) {
 		if err != nil {
 			return "", "", err
 		}
-		content, err := io.ReadAll(io.LimitReader(rc, MaxUncompressed))
-		rc.Close()
-		if err != nil {
-			return "", "", err
+		// Read one byte beyond the remaining budget. ZIP headers are not
+		// trusted: a forged size must not cause silent truncation or a bomb.
+		content, readErr := io.ReadAll(io.LimitReader(rc, remaining+1))
+		closeErr := rc.Close()
+		if readErr != nil {
+			return "", "", readErr
 		}
+		if closeErr != nil {
+			return "", "", closeErr
+		}
+		if int64(len(content)) > remaining {
+			return "", "", fmt.Errorf("uncompressed size exceeds limit")
+		}
+		total += int64(len(content))
 
 		switch {
 		case base == "index.html":

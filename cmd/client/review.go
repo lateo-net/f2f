@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -112,10 +113,18 @@ func wallProse(text string) string {
 // Leave notices, role transfers and forge lines call postWall and are not reviewed.
 // A batch of forge lines would otherwise wait on the model once per line.
 func (c *Client) postReviewedWall(communityID, text string) (bool, error) {
-	if c.isWallBanned(communityID) {
+	c.mu.RLock()
+	comm, joined := c.communityByID(communityID)
+	server := c.config.ServerURL
+	generation := c.configGeneration
+	c.mu.RUnlock()
+	if !joined {
+		return false, fmt.Errorf("communauté inconnue")
+	}
+	if c.isWallBanned(comm.ID) {
 		return false, errWallBanned
 	}
-	action, err := c.judgeWall(communityID, text)
+	action, err := c.judgeWall(comm.ID, text)
 	if err != nil {
 		return false, err
 	}
@@ -123,17 +132,19 @@ func (c *Client) postReviewedWall(communityID, text string) (bool, error) {
 	case "censor":
 		return false, errWallBlocked
 	case "ban":
-		c.markWallBanned(communityID)
+		if !c.markWallBannedForConfig(comm, server, generation) {
+			return false, fmt.Errorf("community configuration changed")
+		}
 		return false, errWallBanned
 	case "unavailable":
 		return false, errWallReviewDown
 	case "warn":
-		if err := c.postWall(communityID, text); err != nil {
+		if err := c.postWallForConfig(comm, server, generation, text); err != nil {
 			return false, err
 		}
 		return true, nil
 	}
-	return false, c.postWall(communityID, text)
+	return false, c.postWallForConfig(comm, server, generation, text)
 }
 
 // judgeWall asks the server to classify the prose.

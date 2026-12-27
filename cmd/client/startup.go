@@ -29,31 +29,43 @@ func NewClient() (*Client, error) {
 			SharedDirs:  []SharedDir{},
 			DownloadDir: defaultDownloadDir(),
 			ListenAddr:  "0.0.0.0:0",
-			RecentPeers: make(map[string]string),
 			Language:    "fr_FR",
 			GitRemote:   defaultGitRemote,
 		},
-		peers:          make(map[string][]PeerView),
-		conns:          make(map[string]*session.SecureConn),
-		dialing:        make(map[string]bool),
-		relayMode:      make(map[string]bool),
-		muted:          make(map[string]bool),
-		chat:           make(map[string][]ChatMsg),
-		wall:           make(map[string][]ChatMsg),
-		fileIdx:        make(map[string]files.FileMeta),
-		trigramIdx:     make(map[string][]string),
-		downloads:      make(map[string]*Download),
-		uploads:        make(map[string]*Download),
-		searchResults:  make(map[string][]SearchHit),
-		searchSeen:     make(map[string]time.Time),
-		wallLoading:    make(map[string]bool),
-		wallSum:        make(map[string][32]byte),
-		creatorOf:      make(map[string]bool),
-		filterWords:    true,
-		peerScores:     make(map[string]int64),
-		gitAutoWake:    make(chan struct{}, 1),
-		pm:             make(map[string][]ChatMsg),
-		seenDeliveries: make(map[string]time.Time),
+		peers:                      make(map[string][]PeerView),
+		knownPeers:                 make(map[string]map[string]KnownPeer),
+		peerListOK:                 make(map[string]bool),
+		dialRetryAt:                make(map[string]time.Time),
+		profiles:                   make(map[string]map[string]peerProfile),
+		profileAt:                  make(map[string]map[string]time.Time),
+		profileSent:                make(map[string]map[string]string),
+		linkCommunity:              make(map[string]string),
+		conns:                      make(map[string]*session.SecureConn),
+		dialing:                    make(map[string]bool),
+		relayMode:                  make(map[string]map[string]bool),
+		muted:                      make(map[string]bool),
+		chat:                       make(map[string][]ChatMsg),
+		wall:                       make(map[string][]ChatMsg),
+		communityItems:             make(map[communityItemScope][]communityItemUI),
+		communityItemCounts:        make(map[communityItemScope]int),
+		communityItemVotes:         make(map[communityItemScope][]communityItemVoteUI),
+		communityItemReactions:     make(map[communityItemScope][]communityItemReactionUI),
+		communityItemReports:       make(map[communityItemScope][]protocol.CommunityItemReport),
+		communityItemArchiveLoaded: make(map[communityItemScope]bool),
+		fileIdx:                    make(map[string]files.FileMeta),
+		trigramIdx:                 make(map[string][]string),
+		downloads:                  make(map[string]*Download),
+		uploads:                    make(map[string]*Download),
+		searchResults:              make(map[string][]SearchHit),
+		searchSeen:                 make(map[string]time.Time),
+		wallLoading:                make(map[string]bool),
+		wallSum:                    make(map[string][32]byte),
+		creatorOf:                  make(map[string]bool),
+		filterWords:                true,
+		peerScores:                 make(map[string]int64),
+		gitAutoWake:                make(chan struct{}, 1),
+		pm:                         make(map[string][]ChatMsg),
+		seenDeliveries:             make(map[string]time.Time),
 	}, nil
 }
 
@@ -121,6 +133,9 @@ func main() {
 	if err := c.loadChatOutbox(); err != nil {
 		log.Printf("load pending chat messages: %v", err)
 	}
+	if err := c.loadKnownPeers(); err != nil {
+		log.Printf("load known peers: %v", err)
+	}
 	c.ensureDownloadDir()
 
 	args := flag.Args()
@@ -145,6 +160,14 @@ func main() {
 	mux.HandleFunc("/wall-ignore", c.handleUI)
 	mux.HandleFunc("/wall-react", c.handleUI)
 	mux.HandleFunc("/wall-report", c.handleUI)
+	mux.HandleFunc("/community-items-create", c.handleUI)
+	mux.HandleFunc("/community-items-action", c.handleUI)
+	mux.HandleFunc("/community-items-report", c.handleUI)
+	mux.HandleFunc("/community-items-vote", c.handleUI)
+	mux.HandleFunc("/community-items-react", c.handleUI)
+	mux.HandleFunc("/community-items-ignore", c.handleUI)
+	mux.HandleFunc("/community-items-archives", c.handleUI)
+	mux.HandleFunc("/community-items-refresh", c.handleUI)
 	mux.HandleFunc("/send", c.handleUI)
 	mux.HandleFunc("/manual", c.handleUI)
 	mux.HandleFunc("/search", c.handleUI)
@@ -188,7 +211,9 @@ func main() {
 	mux.HandleFunc("/terms-accept", c.handleUI)
 	mux.HandleFunc("/transfer", c.handleUI)
 
-	c.ensureUIToken()
+	if err := c.ensureUIToken(); err != nil {
+		log.Fatalf("cannot create UI access token: %v", err)
+	}
 	uiURL := c.uiURL()
 
 	// Write next to the binary so it's easy to find
@@ -223,11 +248,15 @@ func main() {
 	go c.heartbeatLoop()
 	go c.signalLoop()
 	go c.peerEventLoop()
+	go c.communityItemInitialRefresh()
 	go c.watchSharedDirs()
 	if c.loadIndex() {
 		go c.pushIndexesAtStart()
 	} else if !c.indexPaused.Load() {
-		go c.reindex()
+		go func() {
+			c.reindex()
+			c.pushIndexes()
+		}()
 	}
 
 	if *daemon {

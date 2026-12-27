@@ -6,7 +6,7 @@ import (
 )
 
 // TestWallWindowShowsOlderOnlyWhenAPageRemains checks the button's condition.
-// Five messages or fewer fill the initial view. The next page is offered only past that.
+// A full page fills the initial view. The next page is offered only past that.
 func TestWallWindowShowsOlderOnlyWhenAPageRemains(t *testing.T) {
 	all := make([]ChatMsg, wallPageSize)
 	for i := range all {
@@ -25,24 +25,24 @@ func TestWallWindowShowsOlderOnlyWhenAPageRemains(t *testing.T) {
 	if more || len(got) != wallPageSize+1 {
 		t.Fatalf("after one older load: %d more=%v", len(got), more)
 	}
-	long := make([]ChatMsg, 120)
+	long := make([]ChatMsg, 3*wallPageSize)
 	for i := range long {
 		long[i].TS = int64(i)
 	}
 	page, more := wallWindow(long, nil, 0)
-	if !more || len(page) != wallPageSize || page[0].TS != 115 {
+	if !more || len(page) != wallPageSize || page[0].TS != int64(len(long)-wallPageSize) {
 		t.Fatalf("first page of 120: len=%d ts=%d more=%v", len(page), page[0].TS, more)
 	}
 	page, more = wallWindow(long, page, len(page))
-	if !more || len(page) != 2*wallPageSize || page[0].TS != 110 {
+	if !more || len(page) != 2*wallPageSize || page[0].TS != int64(len(long)-2*wallPageSize) {
 		t.Fatalf("second page: len=%d ts=%d more=%v", len(page), page[0].TS, more)
 	}
 	page, more = wallWindow(long, page, 0)
-	if !more || len(page) != 2*wallPageSize || page[0].TS != 110 {
+	if !more || len(page) != 2*wallPageSize || page[0].TS != int64(len(long)-2*wallPageSize) {
 		t.Fatalf("refresh keeps the loaded run: len=%d ts=%d more=%v", len(page), page[0].TS, more)
 	}
 	page, more = wallWindow(long, page, len(page))
-	if more || len(page) != 120 || page[0].TS != 0 {
+	if more || len(page) != len(long) || page[0].TS != 0 {
 		t.Fatalf("everything loaded: len=%d more=%v", len(page), more)
 	}
 	if !strings.Contains(homePage, `id="wall-older" data-t="older" hidden`) || !strings.Contains(homePage, "state.wall_older[cid]") {

@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
@@ -80,6 +79,17 @@ func (c *Client) writeConfig() error {
 // loadConfig restores communities, shares, and the peer key.
 // A missing file is not an error for the caller: the first run creates it later.
 func (c *Client) loadConfig() error {
+	// Server replacement and theme refreshes use the same serialization as the
+	// UI server setter; a reload cannot overlap an in-flight theme/catalog read.
+	c.serverConfigMu.Lock()
+	defer c.serverConfigMu.Unlock()
+	c.templateServerMu.Lock()
+	defer c.templateServerMu.Unlock()
+	// Until the index cache or a fresh walk proves completeness, no background
+	// heartbeat may publish an empty or partially restored index.
+	c.mu.Lock()
+	c.indexIncomplete = true
+	c.mu.Unlock()
 	dir, err := dataDir()
 	if err != nil {
 		return err
@@ -97,11 +107,24 @@ func (c *Client) loadConfig() error {
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		return err
 	}
+	var legacy struct {
+		RecentPeers json.RawMessage `json:"recent_peers"`
+	}
+	_ = json.Unmarshal(b, &legacy)
+	legacyRecentPeers := len(legacy.RecentPeers) != 0
 	for i := range cfg.Communities {
 		cfg.Communities[i].ID = protocol.CommunityID(cfg.Communities[i].Name, cfg.Communities[i].Secret)
 	}
-	if cfg.RecentPeers == nil {
-		cfg.RecentPeers = make(map[string]string)
+	// Older configurations stored a display name in a share scope. Convert
+	// only unambiguous names to canonical IDs; ambiguous names remain marked
+	// invalid below instead of being allowed to select another community.
+	for i := range cfg.SharedDirs {
+		if cfg.SharedDirs[i].Community == "" {
+			continue
+		}
+		if id, ok := canonicalCommunityScope(cfg.Communities, cfg.SharedDirs[i].Community); ok && id != "" {
+			cfg.SharedDirs[i].Community = id
+		}
 	}
 	cfg.GitRemote = gitRemoteOrDefault(cfg.GitRemote)
 	if !cfg.GitAutoCheck {
@@ -130,14 +153,61 @@ func (c *Client) loadConfig() error {
 			restored = id
 		}
 	}
+	// Revalidate old share roots without destroying the user's configuration.
+	// A root that needs a new confirmation or resolves through a link is kept
+	// out of indexing until it is added again through the normal share flow.
+	invalidShares := make(map[string]bool)
+	sharePaths := make(map[string]int, len(cfg.SharedDirs))
+	for _, sd := range cfg.SharedDirs {
+		sharePaths[filepath.Clean(sd.Path)]++
+	}
+	for _, sd := range cfg.SharedDirs {
+		clean, shareErr := classifyShare(sd.Path)
+		if shareErr != nil || clean != filepath.Clean(sd.Path) {
+			invalidShares[sd.Path] = true
+		}
+		if sd.Community != "" {
+			if _, ok := canonicalCommunityScope(cfg.Communities, sd.Community); !ok {
+				invalidShares[sd.Path] = true
+			}
+		}
+		if sharePaths[filepath.Clean(sd.Path)] > 1 {
+			// Keep a hand-edited duplicate configuration out of indexing rather
+			// than letting every pass fail on duplicate wire-format names.
+			invalidShares[sd.Path] = true
+		}
+	}
 	c.mu.Lock()
+	beforeShares := append([]SharedDir(nil), c.config.SharedDirs...)
+	serverChanged := c.config.ServerURL != cfg.ServerURL
+	communitiesChanged := !sameCommunityConfigSnapshot(c.config.Communities, cfg.Communities)
 	c.config = cfg
+	c.configGeneration++
+	knownChanged := c.pruneKnownPeersLocked()
+	if serverChanged {
+		c.resetThemeForServerLocked()
+	}
+	if serverChanged || communitiesChanged {
+		c.invalidateServerStateLocked()
+		for communityID := range c.peerListOK {
+			c.peerListOK[communityID] = false
+		}
+	}
+	c.invalidShares = invalidShares
+	c.purgeIndexForShareChangeLocked(beforeShares)
 	if restored != nil {
 		c.identity = restored
 	}
 	c.mu.Unlock()
+	if knownChanged {
+		if err := c.saveKnownPeers(); err != nil {
+			log.Printf("save known peers: %v", err)
+		}
+	}
 	c.indexPaused.Store(cfg.IndexPaused)
-	if restored == nil {
+	// Rewriting also removes the legacy plaintext recent_peers field; the
+	// encrypted known-peers file is the only endpoint-hint cache going forward.
+	if restored == nil || legacyRecentPeers {
 		if err := c.saveConfig(); err != nil {
 			log.Printf("save config: %v", err)
 		}
@@ -454,21 +524,23 @@ func validateSecret(secret string) error {
 
 // ensureUIToken creates the local UI secret on first run and stores it.
 // saveConfig must not be called while c.mu is held: it locks the same mutex.
-func (c *Client) ensureUIToken() {
+// A failure to create the secret is returned so startup can fail closed instead
+// of leaving the local interface without an access token.
+func (c *Client) ensureUIToken() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.config.UIToken != "" {
-		return
+		return nil
 	}
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
-		log.Printf("ui token: %v", err)
-		return
+		return fmt.Errorf("ui token: %w", err)
 	}
 	c.config.UIToken = fmt.Sprintf("%x", b)
 	if err := c.writeConfig(); err != nil {
 		log.Printf("save config: %v", err)
 	}
+	return nil
 }
 
 // checkUIAuth allows the request when it presents the local UI token
@@ -478,7 +550,8 @@ func (c *Client) checkUIAuth(w http.ResponseWriter, r *http.Request) bool {
 	token := c.config.UIToken
 	c.mu.RUnlock()
 	if token == "" {
-		return true
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return false
 	}
 	got := r.Header.Get("X-F2F-Token")
 	if got == "" {
@@ -518,7 +591,7 @@ func (c *Client) handleNickname(w http.ResponseWriter, r *http.Request) {
 	var nickReq struct {
 		Name string `json:"name"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&nickReq); err != nil {
+	if err := decodeJSON(r, 1024, &nickReq); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}

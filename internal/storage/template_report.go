@@ -46,6 +46,13 @@ func (s *Store) NoteTemplateReport(id, peer string, when int64) error {
 		return err
 	}
 	defer tx.Rollback()
+	var themeExists int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM templates WHERE id = ?`, id).Scan(&themeExists); err != nil {
+		return err
+	}
+	if themeExists == 0 {
+		return sql.ErrNoRows
+	}
 	var exists int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM template_reports WHERE template_id = ? AND peer_id = ?`, id, peer).Scan(&exists); err != nil {
 		return err

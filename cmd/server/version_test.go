@@ -44,23 +44,46 @@ func TestBotPeersIncludesVersion(t *testing.T) {
 	}
 }
 
+// TestBotPeersOmitsExpiredPresence checks that stale entries are not presented
+// as online, including when they are the only entries left before cleanup.
+func TestBotPeersOmitsExpiredPresence(t *testing.T) {
+	const cid = "abcdef0123456789abcdef0123456789"
+	now := time.Now().Unix()
+	s := &Server{communities: map[string]*Community{
+		cid: {peers: map[string]*PeerInfo{
+			"fresh-peer":   {PeerID: "fresh-peer", Endpoint: "127.0.0.1:9", LastSeen: now},
+			"expired-peer": {PeerID: "expired-peer", Endpoint: "127.0.0.1:400000", LastSeen: now - presenceTTL - 1},
+		}},
+	}}
+	got := s.botPeers(cid)
+	if !strings.Contains(got, "fresh-p") || strings.Contains(got, "expired-p") || strings.Contains(got, "127.0.0.1:400000") {
+		t.Fatalf("peer list contains stale entry: %q", got)
+	}
+
+	s.communities[cid].peers["fresh-peer"].LastSeen = now - presenceTTL - 1
+	if got = s.botPeers(cid); !strings.Contains(got, "Aucun pair en ligne") {
+		t.Fatalf("expired-only list: %q", got)
+	}
+}
+
 // postPresence sends one heartbeat. goodSig false uses a signature that will not verify.
 func postPresence(s *Server, cid string, id *protocol.PeerIdentity, claimed string, goodSig bool) *httptest.ResponseRecorder {
 	ts := time.Now().Unix()
 	pub := base64.StdEncoding.EncodeToString(id.PublicKey)
-	payload := protocol.PresenceBody("127.0.0.1:1", pub, "")
+	payload := protocol.PresenceBody("127.0.0.1:40000", "", pub, "")
 	sig := bytes.Repeat([]byte{1}, 64)
 	if goodSig {
 		sig = id.Sign(cid, id.ID, ts, payload)
 	}
 	body, _ := json.Marshal(map[string]any{
-		"community_id": cid,
-		"peer_id":      id.ID,
-		"endpoint":     "127.0.0.1:1",
-		"public_key":   pub,
-		"version":      claimed,
-		"timestamp":    ts,
-		"signature":    base64.StdEncoding.EncodeToString(sig),
+		"community_id":        cid,
+		"community_signature": testCommunityProof(cid, id, ts, string(payload)),
+		"peer_id":             id.ID,
+		"endpoint":            "127.0.0.1:40000",
+		"public_key":          pub,
+		"version":             claimed,
+		"timestamp":           ts,
+		"signature":           base64.StdEncoding.EncodeToString(sig),
 	})
 	rec := httptest.NewRecorder()
 	s.handlePresence(rec, httptest.NewRequest(http.MethodPost, "/v1/presence", bytes.NewReader(body)))

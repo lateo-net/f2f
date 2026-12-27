@@ -1,8 +1,6 @@
 package main
 
 import (
-	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -24,24 +22,31 @@ type communityPolicy struct {
 // A failure leaves the previous copy in place. The prompt is not logged.
 func (c *Client) refreshModPolicies() {
 	c.mu.RLock()
-	var ids []string
+	var communities []CommunityConfig
 	for _, comm := range c.config.Communities {
 		if c.creatorOf[comm.ID] {
-			ids = append(ids, comm.ID)
+			communities = append(communities, comm)
 		}
 	}
 	server := c.config.ServerURL
+	generation := c.configGeneration
 	c.mu.RUnlock()
-	for _, id := range ids {
-		policy, err := client.GetCommunityMod(server, id, c.identity)
+	for _, comm := range communities {
+		policy, err := client.GetCommunityMod(server, comm.ID, c.identity, comm.Secret)
 		if err != nil {
 			continue
 		}
 		c.mu.Lock()
+		if !c.communityRequestCurrentLocked(comm, server, generation) || !c.creatorOf[comm.ID] {
+			// The response may have finished after leave, a role transfer, or
+			// another community configuration change.
+			c.mu.Unlock()
+			continue
+		}
 		if c.modPolicy == nil {
 			c.modPolicy = map[string]communityPolicy{}
 		}
-		c.modPolicy[id] = communityPolicy{Level: policy.Level, Prompt: policy.Prompt}
+		c.modPolicy[comm.ID] = communityPolicy{Level: policy.Level, Prompt: policy.Prompt}
 		c.mu.Unlock()
 	}
 }
@@ -57,7 +62,7 @@ func (c *Client) handleModPolicy(w http.ResponseWriter, r *http.Request) {
 		Level  string `json:"level"`
 		Prompt string `json:"prompt"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil || req.ID == "" {
+	if err := decodeJSON(r, 16*1024, &req); err != nil || req.ID == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -65,18 +70,25 @@ func (c *Client) handleModPolicy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	if !c.hasCommunity(req.ID) {
+	c.mu.RLock()
+	comm, joined := c.communityByID(req.ID)
+	server := c.config.ServerURL
+	generation := c.configGeneration
+	c.mu.RUnlock()
+	if !joined {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	c.mu.RLock()
-	server := c.config.ServerURL
-	c.mu.RUnlock()
 	if err := client.SetCommunityMod(server, req.ID, req.Level, req.Prompt, c.identity); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	c.mu.Lock()
+	if !c.communityRequestCurrentLocked(comm, server, generation) {
+		c.mu.Unlock()
+		http.Error(w, "community configuration changed", http.StatusConflict)
+		return
+	}
 	if c.modPolicy == nil {
 		c.modPolicy = map[string]communityPolicy{}
 	}

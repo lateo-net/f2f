@@ -61,23 +61,34 @@ func (s *Store) QueueHookEvent(tokenHash, body string) (cid string, queued bool,
 	if len(body) == 0 || len(body) > hookBodyCap {
 		return "", false, fmt.Errorf("hook body refused")
 	}
-	cid, err = s.HookCommunity(tokenHash)
-	if cid == "" || err != nil {
-		return "", false, err
-	}
+	// Look up the owner and insert in one immediate transaction. SQLite's
+	// _txlock=immediate setting serializes this with SetHook and ClearHook:
+	// a token revoked before the insert is not found, and a revocation after
+	// the insert clears the new notice before the transaction commits.
 	tx, err := s.db.Begin()
 	if err != nil {
 		return "", false, err
 	}
-	if _, err := tx.Exec(`INSERT INTO hook_events (community_id, body, created_at) VALUES (?, ?, strftime('%s','now'))`, cid, body); err != nil {
-		tx.Rollback()
+	defer tx.Rollback()
+	result, err := tx.Exec(`INSERT INTO hook_events (community_id, body, created_at)
+		SELECT community_id, ?, strftime('%s','now') FROM hooks WHERE token_hash = ?`, body, tokenHash)
+	if err != nil {
+		return "", false, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return "", false, err
+	}
+	if n == 0 {
+		return "", false, nil
+	}
+	if err := tx.QueryRow(`SELECT community_id FROM hooks WHERE token_hash = ?`, tokenHash).Scan(&cid); err != nil {
 		return "", false, err
 	}
 	// OFFSET skips the newest rows, so this deletes only the overflow.
 	if _, err := tx.Exec(`DELETE FROM hook_events WHERE id IN (
 		SELECT id FROM hook_events WHERE community_id = ? ORDER BY id DESC LIMIT -1 OFFSET ?
 	)`, cid, hookQueueCap); err != nil {
-		tx.Rollback()
 		return "", false, err
 	}
 	if err := tx.Commit(); err != nil {

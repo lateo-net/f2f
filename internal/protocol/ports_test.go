@@ -23,7 +23,7 @@ func TestParsePortRangesMergesAndSkips(t *testing.T) {
 	}
 	var many []string
 	for i := 0; i < MaxPortRanges+2; i++ {
-		many = append(many, "1000")
+		many = append(many, "41000")
 	}
 	_, skipped = ParsePortRanges(many)
 	if len(skipped) != 2 {
@@ -31,12 +31,23 @@ func TestParsePortRangesMergesAndSkips(t *testing.T) {
 	}
 }
 
-// TestEmptyPortRangesAllowAnyEndpoint keeps the historical presence check:
-// without a configured range, the server does not inspect the endpoint.
-func TestEmptyPortRangesAllowAnyEndpoint(t *testing.T) {
+// TestEmptyPortRangesAllowOnlyValidClientPorts keeps the historical presence
+// check for non-endpoint strings while enforcing the client port minimum.
+func TestEmptyPortRangesAllowOnlyValidClientPorts(t *testing.T) {
 	var rs PortRanges
-	if !rs.EndpointAllowed("127.0.0.1:1") || !rs.EndpointAllowed("whatever") {
-		t.Fatal("unrestricted")
+	if !rs.EndpointAllowed("127.0.0.1:40000") || !rs.EndpointAllowed("whatever") {
+		t.Fatal("valid endpoint refused")
+	}
+	for _, endpoint := range []string{"127.0.0.1:80", "127.0.0.1:1024", "127.0.0.1: 80", "127.0.0.1:abc", "80", "1024"} {
+		if rs.EndpointAllowed(endpoint) {
+			t.Fatalf("low port endpoint %q accepted", endpoint)
+		}
+	}
+	if !rs.EndpointAllowed("127.0.0.1:1025") {
+		t.Fatal("minimum port refused")
+	}
+	if rs.EndpointAllowed("host|other") || rs.EndpointAllowed("host\nother") {
+		t.Fatal("unsafe endpoint accepted")
 	}
 	if FormatPortRanges(rs) != "any" {
 		t.Fatal(FormatPortRanges(rs))
@@ -75,5 +86,31 @@ func TestRangesFromPairsDropsBadInfo(t *testing.T) {
 	got := RangesFromPairs([][]int{{40000, 40002}, {1}, {9, 3}, {40002, 40004}})
 	if FormatPortRanges(got) != "40000-40004" {
 		t.Fatalf("pairs %s", FormatPortRanges(got))
+	}
+}
+
+// TestClientPortMinimum checks that low ports cannot be parsed, contained,
+// picked, or advertised, while a range crossing the boundary is clipped.
+func TestClientPortMinimum(t *testing.T) {
+	if !ValidClientPort(1025) || ValidClientPort(1024) || ValidClientPort(0) || ValidClientPort(65536) {
+		t.Fatal("client port validity bounds are wrong")
+	}
+	got, skipped := ParsePortRanges([]string{"80", "1024", "1024-1025", "1000-2000"})
+	if len(skipped) != 2 || FormatPortRanges(got) != "1025-2000" {
+		t.Fatalf("ranges=%s skipped=%v", FormatPortRanges(got), skipped)
+	}
+	if got.Contains(1024) || !got.Contains(1025) {
+		t.Fatal("minimum port membership is wrong")
+	}
+
+	direct := PortRanges{{Lo: 80, Hi: 1025}}
+	if direct.Contains(80) || !direct.Contains(1025) {
+		t.Fatal("direct range bypassed the minimum")
+	}
+	if order := direct.BindOrder(80); len(order) != 1 || order[0] != 1025 {
+		t.Fatalf("bind order %v", order)
+	}
+	if _, ok := (PortRanges{{Lo: 80, Hi: 90}}).Pick(); ok {
+		t.Fatal("a range entirely below the minimum produced a port")
 	}
 }

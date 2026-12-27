@@ -67,3 +67,33 @@ func TestSignVerify(t *testing.T) {
 		t.Error("tampered payload accepted")
 	}
 }
+
+// TestValidCommunityID checks the canonical network representation.
+func TestValidCommunityID(t *testing.T) {
+	id := CommunityID("test", "secret-fort-123456789")
+	if !ValidCommunityID(id) {
+		t.Fatal("generated community id was rejected")
+	}
+	for _, bad := range []string{"", "short", id + "00", " zz" + id[3:]} {
+		if ValidCommunityID(bad) {
+			t.Errorf("invalid community id %q accepted", bad)
+		}
+	}
+}
+
+// TestVerifyRejectsMalformedKeyMaterial checks that Ed25519 cannot panic.
+func TestVerifyRejectsMalformedKeyMaterial(t *testing.T) {
+	id, err := NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cid := CommunityID("test", "secret-fort-123456789")
+	ts := time.Now().Unix()
+	sig := id.Sign(cid, id.ID, ts, nil)
+	if Verify(id.PublicKey[:1], cid, id.ID, ts, nil, sig) {
+		t.Fatal("short public key accepted")
+	}
+	if Verify(id.PublicKey, cid, id.ID, ts, nil, []byte("short")) {
+		t.Fatal("short signature accepted")
+	}
+}

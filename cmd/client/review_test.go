@@ -18,6 +18,7 @@ func TestIncomingChatMasksInsult(t *testing.T) {
 		t.Fatal(err)
 	}
 	const cid = "community-1"
+	c.peers[cid] = []PeerView{{PeerID: "peer-1234"}}
 	c.handleChat("peer-1234", cid, []byte("CHAT salut connard"))
 	fr := "\n\n*" + i18n.T("fr_FR", "filter_note") + "*"
 	if got := c.chat[cid][0].Text; got != "salut ***"+fr {
@@ -45,6 +46,7 @@ func TestModeratorWordFilterWins(t *testing.T) {
 		t.Fatal(err)
 	}
 	const cid = "community-1"
+	c.peers[cid] = []PeerView{{PeerID: "peer-1234"}}
 	c.filterWords = false
 	c.handleChat("peer-1234", cid, []byte("CHAT salut connard"))
 	if got := c.chat[cid][0].Text; got != "salut connard" {
@@ -82,6 +84,7 @@ func TestWallReviewWhenTheModelIsUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	const cid = "community-1"
+	c.config.Communities = []CommunityConfig{{ID: cid, Name: "community"}}
 	var calls int
 	var saw string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

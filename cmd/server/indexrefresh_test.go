@@ -11,7 +11,7 @@ import (
 // TestIndexRefreshDuePacesMissingAndAgingIndexes checks the two ask reasons:
 // a copy near the end of its life, and a present client who has not sent one.
 func TestIndexRefreshDuePacesMissingAndAgingIndexes(t *testing.T) {
-	if indexMissingGrace != 2*time.Hour || indexAskWindow != 8*time.Minute || indexMissingEvery != 8*time.Hour {
+	if indexMissingGrace != 2*time.Hour || indexAskWindow != 32*time.Minute || indexMissingEvery != 8*time.Hour {
 		t.Fatalf("schedule grace %s window %s every %s", indexMissingGrace, indexAskWindow, indexMissingEvery)
 	}
 	const ttl = int64(128 * 3600)

@@ -62,12 +62,12 @@ func (s *Server) buildTemplatePreview(id string) error {
 	if id == "light" || id == "dark" || !templates.ValidTemplateID(id) {
 		return sql.ErrNoRows
 	}
-	_, _, css, _, err := s.store.GetTemplate(id)
+	css, version, err := s.store.GetTemplatePreviewSource(id)
 	if err != nil {
 		return err
 	}
 	p := templates.BuildPreview(css)
-	return s.store.SaveTemplatePreview(id, storage.TemplatePreview{
+	return s.store.SaveTemplatePreviewVersion(id, version, storage.TemplatePreview{
 		Color: p.Color, Ink: p.Ink, Image: p.Image, Width: p.Width, Height: p.Height,
 	})
 }
@@ -76,9 +76,9 @@ func (s *Server) buildTemplatePreview(id string) error {
 // A save can change the picture while the id stays the same, so the old
 // swatch would otherwise be kept until it was missing.
 func (s *Server) refreshTemplatePreview(id string) {
-	if err := s.store.DeleteTemplatePreview(id); err != nil {
-		log.Printf("template preview %s: %v", previewLogID(id), err)
-	}
+	// Saving a template invalidates its old swatch in the same transaction.
+	// Rebuilding without a separate delete avoids erasing a newer builder's
+	// swatch; the version check makes an obsolete build a no-op.
 	if err := s.buildTemplatePreview(id); err != nil {
 		log.Printf("template preview %s: %v", previewLogID(id), err)
 	}

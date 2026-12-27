@@ -12,6 +12,7 @@ func TestReportWallRefusesOwnMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.config.Communities = []CommunityConfig{{ID: "cid", Name: "community"}}
 	c.wall["cid"] = []ChatMsg{
 		{From: c.identity.ID, Text: "mine", TS: 1},
 		{From: "other-peer", Text: "theirs", TS: 2},
