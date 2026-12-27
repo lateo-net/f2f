@@ -3,12 +3,17 @@ package templates
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/base64"
+	"encoding/binary"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/png"
 	"os"
 	"strings"
 	"testing"
+
+	"f2f/internal/imageutil"
 )
 
 func tinyPNG(t *testing.T) []byte {
@@ -164,5 +169,39 @@ func TestExampleArchivesPassIngestion(t *testing.T) {
 	}
 	if _, ok := Lookup("dark"); !ok {
 		t.Fatal("built-in dark theme missing")
+	}
+}
+
+// pngWithDimensions changes only the PNG header so a test can exercise the
+// pixel-count guard without allocating a multi-gigapixel bitmap.
+func pngWithDimensions(t *testing.T, width, height int) []byte {
+	t.Helper()
+	raw := tinyPNG(t)
+	binary.BigEndian.PutUint32(raw[16:20], uint32(width))
+	binary.BigEndian.PutUint32(raw[20:24], uint32(height))
+	binary.BigEndian.PutUint32(raw[29:33], crc32.ChecksumIEEE(raw[12:29]))
+	return raw
+}
+
+func TestImagePixelLimitPrecedesDecode(t *testing.T) {
+	width := MaxImageEdge
+	height := imageutil.MaxPixels/width + 1
+	raw := pngWithDimensions(t, width, height)
+	if err := validImage("png", raw); err == nil {
+		t.Fatal("an image exceeding MaxPixels was accepted")
+	}
+	if _, ok := previewDecode(raw, "png"); ok {
+		t.Fatal("previewDecode accepted an image exceeding MaxPixels")
+	}
+}
+
+func TestDataImageBase64LimitPrecedesDecode(t *testing.T) {
+	encoded := strings.Repeat("A", base64.StdEncoding.EncodedLen(MaxImageBytes)+4)
+	dataURL := "data:image/png;base64," + encoded
+	if parseDataImage(dataURL) {
+		t.Fatal("parseDataImage accepted an oversized payload")
+	}
+	if _, _, ok := previewBytes(dataURL); ok {
+		t.Fatal("previewBytes accepted an oversized payload")
 	}
 }

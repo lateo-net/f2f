@@ -14,58 +14,113 @@ import (
 	"f2f/internal/files"
 	"f2f/internal/i18n"
 	"f2f/internal/imageutil"
+	"f2f/internal/session"
 )
 
-// handleMessage routes one decrypted peer frame.
+// handleMessage routes one decrypted peer frame. The compatibility entry point
+// is used by relay frames and focused callers; direct network frames use
+// handleMessageForSession so the exact carrying connection is retained.
 func (c *Client) handleMessage(from, communityID string, raw []byte) {
+	c.handleMessageForSession(from, communityID, raw, nil)
+}
+
+// handleMessageForSession routes one frame and binds every state-changing
+// handler to sec when it came from a direct connection. A replaced connection
+// cannot have its old frames dispatched into the new session's community.
+func (c *Client) handleMessageForSession(from, communityID string, raw []byte, sec *session.SecureConn) {
+	// Both direct frames and encrypted relay frames must come from a peer in
+	// the current member list. Do not acknowledge or process a revoked sender.
+	c.mu.RLock()
+	admitted := c.peerAdmittedLocked(from, communityID) && c.directFrameAllowedLocked(from, communityID, sec)
+	c.mu.RUnlock()
+	if !admitted {
+		return
+	}
 	if id, ok := isDeliveryAck(raw); ok {
-		c.acknowledgeChatDelivery(from, id)
+		c.acknowledgeChatDeliveryForSession(from, communityID, id, sec)
 		return
 	}
 	if id, payload, ok := deliveryPayload(raw); ok {
-		c.acceptChatDelivery(from, communityID, id, payload)
+		c.acceptChatDeliveryForSession(from, communityID, id, payload, sec)
 		return
 	}
 	c.mu.RLock()
-	if c.muted[from] {
+	if c.muted[from] || !c.directFrameAllowedLocked(from, communityID, sec) {
 		c.mu.RUnlock()
 		return
 	}
 	c.mu.RUnlock()
 	// Fast path: binary data chunk
 	if name, offset, data, eof, ok := files.DecodeBinaryData(raw); ok {
-		c.handleBinaryData(from, name, offset, data, eof)
+		c.handleBinaryDataForSession(from, communityID, name, offset, data, eof, sec)
 		return
 	}
 	typ, payload, err := files.Decode(raw)
 	if err != nil {
 		// fallback to plain chat
-		c.handleChat(from, communityID, raw)
+		c.handleChatForSession(from, communityID, raw, sec)
 		return
 	}
 	switch typ {
 	case "CHAT", "PM":
-		c.handleChat(from, communityID, raw)
+		c.handleChatForSession(from, communityID, raw, sec)
 	case "PROFILE":
-		c.handleProfile(from, payload)
+		c.handleProfileForSession(from, communityID, payload, sec)
 	case "WALL":
+		// Wall text is deliberately ignored; the server chain is authoritative.
 		c.handleWall(from, communityID, raw)
 	case "SEARCH":
-		c.handleSearch(from, communityID, payload)
+		c.handleSearchForSession(from, communityID, payload, sec)
 	case "SEARCH_RESP":
-		c.handleSearchResp(from, communityID, payload)
+		c.handleSearchRespForSession(from, communityID, payload, sec)
 	case "GET":
-		c.handleGet(from, communityID, payload)
+		c.handleGetForSession(from, communityID, payload, sec)
 	default:
-		log.Printf("unknown msg type %s from %s", typ, from[:8])
+		log.Printf("unknown msg type %s from %s", typ, shortID(from))
 	}
 }
 
-// handleChat stores an incoming room message or private message.
-// Private messages are kept per peer so the private-chat tab can show one thread.
-func (c *Client) handleChat(from, communityID string, raw []byte) {
-	text := string(raw)
-	pm := false
+// relayFrameAllowed reports whether raw is a frame kind that RelayMessage can
+// emit. Relay has no file-transfer or search path, and malformed frames must not
+// fall through to the plain-chat fallback in handleMessage.
+func relayFrameAllowed(raw []byte) bool {
+	if len(raw) == 0 || raw[0] == files.TypeData {
+		return false
+	}
+	if _, ok := isDeliveryAck(raw); ok {
+		return true
+	}
+	if _, payload, ok := deliveryPayload(raw); ok {
+		wire := string(payload)
+		return strings.HasPrefix(wire, "CHAT ") || strings.HasPrefix(wire, "PM ")
+	}
+	typ, _, err := files.Decode(raw)
+	if err != nil {
+		return false
+	}
+	switch typ {
+	case "CHAT", "PM", "PROFILE", "WALL":
+		return true
+	default:
+		return false
+	}
+}
+
+// handleRelayMessage routes only the chat/profile/wall/delivery frames that
+// RelayMessage can send. The common handler performs the community admission
+// checks; rejected frames never reach its binary or file-transfer paths.
+func (c *Client) handleRelayMessage(from, communityID string, raw []byte) {
+	if !relayFrameAllowed(raw) {
+		return
+	}
+	c.handleMessage(from, communityID, raw)
+}
+
+// prepareChatMessage validates and sanitizes one chat wire message. The boolean
+// result reports whether it is a private message; the last result reports whether
+// the message is nonempty and therefore safe to store.
+func (c *Client) prepareChatMessage(communityID string, raw []byte) (text string, pm, ok bool) {
+	text = string(raw)
 	if len(text) > 3 && text[:3] == "PM " {
 		pm = true
 		text = text[3:]
@@ -74,39 +129,77 @@ func (c *Client) handleChat(from, communityID string, raw []byte) {
 	}
 	text = c.maskChat(communityID, imageutil.SanitizeMessage(text))
 	if strings.TrimSpace(text) == "" {
-		return
+		return "", false, false
 	}
-	c.mu.Lock()
+	return text, pm, true
+}
+
+// storeChatLocked appends an already validated chat message. The caller holds
+// c.mu for writing and has checked that the sender is admitted to communityID.
+func (c *Client) storeChatLocked(from, communityID, text string, pm bool) {
 	if pm {
 		if c.pm == nil {
 			c.pm = map[string][]ChatMsg{}
 		}
 		c.pm[from] = append(c.pm[from], ChatMsg{
-			From: from,
-			Peer: from,
-			Text: text,
-			TS:   time.Now().Unix(),
-			PM:   true,
+			From:        from,
+			CommunityID: communityID,
+			Peer:        from,
+			Text:        text,
+			TS:          time.Now().Unix(),
+			PM:          true,
 		})
 		if len(c.pm[from]) > 200 {
 			c.pm[from] = c.pm[from][len(c.pm[from])-200:]
 		}
-		c.mu.Unlock()
-		log.Printf("pm from %s [%s]: %s", from[:8], communityID[:8], briefText(text))
 		return
 	}
 	c.chat[communityID] = append(c.chat[communityID], ChatMsg{
-		From: from,
-		Text: text,
-		TS:   time.Now().Unix(),
-		PM:   false,
+		From:        from,
+		CommunityID: communityID,
+		Text:        text,
+		TS:          time.Now().Unix(),
+		PM:          false,
 	})
 	// keep last 200 messages for live chat
 	if len(c.chat[communityID]) > 200 {
 		c.chat[communityID] = c.chat[communityID][len(c.chat[communityID])-200:]
 	}
+}
+
+// logChatMessage writes one accepted chat message without its full body.
+func (c *Client) logChatMessage(from, communityID, text string, pm bool) {
+	if pm {
+		log.Printf("pm from %s [%s]: %s", shortID(from), shortID(communityID), briefText(text))
+		return
+	}
+	log.Printf("live from %s [%s]: %s", shortID(from), shortID(communityID), briefText(text))
+}
+
+// handleChat stores an incoming room message or private message. Admission is
+// checked again while storing so a revoked peer cannot race the initial route check.
+// Private messages are kept per peer so the private-chat tab can show one thread.
+func (c *Client) handleChat(from, communityID string, raw []byte) bool {
+	return c.handleChatForSession(from, communityID, raw, nil)
+}
+
+// handleChatForSession stores a chat only while the supplying direct session is
+// still current. The check shares the critical section with admission and the
+// actual room/PM mutation.
+func (c *Client) handleChatForSession(from, communityID string, raw []byte, sec *session.SecureConn) bool {
+	text, pm, ok := c.prepareChatMessage(communityID, raw)
+	if !ok {
+		return false
+	}
+	c.mu.Lock()
+	if !c.peerAdmittedLocked(from, communityID) || c.muted[from] || !c.directFrameAllowedLocked(from, communityID, sec) {
+		c.mu.Unlock()
+		return false
+	}
+	c.storeChatLocked(from, communityID, text, pm)
 	c.mu.Unlock()
-	log.Printf("live from %s [%s]: %s", from[:8], communityID[:8], briefText(text))
+	c.logChatMessage(from, communityID, text, pm)
+	return true
 }
 
 // briefText keeps a log line readable when the message carries an image.
@@ -126,6 +219,8 @@ func briefText(s string) string {
 }
 
 // broadcastChat sends a room message to connected peers and keeps a local copy.
+// Queueing and the local echo share one critical section: a leave cannot remove
+// the old configuration between those two writes and then be undone by this one.
 func (c *Client) broadcastChat(communityID, text string) error {
 	text = c.maskChat(communityID, imageutil.SanitizeMessage(text))
 	if strings.TrimSpace(text) == "" {
@@ -133,32 +228,52 @@ func (c *Client) broadcastChat(communityID, text string) error {
 	}
 	wire := "CHAT " + text
 	c.mu.RLock()
+	var comm CommunityConfig
+	found := false
+	for _, candidate := range c.config.Communities {
+		if candidate.ID == communityID {
+			comm = candidate
+			found = true
+			break
+		}
+	}
+	server := c.config.ServerURL
+	generation := c.configGeneration
 	peers := make(map[string]bool, len(c.peers[communityID])+len(c.conns))
 	for _, peer := range c.peers[communityID] {
 		peers[peer.PeerID] = true
 	}
 	c.mu.RUnlock()
+	if !found {
+		return fmt.Errorf("community is unavailable")
+	}
 	recipients := make([]string, 0, len(peers))
 	for peer := range peers {
 		recipients = append(recipients, peer)
 	}
-	id, err := c.queueChatDeliveries(communityID, wire, recipients)
+	c.mu.Lock()
+	id, err := c.queueChatDeliveriesLocked(comm, server, generation, wire, recipients)
+	if err == nil {
+		c.chat[communityID] = append(c.chat[communityID], ChatMsg{
+			From:           c.identity.ID,
+			CommunityID:    communityID,
+			Text:           text,
+			TS:             time.Now().Unix(),
+			PM:             false,
+			DeliveryID:     id,
+			DeliveryStatus: deliveryStatus(id),
+		})
+		if len(c.chat[communityID]) > 200 {
+			c.chat[communityID] = c.chat[communityID][len(c.chat[communityID])-200:]
+		}
+	}
+	c.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	c.mu.Lock()
-	c.chat[communityID] = append(c.chat[communityID], ChatMsg{
-		From:           c.identity.ID,
-		Text:           text,
-		TS:             time.Now().Unix(),
-		PM:             false,
-		DeliveryID:     id,
-		DeliveryStatus: deliveryStatus(id),
-	})
-	if len(c.chat[communityID]) > 200 {
-		c.chat[communityID] = c.chat[communityID][len(c.chat[communityID])-200:]
+	if err := c.persistChatOutbox(); err != nil {
+		log.Printf("save pending chat messages: %v", err)
 	}
-	c.mu.Unlock()
 	for _, peer := range recipients {
 		c.sendPendingChatToPeer(peer)
 	}
@@ -174,43 +289,52 @@ func (c *Client) sendPM(communityID, peerID, text string) error {
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("message vide")
 	}
-	wire := []byte("PM " + text)
+	wire := "PM " + text
 	c.mu.RLock()
-	cid := communityID
-	secret := ""
-	for _, comm := range c.config.Communities {
-		if comm.ID == cid {
-			secret = comm.Secret
+	var comm CommunityConfig
+	found := false
+	for _, candidate := range c.config.Communities {
+		if candidate.ID == communityID {
+			comm = candidate
+			found = true
 			break
 		}
 	}
+	server := c.config.ServerURL
+	generation := c.configGeneration
 	c.mu.RUnlock()
-	if cid == "" || secret == "" {
+	if !found || comm.Secret == "" {
 		return fmt.Errorf("community is unavailable for queued private message")
 	}
-	id, err := c.queueChatDeliveries(cid, string(wire), []string{peerID})
+	c.mu.Lock()
+	id, err := c.queueChatDeliveriesLocked(comm, server, generation, wire, []string{peerID})
+	if err == nil {
+		c.appendPMLocked(comm.ID, peerID, c.identity.ID, text, id)
+	}
+	c.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	c.appendPM(peerID, c.identity.ID, text, id)
+	if err := c.persistChatOutbox(); err != nil {
+		log.Printf("save pending chat messages: %v", err)
+	}
 	c.sendPendingChatToPeer(peerID)
 	return nil
 }
 
-// appendPM stores one private message in the thread with peerID.
-// from is the author: the local peer, the remote peer, or "bot"; deliveryID is optional for queued sends.
-func (c *Client) appendPM(peerID, from, text string, deliveryID ...string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+// appendPMLocked stores one private message in the thread with peerID and tags
+// it with the community that owns the conversation. The caller holds c.mu.
+func (c *Client) appendPMLocked(communityID, peerID, from, text string, deliveryID ...string) {
 	if c.pm == nil {
 		c.pm = map[string][]ChatMsg{}
 	}
 	msg := ChatMsg{
-		From: from,
-		Peer: peerID,
-		Text: text,
-		TS:   time.Now().Unix(),
-		PM:   true,
+		From:        from,
+		CommunityID: communityID,
+		Peer:        peerID,
+		Text:        text,
+		TS:          time.Now().Unix(),
+		PM:          true,
 	}
 	if len(deliveryID) > 0 && deliveryID[0] != "" {
 		msg.DeliveryID = deliveryID[0]
@@ -222,12 +346,50 @@ func (c *Client) appendPM(peerID, from, text string, deliveryID ...string) {
 	}
 }
 
-// clearBotChat drops the private thread with the assistant.
-// Other private threads, the room, and the wall stay. The messages were only in memory.
-func (c *Client) clearBotChat() {
+// appendPM stores one private message in the thread with peerID. from is the
+// author: the local peer, the remote peer, or "bot"; deliveryID is optional for
+// queued sends.
+func (c *Client) appendPM(communityID, peerID, from, text string, deliveryID ...string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.pm, "bot")
+	c.appendPMLocked(communityID, peerID, from, text, deliveryID...)
+}
+
+// clearBotChatLocked drops only the assistant thread owned by communityID.
+// Other communities, private threads, the room, and the wall stay. The caller
+// holds c.mu for writing.
+func (c *Client) clearBotChatLocked(communityID string) {
+	messages := c.pm["bot"]
+	kept := messages[:0]
+	for _, message := range messages {
+		if message.CommunityID != communityID {
+			kept = append(kept, message)
+		}
+	}
+	if len(kept) == 0 {
+		delete(c.pm, "bot")
+		return
+	}
+	c.pm["bot"] = kept
+}
+
+// clearBotChat drops only the assistant thread owned by communityID.
+func (c *Client) clearBotChat(communityID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.clearBotChatLocked(communityID)
+}
+
+// clearBotChatForConfig clears a bot thread only if its community snapshot is
+// still current, preventing a late command from clearing a rejoined room.
+func (c *Client) clearBotChatForConfig(comm CommunityConfig, server string, generation uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if comm.ID != "" && !c.communityRequestCurrentLocked(comm, server, generation) {
+		return false
+	}
+	c.clearBotChatLocked(comm.ID)
+	return true
 }
 
 // clearCommand reports the exact assistant command that empties its own thread.
@@ -368,7 +530,7 @@ func (c *Client) handleSend(w http.ResponseWriter, r *http.Request) {
 		Text      string `json:"text"`
 		To        string `json:"to"` // empty = broadcast chat
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil || strings.TrimSpace(req.Text) == "" {
+	if err := decodeJSON(r, 1<<20, &req); err != nil || strings.TrimSpace(req.Text) == "" {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
@@ -411,20 +573,37 @@ func (c *Client) handleBotUI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	if clearCommand(req.Message) {
-		c.clearBotChat()
-		c.mu.RLock()
-		server := c.config.ServerURL
-		lang := c.config.Language
-		var cid string
-		if comm, ok := c.communityByIDOrName(req.Community); ok {
-			cid = comm.ID
+	// Resolve the community before dispatching any bot or moderation command.
+	// Falling back to the first joined community would turn a stale or unknown
+	// request into an action in a different community.
+	c.mu.RLock()
+	lang := c.config.Language
+	server := c.config.ServerURL
+	var cid, commName string
+	var comm CommunityConfig
+	var generation uint64
+	if req.Community != "" {
+		resolved, ok := c.communityByIDOrName(req.Community)
+		if !ok {
+			c.mu.RUnlock()
+			http.Error(w, "unknown community", http.StatusBadRequest)
+			return
 		}
-		// An empty or unknown community still talks to the first joined one.
-		if cid == "" && len(c.config.Communities) > 0 {
-			cid = c.config.Communities[0].ID
-		}
+		comm = resolved
+		cid, commName = comm.ID, comm.Name
+	} else if len(c.config.Communities) != 0 {
 		c.mu.RUnlock()
+		http.Error(w, "community required", http.StatusBadRequest)
+		return
+	}
+	generation = c.configGeneration
+	c.mu.RUnlock()
+
+	if clearCommand(req.Message) {
+		if !c.clearBotChatForConfig(comm, server, generation) {
+			http.Error(w, "community configuration changed", http.StatusConflict)
+			return
+		}
 		if cid != "" && server != "" {
 			// The window is already empty. The model context is empty only after the server confirms.
 			if err := client.DropBotMemory(server, cid, lang, c.identity); err != nil {
@@ -438,20 +617,6 @@ func (c *Client) handleBotUI(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{"reply": ""})
 		return
 	}
-	var cid, commName, lang string
-	c.mu.RLock()
-	lang = c.config.Language
-	if comm, ok := c.communityByIDOrName(req.Community); ok {
-		cid = comm.ID
-		commName = comm.Name
-	}
-	// An empty or unknown community still talks to the first joined one.
-	if cid == "" && len(c.config.Communities) > 0 {
-		cid = c.config.Communities[0].ID
-		commName = c.config.Communities[0].Name
-	}
-	server := c.config.ServerURL
-	c.mu.RUnlock()
 	adminReply, adminCommand := c.runPeerActionCommand(cid, req.Message)
 	streaming := strings.Contains(r.Header.Get("Accept"), "application/x-ndjson") && !adminCommand && !botCommand(req.Message)
 	var streamEncoder *json.Encoder
@@ -465,6 +630,14 @@ func (c *Client) handleBotUI(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}
 	writeStreamEvent := func(event map[string]any) error {
+		if cid != "" {
+			c.mu.RLock()
+			current := c.communityRequestCurrentLocked(comm, server, generation)
+			c.mu.RUnlock()
+			if !current {
+				return fmt.Errorf("community configuration changed")
+			}
+		}
 		if err := streamEncoder.Encode(event); err != nil {
 			return err
 		}
@@ -523,8 +696,29 @@ func (c *Client) handleBotUI(w http.ResponseWriter, r *http.Request) {
 		reply = strings.TrimRight(reply, "\n") + "\n" + c.localDiag(commandRTT)
 	}
 	reply = c.maskChat(cid, reply)
-	c.appendPM("bot", c.identity.ID, req.Message)
-	c.appendPM("bot", "bot", reply)
+	appendBotExchange := func() bool {
+		if cid == "" {
+			c.appendPM(cid, "bot", c.identity.ID, req.Message)
+			c.appendPM(cid, "bot", "bot", reply)
+			return true
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if !c.communityRequestCurrentLocked(comm, server, generation) {
+			return false
+		}
+		// Keep both local echoes in the same configuration critical section.
+		c.appendPMLocked(cid, "bot", c.identity.ID, req.Message)
+		c.appendPMLocked(cid, "bot", "bot", reply)
+		return true
+	}
+	if !appendBotExchange() {
+		if streaming {
+			return
+		}
+		http.Error(w, "community configuration changed", http.StatusConflict)
+		return
+	}
 	if streaming {
 		_ = writeStreamEvent(map[string]any{"text": reply, "done": true})
 		return
@@ -576,18 +770,14 @@ func (c *Client) localDiag(commandRTT time.Duration) string {
 	c.mu.RLock()
 	probe := c.serverLatency
 	direct, relay := 0, 0
-	seen := map[string]bool{}
-	for id := range c.conns {
-		if c.relayMode[id] {
-			relay++
-		} else {
-			direct++
-		}
-		seen[id] = true
+	for range c.conns {
+		direct++
 	}
-	for id, on := range c.relayMode {
-		if on && !seen[id] {
-			relay++
+	for communityID, peers := range c.relayMode {
+		for id, on := range peers {
+			if on && (c.conns[id] == nil || c.linkCommunity[id] != communityID) {
+				relay++
+			}
 		}
 	}
 	c.mu.RUnlock()

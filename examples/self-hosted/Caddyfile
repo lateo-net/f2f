@@ -1,10 +1,13 @@
 # Caddy reverse proxy for f2f
-# Caddyfile
+# Exemple indicatif, non testé : adapter les chemins, le jeton et la topologie réseau.
+# Le jeton doit correspondre à proxy_token dans f2f-server-proxy.json.
 
 f2f.example.com {
-    encode gzip
     reverse_proxy 127.0.0.1:8080 {
         header_up X-Real-IP {remote_host}
+        header_up X-F2F-Proxy-Token "REPLACE_WITH_A_LONG_RANDOM_SECRET"
+        header_up X-F2F-Client-IP {remote_host}
+        header_down -X-F2F-Proxy
         flush_interval -1
     }
     header {

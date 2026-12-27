@@ -2,8 +2,20 @@ package storage
 
 import (
 	"database/sql"
-	"log"
+	"errors"
 )
+
+// ErrCommunityNotFound distinguishes an unknown community from an approved one
+// whose creator role is currently empty.
+var ErrCommunityNotFound = errors.New("community not found")
+
+// ErrCommunityAlreadyMigrated distinguishes a non-empty public community key
+// from an unknown community during a legacy key migration.
+var ErrCommunityAlreadyMigrated = errors.New("community key is already migrated")
+
+// ErrCommunityCreatorChanged means that the persisted creator no longer matches
+// the peer authorized for a conditional community update.
+var ErrCommunityCreatorChanged = errors.New("community creator changed")
 
 // GetCreator returns the stored moderator of one community.
 func (s *Store) GetCreator(cid string) (string, error) {
@@ -15,11 +27,144 @@ func (s *Store) GetCreator(cid string) (string, error) {
 	return creator, err
 }
 
-// SetCreator stores the moderator of one community.
-func (s *Store) SetCreator(cid, peerID string) error {
-	_, err := s.db.Exec(`INSERT INTO communities (id, creator, created_at) VALUES (?, ?, strftime('%s','now'))
-		ON CONFLICT(id) DO UPDATE SET creator = excluded.creator`, cid, peerID)
+// GetCommunity loads the persisted creator and public community key.
+// ErrCommunityNotFound means that no approved community row exists.
+func (s *Store) GetCommunity(cid string) (creator, publicKey string, err error) {
+	err = s.db.QueryRow(`SELECT creator, community_public_key FROM communities WHERE id = ?`, cid).Scan(&creator, &publicKey)
+	if err == sql.ErrNoRows {
+		return "", "", ErrCommunityNotFound
+	}
+	return creator, publicKey, err
+}
+
+// CreateCommunity inserts an approved community atomically.
+// A duplicate identifier is rejected instead of modifying an existing community.
+func (s *Store) CreateCommunity(cid, creator, publicKey string) error {
+	_, err := s.db.Exec(`INSERT INTO communities (id, creator, community_public_key, created_at)
+		VALUES (?, ?, ?, strftime('%s','now'))`, cid, creator, publicKey)
 	return err
+}
+
+// SetCommunityPublicKey installs a public key only while the stored key is
+// empty. The conditional UPDATE makes creator migration atomic: a concurrent
+// request cannot replace a key installed after this request was checked.
+// The caller must still authorize the persisted creator.
+func (s *Store) SetCommunityPublicKey(cid, publicKey string) error {
+	result, err := s.db.Exec(`UPDATE communities SET community_public_key = ?
+		WHERE id = ? AND community_public_key = ''`, publicKey, cid)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		var existing string
+		err := s.db.QueryRow(`SELECT community_public_key FROM communities WHERE id = ?`, cid).Scan(&existing)
+		if err == sql.ErrNoRows {
+			return ErrCommunityNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if existing != "" {
+			return ErrCommunityAlreadyMigrated
+		}
+	}
+	return nil
+}
+
+// MigrateCommunityPublicKey installs a legacy key only while the persisted
+// creator is expectedCreator and the key is still empty. The conditional UPDATE
+// closes the cross-process role-transfer window that an in-memory check alone
+// cannot close.
+func (s *Store) MigrateCommunityPublicKey(cid, expectedCreator, publicKey string) error {
+	result, err := s.db.Exec(`UPDATE communities SET community_public_key = ?
+		WHERE id = ? AND creator = ? AND community_public_key = ''`, publicKey, cid, expectedCreator)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 0 {
+		return nil
+	}
+	var creator, existing string
+	err = s.db.QueryRow(`SELECT creator, community_public_key FROM communities WHERE id = ?`, cid).Scan(&creator, &existing)
+	if err == sql.ErrNoRows {
+		return ErrCommunityNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if existing != "" {
+		return ErrCommunityAlreadyMigrated
+	}
+	if creator != expectedCreator {
+		return ErrCommunityCreatorChanged
+	}
+	return errors.New("community key migration did not update a row")
+}
+
+// SetCreator stores the moderator of one already-approved community.
+// It deliberately does not insert a missing row: creation goes through
+// CreateCommunity, which also records the public community key. Returning
+// ErrCommunityNotFound makes an accidental unapproved community fail closed.
+func (s *Store) SetCreator(cid, peerID string) error {
+	result, err := s.db.Exec(`UPDATE communities SET creator = ? WHERE id = ?`, peerID, cid)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		var exists int
+		err = s.db.QueryRow(`SELECT 1 FROM communities WHERE id = ?`, cid).Scan(&exists)
+		if err == sql.ErrNoRows {
+			return ErrCommunityNotFound
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetCreatorExpected changes the moderator only if the persisted creator is
+// still expectedCreator. It closes the cross-process check/write window for
+// transfers and first claims without weakening the approved-row requirement.
+func (s *Store) SetCreatorExpected(cid, expectedCreator, peerID string) error {
+	result, err := s.db.Exec(`UPDATE communities SET creator = ? WHERE id = ? AND creator = ?`, peerID, cid, expectedCreator)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 0 {
+		return nil
+	}
+	var current string
+	err = s.db.QueryRow(`SELECT creator FROM communities WHERE id = ?`, cid).Scan(&current)
+	if err == sql.ErrNoRows {
+		return ErrCommunityNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if current != expectedCreator {
+		return ErrCommunityCreatorChanged
+	}
+	if current == peerID {
+		return nil
+	}
+	return errors.New("community creator update did not change a row")
 }
 
 // IsBanned reports whether one peer is banned from a community.
@@ -41,10 +186,24 @@ func (s *Store) Unban(cid, peerID string) error {
 	return err
 }
 
-// GetSetting returns one stored setting, or def when it is absent.
-func (s *Store) GetSetting(key, def string) string {
+// GetSettingE returns one stored setting, or def only when the key is absent.
+// Database errors are returned so security-sensitive callers can fail closed.
+func (s *Store) GetSettingE(key, def string) (string, error) {
 	var v string
 	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&v)
+	if err == sql.ErrNoRows {
+		return def, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return v, nil
+}
+
+// GetSetting returns one stored setting, or def when it is absent. New
+// security-sensitive callers should use GetSettingE instead of hiding errors.
+func (s *Store) GetSetting(key, def string) string {
+	v, err := s.GetSettingE(key, def)
 	if err != nil {
 		return def
 	}
@@ -69,10 +228,12 @@ func (s *Store) LoadBans(cid string) (map[string]bool, error) {
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			log.Printf("scan ban: %v", err)
-			continue
+			return nil, err
 		}
 		m[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return m, nil
 }

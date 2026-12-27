@@ -67,20 +67,20 @@ func SetWordFilter(serverURL, communityID string, enabled bool, id *protocol.Pee
 	return nil
 }
 
-// GetWordFilter reads the effective flag and the override. Any signed peer may call it.
-func GetWordFilter(serverURL, communityID string, id *protocol.PeerIdentity) (WordFilter, error) {
+// GetWordFilter reads the effective flag and override for an admitted peer.
+func GetWordFilter(serverURL, communityID string, id *protocol.PeerIdentity, communitySecret string) (WordFilter, error) {
 	var out WordFilter
-	if id == nil {
-		return out, fmt.Errorf("missing identity")
+	st, err := SignStampWithCommunity(communityID, "wordfilter-read", id, communitySecret)
+	if err != nil {
+		return out, err
 	}
-	ts := time.Now().Unix()
-	sig := id.Sign(communityID, id.ID, ts, []byte("wordfilter-read"))
 	q := url.Values{}
 	q.Set("community_id", communityID)
 	q.Set("peer_id", id.ID)
-	q.Set("timestamp", strconv.FormatInt(ts, 10))
-	q.Set("signature", base64.StdEncoding.EncodeToString(sig))
-	q.Set("public_key", base64.StdEncoding.EncodeToString(id.PublicKey))
+	q.Set("timestamp", strconv.FormatInt(st.Timestamp, 10))
+	q.Set("signature", st.Signature)
+	q.Set("public_key", st.PublicKey)
+	q.Set("community_signature", st.CommunitySignature)
 	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(serverURL, "/")+"/v1/community/word-filter?"+q.Encode(), nil)
 	if err != nil {
 		return out, err

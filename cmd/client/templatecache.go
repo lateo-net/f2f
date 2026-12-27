@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"f2f/internal/client"
 	"f2f/internal/protocol"
 	"f2f/internal/templates"
 )
@@ -32,6 +34,7 @@ type cachedTemplate struct {
 	Name      string `json:"name"`
 	CSS       string `json:"css"`
 	CreatedAt string `json:"created_at,omitempty"`
+	Version   string `json:"version,omitempty"`
 }
 
 // cachedTemplateDir is the folder of themes this client has already retrieved.
@@ -53,9 +56,16 @@ func escapeTemplateCSS(css string) string {
 	return strings.ReplaceAll(css, "</", "<\\/")
 }
 
-// storeCachedTemplate writes one retrieved theme after the stylesheet is checked.
-// light and dark stay in the client binary and are not written here.
+// storeCachedTemplate writes one locally stored theme. Remote downloads use
+// storeCachedTemplateVersion so their revision is not silently discarded.
 func storeCachedTemplate(id, name, css, createdAt string) error {
+	return storeCachedTemplateVersion(id, name, css, createdAt, "")
+}
+
+// storeCachedTemplateVersion writes one retrieved theme after the stylesheet is
+// checked. The version is optional for compatibility with older cache files and
+// older servers; a missing version makes the next catalog read fetch again.
+func storeCachedTemplateVersion(id, name, css, createdAt, version string) error {
 	path, ok := cachedTemplatePath(id)
 	if !ok {
 		return os.ErrInvalid
@@ -71,7 +81,7 @@ func storeCachedTemplate(id, name, css, createdAt string) error {
 	if err := os.MkdirAll(cachedTemplateDir(), 0700); err != nil {
 		return err
 	}
-	body, err := json.Marshal(cachedTemplate{ID: id, Name: label, CSS: clean, CreatedAt: createdAt})
+	body, err := json.Marshal(cachedTemplate{ID: id, Name: label, CSS: clean, CreatedAt: createdAt, Version: version})
 	if err != nil {
 		return err
 	}
@@ -252,9 +262,11 @@ func (c *Client) fetchRemoteTemplate(server, id string) (cachedTemplate, int, er
 		return cachedTemplate{}, resp.StatusCode, nil
 	}
 	var tpl struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-		CSS  string `json:"css"`
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		CSS       string `json:"css"`
+		CreatedAt string `json:"created_at"`
+		Version   string `json:"version"`
 	}
 	// The sheet is capped at the size the server stores, plus the JSON wrapper.
 	if err := json.NewDecoder(io.LimitReader(resp.Body, int64(templates.MaxTemplateSize)+8192)).Decode(&tpl); err != nil {
@@ -263,13 +275,42 @@ func (c *Client) fetchRemoteTemplate(server, id string) (cachedTemplate, int, er
 	if tpl.ID == "" {
 		tpl.ID = id
 	}
+	if tpl.ID != id {
+		return cachedTemplate{}, resp.StatusCode, fmt.Errorf("template id mismatch: got %q, want %q", tpl.ID, id)
+	}
 	log.Printf("template %s downloaded", id)
-	return cachedTemplate{ID: tpl.ID, Name: tpl.Name, CSS: tpl.CSS}, resp.StatusCode, nil
+	return cachedTemplate{ID: tpl.ID, Name: tpl.Name, CSS: tpl.CSS, CreatedAt: tpl.CreatedAt, Version: tpl.Version}, resp.StatusCode, nil
+}
+
+// templateCacheCurrent reports whether a cached stylesheet matches the catalog
+// revision. A server version is authoritative because created_at has only
+// one-second resolution. With an older server that has no version, the old
+// date comparison remains a compatibility fallback; a cache without a version
+// is never treated as current when the server supplies one.
+func templateCacheCurrent(cached cachedTemplate, row map[string]string) bool {
+	if remoteVersion := row["version"]; remoteVersion != "" {
+		return cached.Version == remoteVersion
+	}
+	return cached.Version == "" && cached.CreatedAt != "" && cached.CreatedAt == row["created_at"]
+}
+
+// templateFetchMetadata keeps revision metadata returned with the stylesheet.
+// A catalog version is deliberately not copied onto a GET response: the GET may
+// have raced with a newer save. If an older server omits both fields, the
+// catalog date is retained for compatibility, while the empty version forces a
+// later catalog read to verify the copy again.
+func templateFetchMetadata(tpl cachedTemplate, row map[string]string) (createdAt, version string) {
+	createdAt = tpl.CreatedAt
+	if createdAt == "" && tpl.Version == "" {
+		createdAt = row["created_at"]
+	}
+	return createdAt, tpl.Version
 }
 
 // rememberListedTemplates keeps a local copy of each theme the server just listed.
-// A copy already stored with the same date is left as it is. The download stops
-// when the list is long or the server is slow, so the appearance menu still opens.
+// A copy already stored with the same revision is left as it is. The download
+// stops when the list is long or the server is slow, so the appearance menu
+// still opens.
 func (c *Client) rememberListedTemplates(server string, rows []map[string]string) {
 	keep := map[string]bool{}
 	deadline := time.Now().Add(8 * time.Second)
@@ -283,15 +324,7 @@ func (c *Client) rememberListedTemplates(server string, rows []map[string]string
 		if fetched >= cachedTemplateCap || time.Now().After(deadline) {
 			continue
 		}
-		if cached, ok := loadCachedTemplate(id); ok && cached.CreatedAt != "" && cached.CreatedAt == row["created_at"] {
-			continue
-		}
-		// A copy stored just after a download or an upload may not have the
-		// server date yet. Stamp that date instead of downloading the stylesheet again.
-		if cached, ok := loadCachedTemplate(id); ok && cached.CreatedAt == "" && row["created_at"] != "" {
-			if err := storeCachedTemplate(id, firstNonEmpty(cached.Name, row["name"]), cached.CSS, row["created_at"]); err != nil {
-				log.Printf("template cache: %v", err)
-			}
+		if cached, ok := loadCachedTemplate(id); ok && templateCacheCurrent(cached, row) {
 			continue
 		}
 		tpl, code, err := c.fetchRemoteTemplate(server, id)
@@ -299,7 +332,8 @@ func (c *Client) rememberListedTemplates(server string, rows []map[string]string
 		if err != nil || code != http.StatusOK {
 			continue
 		}
-		if err := storeCachedTemplate(id, firstNonEmpty(tpl.Name, row["name"]), tpl.CSS, row["created_at"]); err != nil {
+		createdAt, version := templateFetchMetadata(tpl, row)
+		if err := storeCachedTemplateVersion(id, firstNonEmpty(tpl.Name, row["name"]), tpl.CSS, createdAt, version); err != nil {
 			log.Printf("template cache: %v", err)
 		}
 	}
@@ -328,10 +362,24 @@ func templateStampOf(id, css string) string {
 
 // noteTemplateStamp records the appearance just written into the page.
 func (c *Client) noteTemplateStamp(id, css string) {
+	c.mu.RLock()
+	server := strings.TrimRight(c.config.ServerURL, "/")
+	generation := c.themeGeneration
+	c.mu.RUnlock()
+	_ = c.noteTemplateStampForConfig(id, css, server, generation)
+}
+
+// noteTemplateStampForConfig records a stamp only if the theme refresh still
+// belongs to the same server generation.
+func (c *Client) noteTemplateStampForConfig(id, css, server string, generation uint64) bool {
 	stamp := templateStampOf(id, css)
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.themeConfigCurrentLocked(server, generation) {
+		return false
+	}
 	c.templateStamp = stamp
-	c.mu.Unlock()
+	return true
 }
 
 // noteTemplateListRequest logs the first theme-list request of this process.
@@ -384,14 +432,31 @@ func (c *Client) fetchTemplateCatalog(server string) ([]map[string]string, bool)
 // The result is false when the server list could not be read, so the caller
 // can try again when the revision is announced once more.
 func (c *Client) refreshActiveTemplate() bool {
+	c.mu.RLock()
+	server := strings.TrimRight(c.config.ServerURL, "/")
+	generation := c.themeGeneration
+	c.mu.RUnlock()
+	return c.refreshActiveTemplateForConfig(server, generation)
+}
+
+// refreshActiveTemplateForConfig binds a theme refresh to one server
+// generation. templateServerMu keeps a server replacement from overlapping the
+// catalog, cache, and publication steps; the generation checks also cover
+// callers that change configuration directly.
+func (c *Client) refreshActiveTemplateForConfig(server string, generation uint64) bool {
 	if !c.templateCheckMu.TryLock() {
 		return false
 	}
 	defer c.templateCheckMu.Unlock()
+	c.templateServerMu.Lock()
+	defer c.templateServerMu.Unlock()
 
 	c.mu.RLock()
+	if !c.themeConfigCurrentLocked(server, generation) {
+		c.mu.RUnlock()
+		return false
+	}
 	id := strings.TrimSpace(c.config.TemplateID)
-	server := strings.TrimRight(c.config.ServerURL, "/")
 	c.mu.RUnlock()
 	if id == "" {
 		id = "light"
@@ -416,19 +481,16 @@ func (c *Client) refreshActiveTemplate() bool {
 		}
 	}
 	if row == nil {
-		c.adoptActiveTemplate("light", "", "")
-		return true
+		return c.adoptActiveTemplateForConfig("light", "", "", server, generation)
 	}
 	cached, have := loadCachedTemplate(want)
-	if want == id && have && cached.CreatedAt != "" && cached.CreatedAt == row["created_at"] {
-		c.noteTemplateStamp(id, escapeTemplateCSS(cached.CSS))
-		return true
+	if want == id && have && templateCacheCurrent(cached, row) {
+		return c.noteTemplateStampForConfig(id, escapeTemplateCSS(cached.CSS), server, generation)
 	}
 	tpl, code, err := c.fetchRemoteTemplate(server, want)
 	if code == http.StatusNotFound {
 		dropCachedTemplate(want)
-		c.adoptActiveTemplate("light", "", "")
-		return true
+		return c.adoptActiveTemplateForConfig("light", "", "", server, generation)
 	}
 	if err != nil || code != http.StatusOK {
 		return false
@@ -439,7 +501,8 @@ func (c *Client) refreshActiveTemplate() bool {
 	}
 	css := escapeTemplateCSS(clean)
 	same := want == id && have && escapeTemplateCSS(cached.CSS) == css
-	if err := storeCachedTemplate(want, firstNonEmpty(tpl.Name, row["name"]), clean, row["created_at"]); err != nil {
+	createdAt, version := templateFetchMetadata(tpl, row)
+	if err := storeCachedTemplateVersion(want, firstNonEmpty(tpl.Name, row["name"]), clean, createdAt, version); err != nil {
 		log.Printf("template cache: %v", err)
 		return false
 	}
@@ -448,20 +511,32 @@ func (c *Client) refreshActiveTemplate() bool {
 		c.askTemplateDrops(server, replace)
 	}
 	if same {
-		c.noteTemplateStamp(id, css)
-		return true
+		return c.noteTemplateStampForConfig(id, css, server, generation)
 	}
-	c.adoptActiveTemplate(want, css, templateStampOf(want, css))
-	return true
+	return c.adoptActiveTemplateForConfig(want, css, templateStampOf(want, css), server, generation)
 }
 
 // adoptActiveTemplate stores the theme that should be on screen and its stamp.
 // The open page reloads when the stamp changes.
 func (c *Client) adoptActiveTemplate(id, css, stamp string) {
+	c.mu.RLock()
+	server := strings.TrimRight(c.config.ServerURL, "/")
+	generation := c.themeGeneration
+	c.mu.RUnlock()
+	_ = c.adoptActiveTemplateForConfig(id, css, stamp, server, generation)
+}
+
+// adoptActiveTemplateForConfig publishes a theme only for the server generation
+// that fetched it. A late response cannot change the new server's selection.
+func (c *Client) adoptActiveTemplateForConfig(id, css, stamp, server string, generation uint64) bool {
 	if stamp == "" {
 		stamp = templateStampOf(id, css)
 	}
 	c.mu.Lock()
+	if !c.themeConfigCurrentLocked(server, generation) {
+		c.mu.Unlock()
+		return false
+	}
 	changed := c.config.TemplateID != id
 	c.config.TemplateID = id
 	c.templateStamp = stamp
@@ -471,6 +546,7 @@ func (c *Client) adoptActiveTemplate(id, css, stamp string) {
 			log.Printf("template selection: %v", err)
 		}
 	}
+	return true
 }
 
 // ensureTemplateAvailable reports whether this appearance can be applied now.
@@ -493,7 +569,7 @@ func (c *Client) ensureTemplateAvailable(id string) bool {
 	if err != nil || code != http.StatusOK {
 		return false
 	}
-	if err := storeCachedTemplate(id, tpl.Name, tpl.CSS, ""); err != nil {
+	if err := storeCachedTemplateVersion(id, tpl.Name, tpl.CSS, tpl.CreatedAt, tpl.Version); err != nil {
 		log.Printf("template cache: %v", err)
 		return false
 	}
@@ -520,7 +596,7 @@ func (c *Client) templateCSS(server, id string) string {
 	}
 	tpl, code, err := c.fetchRemoteTemplate(server, id)
 	if err == nil && code == http.StatusOK {
-		if storeErr := storeCachedTemplate(id, tpl.Name, tpl.CSS, ""); storeErr != nil {
+		if storeErr := storeCachedTemplateVersion(id, tpl.Name, tpl.CSS, tpl.CreatedAt, tpl.Version); storeErr != nil {
 			log.Printf("template cache: %v", storeErr)
 			if _, clean, sanErr := templates.Sanitize("", tpl.CSS); sanErr == nil {
 				return escapeTemplateCSS(clean)
@@ -734,6 +810,7 @@ func (c *Client) askTemplateDrops(server string, replace map[string]string) {
 		c.mu.Unlock()
 		return
 	}
+	identity := c.identity
 	needSave := false
 	if keep, ok := replace[c.config.TemplateID]; ok && keep != "" && keep != c.config.TemplateID {
 		c.config.TemplateID = keep
@@ -745,7 +822,18 @@ func (c *Client) askTemplateDrops(server string, replace map[string]string) {
 			log.Printf("template selection: %v", err)
 		}
 	}
-	body, err := json.Marshal(map[string]any{"drop": ids})
+	if identity == nil {
+		log.Printf("template drop: missing peer identity")
+		return
+	}
+	stamp := client.SignStamp(protocol.TemplateScope, "template-drop|"+key, identity)
+	body, err := json.Marshal(map[string]any{
+		"drop":       ids,
+		"peer_id":    identity.ID,
+		"timestamp":  stamp.Timestamp,
+		"signature":  stamp.Signature,
+		"public_key": stamp.PublicKey,
+	})
 	if err != nil {
 		return
 	}
@@ -762,7 +850,9 @@ func (c *Client) askTemplateDrops(server string, replace map[string]string) {
 		return
 	}
 	defer resp.Body.Close()
-	io.Copy(io.Discard, resp.Body)
+	// Do not drain an unbounded error body from a remote server. Closing the
+	// response without reusing the connection is safer than trusting its size.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode == http.StatusTooManyRequests {
 		log.Printf("template drop: %s", resp.Status)
 		return
@@ -819,9 +909,18 @@ func (c *Client) handleUploadTemplate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
 	}
+	c.mu.RLock()
+	server := strings.TrimRight(c.config.ServerURL, "/")
+	c.mu.RUnlock()
+	// Bound the complete multipart request, not just the file after it has
+	// been parsed. The overhead covers the form fields and MIME framing.
+	r.Body = http.MaxBytesReader(w, r.Body, int64(templates.MaxZipSize)+64*1024)
 	if err := r.ParseMultipartForm(2 << 20); err != nil {
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
 	}
 	file, _, err := r.FormFile("archive")
 	if err != nil {
@@ -834,7 +933,15 @@ func (c *Client) handleUploadTemplate(w http.ResponseWriter, r *http.Request) {
 		name = "Custom"
 	}
 	// forward to server (server will extract + sanitize)
-	data, _ := io.ReadAll(file)
+	data, err := io.ReadAll(io.LimitReader(file, int64(templates.MaxZipSize)+1))
+	if err != nil {
+		http.Error(w, "archive read failed", http.StatusBadRequest)
+		return
+	}
+	if len(data) > templates.MaxZipSize {
+		http.Error(w, "archive too large", http.StatusRequestEntityTooLarge)
+		return
+	}
 	html, css, err := templates.ExtractTemplate(data)
 	if err != nil {
 		http.Error(w, "archive rejected: "+err.Error(), http.StatusBadRequest)
@@ -855,7 +962,7 @@ func (c *Client) handleUploadTemplate(w http.ResponseWriter, r *http.Request) {
 		payload["timestamp"] = ts
 	}
 	jb, _ := json.Marshal(payload)
-	resp, err := httpClient.Post(c.config.ServerURL+"/v1/templates", "application/json", bytes.NewReader(jb))
+	resp, err := httpClient.Post(server+"/v1/templates", "application/json", bytes.NewReader(jb))
 	if err != nil {
 		http.Error(w, "server unreachable", http.StatusBadGateway)
 		return

@@ -8,27 +8,20 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"f2f/internal/bot"
 	"f2f/internal/protocol"
-	"f2f/internal/storage"
 )
 
 // TestCommunityModPrompt checks that only the moderator can store a policy,
 // that the signature covers the prompt, and that the prompt stays out of the log.
 func TestCommunityModPrompt(t *testing.T) {
-	st, err := storage.Open(filepath.Join(t.TempDir(), "f2f.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
+	s, cid := wallChainFixture(t)
+	st := s.store
 	mod, err := protocol.NewPeerIdentity()
 	if err != nil {
 		t.Fatal(err)
@@ -37,15 +30,11 @@ func TestCommunityModPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const cid = "abcdef0123456789abcdef0123456789"
 	if err := st.SetCreator(cid, mod.ID); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{
-		store:       st,
-		communities: map[string]*Community{},
-		lockouts:    map[string]*lockout{},
-	}
+	announcePresence(t, s, cid, mod)
+	announcePresence(t, s, cid, member)
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
@@ -181,14 +170,7 @@ func getMod(t *testing.T, s *Server, cid string, id *protocol.PeerIdentity) (str
 }
 
 func getModRaw(s *Server, cid string, id *protocol.PeerIdentity) *httptest.ResponseRecorder {
-	ts := time.Now().Unix()
-	sig := id.Sign(cid, id.ID, ts, []byte("mod-read"))
-	q := url.Values{}
-	q.Set("community_id", cid)
-	q.Set("peer_id", id.ID)
-	q.Set("timestamp", strconv.FormatInt(ts, 10))
-	q.Set("signature", base64.StdEncoding.EncodeToString(sig))
-	q.Set("public_key", base64.StdEncoding.EncodeToString(id.PublicKey))
+	q := signedSensitiveReadQuery(cid, id, "mod-read", "mod-read")
 	req := httptest.NewRequest(http.MethodGet, "/v1/community/mod?"+q.Encode(), nil)
 	req.RemoteAddr = "192.0.2.4:9"
 	rec := httptest.NewRecorder()

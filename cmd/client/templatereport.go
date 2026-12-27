@@ -83,6 +83,9 @@ func templateUploaderID(id string) bool {
 
 // signTemplate signs one global theme payload with this client's identity.
 func (c *Client) signTemplate(payload string) (peer, pub, sig string, ts int64) {
+	if c.identity == nil {
+		return "", "", "", 0
+	}
 	st := client.SignStamp(protocol.TemplateScope, payload, c.identity)
 	return c.identity.ID, st.PublicKey, st.Signature, st.Timestamp
 }
@@ -171,7 +174,7 @@ func (c *Client) forwardTemplateAction(w http.ResponseWriter, r *http.Request, a
 	var req struct {
 		ID string `json:"id"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req); err != nil || !templates.ValidTemplateID(req.ID) {
+	if err := decodeJSON(r, 1024, &req); err != nil || !templates.ValidTemplateID(req.ID) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}

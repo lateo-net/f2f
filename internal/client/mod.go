@@ -14,6 +14,9 @@ import (
 
 // Moderate asks the server to apply a signed moderation action. Only the creator can succeed.
 func Moderate(serverURL, communityID, action, target string, id *protocol.PeerIdentity) error {
+	if id == nil {
+		return fmt.Errorf("missing identity")
+	}
 	payload := action + "|" + target
 	st := SignStamp(communityID, payload, id)
 
@@ -51,6 +54,9 @@ func Transfer(serverURL, communityID, target string, id *protocol.PeerIdentity) 
 
 // postSigned sends a role action. payload is the exact bytes covered by the signature.
 func postSigned(url, communityID, payload string, id *protocol.PeerIdentity) error {
+	if id == nil {
+		return fmt.Errorf("missing identity")
+	}
 	st := SignStamp(communityID, payload, id)
 	body := map[string]any{
 		"community_id": communityID,
@@ -79,8 +85,11 @@ func postSigned(url, communityID, payload string, id *protocol.PeerIdentity) err
 
 // GetRole returns "creator" or "member" for the current peer in a community.
 // The read is signed with payload "role".
-func GetRole(serverURL, communityID string, id *protocol.PeerIdentity) (string, error) {
-	st := SignStamp(communityID, "role", id)
+func GetRole(serverURL, communityID string, id *protocol.PeerIdentity, communitySecret string) (string, error) {
+	st, err := SignStampWithCommunity(communityID, "role", id, communitySecret)
+	if err != nil {
+		return "", err
+	}
 	u, err := url.Parse(strings.TrimRight(serverURL, "/") + "/v1/role")
 	if err != nil {
 		return "", err
@@ -91,6 +100,7 @@ func GetRole(serverURL, communityID string, id *protocol.PeerIdentity) (string, 
 	q.Set("timestamp", strconv.FormatInt(st.Timestamp, 10))
 	q.Set("signature", st.Signature)
 	q.Set("public_key", st.PublicKey)
+	q.Set("community_signature", st.CommunitySignature)
 	u.RawQuery = q.Encode()
 	resp, err := GetURL(u.String())
 	if err != nil {
@@ -103,7 +113,7 @@ func GetRole(serverURL, communityID string, id *protocol.PeerIdentity) (string, 
 	var out struct {
 		Role string `json:"role"`
 	}
-	json.NewDecoder(resp.Body).Decode(&out)
+	json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&out)
 	if out.Role == "" {
 		out.Role = "member"
 	}

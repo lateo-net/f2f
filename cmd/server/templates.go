@@ -8,11 +8,30 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
+	"f2f/internal/protocol"
 	"f2f/internal/templates"
 	"golang.org/x/time/rate"
 )
+
+const (
+	// templateWriteInterval is the sustained budget for public template writes.
+	// It keeps anonymous clients from turning image validation and storage into
+	// an unbounded request loop without changing any existing limiter constant.
+	templateWriteInterval = time.Second
+	// templateWriteBurst covers the five pictures and one archive in a normal
+	// template upload, plus a small retry margin.
+	templateWriteBurst = 8
+)
+
+// allowTemplateWrite limits template archive uploads and image checks by
+// source address. The check is made before reading either request body.
+func (s *Server) allowTemplateWrite(ip string) bool {
+	return s.allowLimiter(&s.templateWriteLimiter, ip, rate.Every(templateWriteInterval), templateWriteBurst)
+}
 
 // isSafeImage reports a JPEG or PNG the image check may accept.
 func isSafeImage(data []byte) bool {
@@ -44,9 +63,18 @@ func (s *Server) handleImageCheck(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	data, err := io.ReadAll(io.LimitReader(r.Body, 8<<20)) // max 8 MiB
+	if !s.allowTemplateWrite(clientIP(r)) {
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+		return
+	}
+	const maxImageCheckBytes = 8 << 20
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxImageCheckBytes+1))
 	if err != nil {
 		http.Error(w, "read error", http.StatusBadRequest)
+		return
+	}
+	if len(data) > maxImageCheckBytes {
+		http.Error(w, "image too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 	if !isSafeImage(data) {
@@ -103,7 +131,10 @@ func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
 			"reported":  reported,
 		})
 	case http.MethodPost:
-		r.Body = http.MaxBytesReader(w, r.Body, int64(templates.MaxTemplateSize)+8192)
+		if !s.allowTemplateWrite(clientIP(r)) {
+			http.Error(w, "slow down", http.StatusTooManyRequests)
+			return
+		}
 		var req struct {
 			Name          string `json:"name"`
 			HTML          string `json:"html"`
@@ -115,7 +146,7 @@ func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
 			Signature     string `json:"signature"`
 			PublicKey     string `json:"public_key"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
+		if err := decodeCappedJSON(r, int64(templates.MaxTemplateSize)+8192, &req); err != nil || req.Name == "" {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
@@ -139,33 +170,17 @@ func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		// The same id means the same name and the same page, so this save is an
-		// update. A new id is an add. The check happens before the row is written.
-		op := "add"
-		existed, err := s.store.TemplateExists(id)
+		// The row, uploader, preview invalidation, and history entry are one
+		// transaction. The operation is determined inside it, so concurrent
+		// first uploads cannot both be recorded as adds.
+		op, err := s.store.SaveTemplateUpload(id, req.Name, cleanHTML, cleanCSS, req.Author, req.PreferredLang, uploader, time.Now().Unix())
 		if err != nil {
-			log.Printf("template exists %s: %v", id, err)
-		} else if existed {
-			op = "update"
-		}
-		if err := s.store.SaveTemplate(id, req.Name, cleanHTML, cleanCSS, req.Author, req.PreferredLang); err != nil {
 			http.Error(w, "save failed", http.StatusInternalServerError)
 			return
-		}
-		// The first signed peer stays. A later upload does not replace that user.
-		if uploader != "" {
-			if err := s.store.NoteTemplateUploader(id, uploader); err != nil {
-				log.Printf("template uploader %s: %v", id, err)
-			}
-		}
-		// The menu keeps one row. The history tooltip still needs this upload.
-		if err := s.store.NoteTemplateUpload(req.Name, id, op, time.Now().Unix()); err != nil {
-			log.Printf("template history %s: %v", req.Name, err)
 		}
 		// The id can stay the same while the picture changes, so the swatch
 		// is rebuilt now. A failure leaves the theme saved; the daily pass retries.
 		s.refreshTemplatePreview(id)
-		s.forgetThemeCatalog()
 		// The next info or presence reply carries this revision, which is how
 		// connected clients learn that a theme was added or saved again.
 		log.Printf("template %s %s, revision %s", id, op, s.themeCatalogRev())
@@ -212,18 +227,37 @@ func (s *Server) handleTemplateDrop(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "slow down", http.StatusTooManyRequests)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	var req struct {
-		Drop []string `json:"drop"`
+		Drop      []string `json:"drop"`
+		PeerID    string   `json:"peer_id"`
+		Timestamp int64    `json:"timestamp"`
+		Signature string   `json:"signature"`
+		PublicKey string   `json:"public_key"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Drop) == 0 || len(req.Drop) > 32 {
+	if err := decodeCappedJSON(r, 8<<10, &req); err != nil || len(req.Drop) == 0 || len(req.Drop) > 32 {
 		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	// Duplicate cleanup is not an anonymous upload. The signature covers the
+	// exact ordered ID list, so a captured request cannot be repurposed for
+	// another set of deletions. Unsigned template uploads remain supported.
+	pub, sig, keyOK := parsePeerKey(req.PublicKey, req.Signature)
+	payload := "template-drop|" + strings.Join(req.Drop, ",")
+	if !keyOK || !signedPeer(pub, protocol.TemplateScope, req.PeerID, req.Timestamp, []byte(payload), sig) {
+		s.rejectSig(w, r, protocol.TemplateScope)
 		return
 	}
 	list, err := s.store.ListTemplates()
 	if err != nil {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
+	}
+	versions := make(map[string]int64, len(list))
+	for _, row := range list {
+		version, parseErr := strconv.ParseInt(row["version"], 10, 64)
+		if parseErr == nil {
+			versions[row["id"]] = version
+		}
 	}
 	shown, replace := templates.Collapse(list)
 	var deleted []string
@@ -234,21 +268,31 @@ func (s *Server) handleTemplateDrop(w http.ResponseWriter, r *http.Request) {
 		if _, ok := replace[id]; !ok {
 			continue
 		}
-		if err := s.store.DeleteTemplate(id); err != nil {
+		expected, ok := versions[id]
+		if !ok {
 			continue
 		}
-		deleted = append(deleted, id)
+		removed, err := s.store.DeleteTemplateIfVersion(id, expected)
+		if err != nil {
+			continue
+		}
+		if removed {
+			deleted = append(deleted, id)
+		}
 	}
 	for _, row := range shown {
 		id, name := row["id"], row["name"]
 		if !templateDropID(id) || name == "" {
 			continue
 		}
-		if err := s.store.RenameTemplate(id, name); err != nil {
+		expected, ok := versions[id]
+		if !ok {
+			continue
+		}
+		if err := s.store.RenameTemplateIfVersion(id, name, expected); err != nil {
 			log.Printf("template rename %s: %v", id, err)
 		}
 	}
-	s.forgetThemeCatalog()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{"deleted": deleted})
 }
@@ -268,14 +312,19 @@ func (s *Server) handleTemplateGet(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	name, html, css, lang, err := s.store.GetTemplate(id)
+	name, html, css, lang, createdAt, version, err := s.store.GetTemplateVersioned(id)
 	if err != nil {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
 	log.Printf("template %s downloaded by %s", id, clientIP(r))
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{
+	reply := map[string]string{
 		"id": id, "name": name, "html": html, "css": css, "preferred_lang": lang,
-	})
+		"version": strconv.FormatInt(version, 10),
+	}
+	if createdAt > 0 {
+		reply["created_at"] = strconv.FormatInt(createdAt, 10)
+	}
+	json.NewEncoder(w).Encode(reply)
 }

@@ -1,10 +1,11 @@
 package main
 
 import (
-	"encoding/json"
+	"encoding/base64"
 	"log"
 	"net/http"
 	"strconv"
+	"time"
 )
 
 // wallPostSetting is the per-community flag "mod" (members cannot publish) or "all".
@@ -33,27 +34,57 @@ func (s *Server) readWallPost(w http.ResponseWriter, r *http.Request) {
 	cid := q.Get("community_id")
 	peerID := q.Get("peer_id")
 	ts, err := strconv.ParseInt(q.Get("timestamp"), 10, 64)
-	if err != nil || !verifyModSignature(cid, peerID, q.Get("public_key"), q.Get("signature"), ts, "wallpost-read") {
-		s.denyMod(w, r, cid)
+	if err != nil {
+		http.Error(w, "bad timestamp", http.StatusBadRequest)
+		return
+	}
+	pub, sig, ok := parsePeerKey(q.Get("public_key"), q.Get("signature"))
+	if !ok {
+		http.Error(w, "bad public key or signature", http.StatusBadRequest)
+		return
+	}
+	communitySig, err := base64.StdEncoding.DecodeString(q.Get("community_signature"))
+	if err != nil {
+		http.Error(w, "bad community signature", http.StatusBadRequest)
+		return
+	}
+	c, ok := s.authorizeCommunityRead(w, r, cid, peerID, ts, []byte("wallpost-read"), sig, communitySig, pub)
+	if !ok {
 		return
 	}
 	if s.store == nil {
 		http.Error(w, "wall store", http.StatusInternalServerError)
 		return
 	}
+	c.mu.RLock()
+	if reason, status := s.admissionErrorLocked(c, peerID, time.Now().Unix()); status != 0 {
+		c.mu.RUnlock()
+		http.Error(w, reason, status)
+		return
+	}
 	banned, err := s.store.IsWallPosterBanned(cid, peerID)
 	if err != nil {
+		c.mu.RUnlock()
 		http.Error(w, "wall store", http.StatusInternalServerError)
 		return
 	}
 	blocked, err := s.store.ListWallBannedPosters(cid)
 	if err != nil {
+		c.mu.RUnlock()
 		http.Error(w, "wall store", http.StatusInternalServerError)
 		return
 	}
+	modOnly, err := s.store.GetSettingE(wallPostSetting(cid), "all")
+	if err != nil {
+		c.mu.RUnlock()
+		http.Error(w, "wall store", http.StatusInternalServerError)
+		return
+	}
+	creator := s.creatorLocked(c, cid)
+	c.mu.RUnlock()
 	writeHookJSON(w, map[string]any{
-		"mod_only":      s.store.GetSetting(wallPostSetting(cid), "all") == "mod",
-		"creator":       s.creatorPeer(cid),
+		"mod_only":      modOnly == "mod",
+		"creator":       creator,
 		"blocked":       banned,
 		"blocked_peers": blocked,
 	})
@@ -70,8 +101,11 @@ func (s *Server) writeWallPost(w http.ResponseWriter, r *http.Request) {
 		PublicKey   string `json:"public_key"`
 		RestorePeer string `json:"restore_peer"`
 	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil || req.CommunityID == "" {
+	if err := decodeCappedJSON(r, 4096, &req); err != nil || req.CommunityID == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if !s.checkAuthAllowed(w, r, req.CommunityID) {
 		return
 	}
 	if req.RestorePeer != "" {
@@ -79,13 +113,24 @@ func (s *Server) writeWallPost(w http.ResponseWriter, r *http.Request) {
 			s.denyMod(w, r, req.CommunityID)
 			return
 		}
-		if !s.moderatorPolicy(w, req.CommunityID, req.PeerID) {
+		c := s.existingCommunity(req.CommunityID)
+		if c == nil {
+			http.Error(w, "not a current member", http.StatusForbidden)
+			return
+		}
+		c.mu.Lock()
+		if reason, status := s.moderatorPolicyLocked(c, req.CommunityID, req.PeerID); status != 0 {
+			c.mu.Unlock()
+			http.Error(w, reason, status)
 			return
 		}
 		if err := s.store.UnbanWallPoster(req.CommunityID, req.RestorePeer); err != nil {
+			c.mu.Unlock()
 			http.Error(w, "wall store", http.StatusInternalServerError)
 			return
 		}
+		c.mu.Unlock()
+		s.clearFailures(clientIP(r), req.CommunityID)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -97,13 +142,24 @@ func (s *Server) writeWallPost(w http.ResponseWriter, r *http.Request) {
 		s.denyMod(w, r, req.CommunityID)
 		return
 	}
-	if !s.moderatorPolicy(w, req.CommunityID, req.PeerID) {
+	c := s.existingCommunity(req.CommunityID)
+	if c == nil {
+		http.Error(w, "not a current member", http.StatusForbidden)
+		return
+	}
+	c.mu.Lock()
+	if reason, status := s.moderatorPolicyLocked(c, req.CommunityID, req.PeerID); status != 0 {
+		c.mu.Unlock()
+		http.Error(w, reason, status)
 		return
 	}
 	if err := s.store.SetSetting(wallPostSetting(req.CommunityID), mode); err != nil {
+		c.mu.Unlock()
 		http.Error(w, "wall store", http.StatusInternalServerError)
 		return
 	}
+	c.mu.Unlock()
+	s.clearFailures(clientIP(r), req.CommunityID)
 	if mode == "mod" {
 		log.Printf("wall posts restricted %s", hookShort(req.CommunityID))
 	} else {
@@ -112,25 +168,24 @@ func (s *Server) writeWallPost(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// creatorPeer is the current moderator id, from memory or from the database.
+// creatorPeer is the persisted current moderator id. The database is
+// authoritative even when this process has a loaded community: an in-memory
+// creator can be stale after another process transferred the role.
 func (s *Server) creatorPeer(cid string) string {
+	if s.store != nil {
+		id, err := s.store.GetCreator(cid)
+		if err != nil {
+			return ""
+		}
+		return id
+	}
 	s.mu.RLock()
 	c := s.communities[cid]
 	s.mu.RUnlock()
-	if c != nil {
-		c.mu.RLock()
-		id := c.creator
-		c.mu.RUnlock()
-		if id != "" {
-			return id
-		}
-	}
-	if s.store == nil {
+	if c == nil {
 		return ""
 	}
-	id, err := s.store.GetCreator(cid)
-	if err != nil {
-		return ""
-	}
-	return id
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.creator
 }

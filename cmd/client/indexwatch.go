@@ -20,8 +20,9 @@ const indexPollInterval = 16 * time.Minute
 // Size and modification time show a new, edited, or replaced file
 // without hashing its contents.
 type fileStamp struct {
-	size  int64
-	mtime int64
+	size      int64
+	mtime     int64
+	mtimeNano int64 // local nanosecond metadata; zero means an older cached row
 }
 
 // errShareChanged stops the stamp walk once one difference is enough.
@@ -58,14 +59,14 @@ func (c *Client) maybeReindexShared() {
 	if c.indexStop() || c.indexBusy() {
 		return
 	}
+	dirs := c.sharedDirsForIndex()
 	c.mu.RLock()
-	dirs := append([]SharedDir(nil), c.config.SharedDirs...)
 	indexed := make(map[string]fileStamp, len(c.fileIdx))
 	for _, m := range c.fileIdx {
 		if m.Path == "" {
 			continue
 		}
-		indexed[filepath.Clean(m.Path)] = fileStamp{size: m.Size, mtime: m.Mtime}
+		indexed[filepath.Clean(m.Path)] = fileStamp{size: m.Size, mtime: m.Mtime, mtimeNano: m.MtimeNano}
 	}
 	c.mu.RUnlock()
 	for _, sd := range dirs {
@@ -85,29 +86,43 @@ func (c *Client) maybeReindexShared() {
 		}
 		log.Println("shared directory change detected, incremental reindex")
 		c.reindexIncremental()
+		c.pushIndexes()
 		return
 	}
 }
 
 // shareStampChanged reports whether root differs from indexed.
 // indexed is keyed by cleaned absolute path. Hidden names and sensitive
-// names are skipped the same way as the indexer, and no file is opened.
+// names are skipped the same way as the indexer. File contents are not hashed;
+// the no-follow metadata check only validates the opened path. Walk and metadata
+// errors are returned so a failed check cannot look like an unchanged tree.
 // stop aborts the walk and reports no change, so a pause does not start a pass.
 func shareStampChanged(root string, indexed map[string]fileStamp, stop func() bool) (bool, error) {
+	guard, err := files.NewRootGuard(root)
+	if err != nil {
+		return false, err
+	}
 	seen := map[string]bool{}
-	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+	err = filepath.Walk(root, func(path string, info os.FileInfo, walkErr error) error {
 		if stop != nil && stop() {
 			return files.ErrPaused
 		}
-		if err != nil || info == nil || info.IsDir() {
-			if info != nil && info.IsDir() {
-				if strings.HasPrefix(info.Name(), ".") && path != root {
-					return filepath.SkipDir
-				}
-				if skipDir, _ := files.IndexSkip(root, path, info); skipDir {
-					return filepath.SkipDir
-				}
+		if walkErr != nil {
+			return walkErr
+		}
+		if info == nil {
+			return errors.New("index check returned no file info")
+		}
+		if info.IsDir() {
+			if strings.HasPrefix(info.Name(), ".") && path != root {
+				return filepath.SkipDir
 			}
+			if skipDir, _ := files.IndexSkip(root, path, info); skipDir {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			return nil
 		}
 		if strings.HasPrefix(info.Name(), ".") {
@@ -116,14 +131,24 @@ func shareStampChanged(root string, indexed map[string]fileStamp, stop func() bo
 		if _, skipFile := files.IndexSkip(root, path, info); skipFile {
 			return nil
 		}
+		rel, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			return relErr
+		}
+		if _, err := guard.RegularFileInfo(rel); err != nil {
+			return err
+		}
 		key := filepath.Clean(path)
-		seen[key] = true
 		prev, ok := indexed[key]
-		if !ok || prev.size != info.Size() || prev.mtime != info.ModTime().Unix() {
+		if !ok || prev.size != info.Size() || prev.mtime != info.ModTime().Unix() || (prev.mtimeNano != 0 && prev.mtimeNano != info.ModTime().UnixNano()) {
 			return errShareChanged
 		}
+		seen[key] = true
 		return nil
 	})
+	if guardErr := guard.Validate(); guardErr != nil {
+		return false, guardErr
+	}
 	if errors.Is(err, errShareChanged) {
 		return true, nil
 	}

@@ -34,7 +34,7 @@ func TestExcerptUsesMemberGuides(t *testing.T) {
 	if !strings.Contains(share, "Partager des fichiers") || !strings.Contains(share, "Guide utilisateur") {
 		t.Fatalf("share excerpt: %q", share)
 	}
-	if !strings.Contains(share, "Ne plus partager") || !strings.Contains(share, "multi-sources") {
+	if !strings.Contains(share, "Ne plus partager") || !strings.Contains(share, "huit sources") {
 		t.Fatal("the share section should be sent whole")
 	}
 	if strings.Contains(share, "Guide administrateur") || strings.Contains(share, "cert_t") {

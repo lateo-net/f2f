@@ -41,15 +41,19 @@ func (s *Server) handleCommunityHook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	if !s.isCreator(cid, peerID) {
-		http.Error(w, "not moderator", http.StatusForbidden)
+	c := s.existingCommunity(cid)
+	if c == nil {
+		http.Error(w, "not a current member", http.StatusForbidden)
 		return
 	}
-	if s.peerBanned(cid, peerID) {
-		http.Error(w, "banned", http.StatusForbidden)
+	c.mu.Lock()
+	if reason, status := s.moderatorPolicyLocked(c, cid, peerID); status != 0 {
+		c.mu.Unlock()
+		http.Error(w, reason, status)
 		return
 	}
 	if s.store == nil {
+		c.mu.Unlock()
 		http.Error(w, "hook store unavailable", http.StatusInternalServerError)
 		return
 	}
@@ -57,44 +61,57 @@ func (s *Server) handleCommunityHook(w http.ResponseWriter, r *http.Request) {
 	case "enable", "rotate":
 		token, hash, err := newHookToken()
 		if err != nil {
+			c.mu.Unlock()
 			http.Error(w, "hook token", http.StatusInternalServerError)
 			return
 		}
 		if err := s.store.SetHook(cid, hash); err != nil {
+			c.mu.Unlock()
 			http.Error(w, "hook store", http.StatusInternalServerError)
 			return
 		}
+		c.mu.Unlock()
 		log.Printf("hook %s address replaced", hookShort(cid))
 		writeHookJSON(w, map[string]any{"enabled": true, "token": token})
 	case "disable":
 		if err := s.store.ClearHook(cid); err != nil {
+			c.mu.Unlock()
 			http.Error(w, "hook store", http.StatusInternalServerError)
 			return
 		}
+		c.mu.Unlock()
 		log.Printf("hook %s disabled", hookShort(cid))
 		writeHookJSON(w, map[string]any{"enabled": false})
 	case "status":
 		on, err := s.store.HookEnabled(cid)
 		if err != nil {
+			c.mu.Unlock()
 			http.Error(w, "hook store", http.StatusInternalServerError)
 			return
 		}
+		c.mu.Unlock()
 		writeHookJSON(w, map[string]any{"enabled": on})
 	case "pull":
 		on, err := s.store.HookEnabled(cid)
 		if err != nil {
+			c.mu.Unlock()
 			http.Error(w, "hook store", http.StatusInternalServerError)
 			return
 		}
 		events, err := s.store.TakeHooks(cid, 0)
 		if err != nil {
+			c.mu.Unlock()
 			http.Error(w, "hook store", http.StatusInternalServerError)
 			return
 		}
+		c.mu.Unlock()
 		writeHookJSON(w, map[string]any{"enabled": on, "events": events})
 	default:
+		c.mu.Unlock()
 		http.Error(w, "bad request", http.StatusBadRequest)
+		return
 	}
+	s.clearFailures(clientIP(r), cid)
 }
 
 // handleHookIngest accepts a public workflow notice.
@@ -236,12 +253,20 @@ func (s *Server) allowHookEvent(cid string, now time.Time) bool {
 	if s.hookOK == nil {
 		s.hookOK = map[string][]time.Time{}
 	}
-	kept := pruneTimes(s.hookOK[cid], now.Add(-time.Hour))
-	if len(kept) >= hookRatePerHour {
-		s.hookOK[cid] = kept
+	if kept, exists := s.hookOK[cid]; exists {
+		kept = pruneTimes(kept, now.Add(-time.Hour))
+		if len(kept) >= hookRatePerHour {
+			s.hookOK[cid] = kept
+			return false
+		}
+		s.hookOK[cid] = append(kept, now)
+		return true
+	}
+	pruneTimeEntries(s.hookOK, now.Add(-time.Hour))
+	if len(s.hookOK) >= maxHookOKEntries {
 		return false
 	}
-	s.hookOK[cid] = append(kept, now)
+	s.hookOK[cid] = []time.Time{now}
 	return true
 }
 
@@ -250,15 +275,23 @@ func (s *Server) allowHookEvent(cid string, now time.Time) bool {
 func (s *Server) noteHookMiss(ip string, now time.Time) bool {
 	s.hookMu.Lock()
 	defer s.hookMu.Unlock()
-	if s.hookFail == nil || len(s.hookFail) > hookFailMapMax {
+	if s.hookFail == nil {
 		s.hookFail = map[string][]time.Time{}
 	}
-	kept := pruneTimes(s.hookFail[ip], now.Add(-time.Minute))
-	if len(kept) >= hookFailPerMin {
-		s.hookFail[ip] = kept
+	if kept, exists := s.hookFail[ip]; exists {
+		kept = pruneTimes(kept, now.Add(-time.Minute))
+		if len(kept) >= hookFailPerMin {
+			s.hookFail[ip] = kept
+			return false
+		}
+		s.hookFail[ip] = append(kept, now)
+		return true
+	}
+	pruneTimeEntries(s.hookFail, now.Add(-time.Minute))
+	if len(s.hookFail) >= hookFailMapMax {
 		return false
 	}
-	s.hookFail[ip] = append(kept, now)
+	s.hookFail[ip] = []time.Time{now}
 	return true
 }
 
@@ -271,6 +304,19 @@ func pruneTimes(in []time.Time, cut time.Time) []time.Time {
 		}
 	}
 	return kept
+}
+
+// pruneTimeEntries removes only expired timestamp entries and drops empty
+// keys. The caller holds hookMu; live counters are never reset to make room.
+func pruneTimeEntries(entries map[string][]time.Time, cut time.Time) {
+	for key, stamps := range entries {
+		kept := pruneTimes(stamps, cut)
+		if len(kept) == 0 {
+			delete(entries, key)
+			continue
+		}
+		entries[key] = kept
+	}
 }
 
 // hookIgnored reports a JSON object this server chooses not to queue,

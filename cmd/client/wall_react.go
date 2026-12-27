@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -168,6 +169,10 @@ func (c *Client) reactWallMessage(communityID, name string, ts int64) error {
 	if !wallEmojiOK(name) {
 		return errReactionRefused
 	}
+	if err := c.lockWallEdit(communityID); err != nil {
+		return err
+	}
+	defer c.wallFlush.Unlock()
 	c.mu.Lock()
 	if wallReactGap > 0 && time.Since(c.lastWallReact) < wallReactGap {
 		c.mu.Unlock()
@@ -190,9 +195,6 @@ func (c *Client) reactWallMessage(communityID, name string, ts int64) error {
 			c.mu.Unlock()
 			return err
 		}
-		c.wall[communityID][i].Reactions = next
-		c.lastWallReact = time.Now()
-		c.bumpWallRev(communityID)
 		on := false
 		for _, id := range next[name] {
 			if id == c.identity.ID {
@@ -206,7 +208,16 @@ func (c *Client) reactWallMessage(communityID, name string, ts int64) error {
 			Name string `json:"name"`
 			On   bool   `json:"on"`
 		}{ts, name, on})
-		c.enqueueWallJob(communityID, wallJob{Kind: "react", Plain: plain, Rev: c.wallRev[communityID]})
+		// Do not change the visible reaction when the operation cannot be queued.
+		// Otherwise a full queue would make the local view diverge until a restart.
+		rev := c.wallRev[communityID] + 1
+		if !c.enqueueWallJob(communityID, wallJob{Kind: "react", Plain: plain, Rev: rev}) {
+			c.mu.Unlock()
+			return fmt.Errorf("file d'attente du mur pleine")
+		}
+		c.wall[communityID][i].Reactions = next
+		c.lastWallReact = time.Now()
+		c.bumpWallRev(communityID)
 		found = true
 		break
 	}

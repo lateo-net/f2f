@@ -15,18 +15,20 @@ Légende :
 - [x] Isolation stricte par CommunityID
 - [x] Rôles, kick/ban, silence, SQLite
 - [x] Blocklist (bogons + fichier + listes optionnelles)
-- [x] `allow_private` (défaut true, air-gap friendly)
+- [x] `allow_private` (défaut false ; ranges RFC1918 bloqués sauf `allow_private: true`)
+- [x] `allow_loopback` (défaut false ; exception IPv4 loopback pour un test local direct)
+- [x] Ports clients : attribution impossible <= 1024 (minimum 1025, y compris sans plage configurée)
 - [x] Anti-bruteforce progressif + rate-limit par IP
 - [x] Index de recherche : un par client autorisé (`max_clients`, défaut 32), mémoire = moitié de la RAM disponible, 2 req/s par adresse sur `/v1/index`
 - [x] PoW à la création de communauté (26 bits, défi serveur à usage unique, expire en 3 min)
-- [x] Limite de créations par IP (5/jour)
+- [x] Limite de créations par IP (4/jour)
 - [x] `allow_create` (admin peut interdire les créations)
-- [x] Index chiffrés + compressés, TTL serveur 128 h (paramétrable ; aucune expiration côté client). Le serveur redemande l’index sur la présence dans les 8 dernières heures (le client répond au plus toutes les 8 minutes), et toutes les 8 heures si le client présent n’en a pas déposé (après 2 heures plus un décalage d’au plus une heure, pendant 8 minutes ; le client répond au plus toutes les 8 heures). Un pair absent pendant la fenêtre est redemandé à son retour. La demande se tait si la mémoire des index est pleine. `X-F2f-Index-Held` évite le renvoi au démarrage seulement si cette copie est celle du dernier dépôt accepté. Le mur et les signaux ne sont relus que s’ils ont changé.
+- [x] Index chiffrés + compressés, TTL serveur 128 h (paramétrable ; aucune expiration côté client). Le serveur redemande l’index sur la présence dans les 8 dernières heures (le client répond au plus toutes les 8 minutes), et toutes les 8 heures si le client présent n’en a pas déposé (après 2 heures plus un décalage d’au plus une heure, pendant 32 minutes ; le client répond au plus toutes les 8 heures). Un pair absent de cette fenêtre est redemandé à son retour. La demande se tait si la mémoire des index est pleine. `X-F2f-Index-Held` évite le renvoi au démarrage seulement si cette copie est celle du dernier dépôt accepté. Le mur et les signaux ne sont relus que s’ils ont changé.
 - [x] Persistance optionnelle des index (`persist_indexes`, défaut false)
 - [x] Indexes persistants : SQLite en WAL, attente de 5 s sur le verrou, transactions d’écriture immédiates. Une lecture d’index ne fait plus échouer une écriture du mur, d’un webhook ou d’un autre index. Le plafond d’un index par client est vérifié dans la même transaction.
 - [x] Signature obligatoire sur `GET /v1/index`
 - [x] Mur permanent chiffré
-- [x] Limiter les risques de malveillance sur le mur
+- [x] Limiter les risques de malveillance sur le mur : plafonds mémoire (48 Mio / 4 096 enregistrements), chaînes et files de signaux bornés, rate limits
 - [x] Purge automatique des métriques (> 30 jours)
 - [x] Reverse proxy documenté (Nginx air-gap / Caddy Internet)
 - [x] Service systemd (Linux) + rc.d (FreeBSD) + config JSON/env
@@ -36,6 +38,14 @@ Légende :
 - [x] En complément de la logique de blocklist, ajouter une logique de whitelist IP configurable côté serveur
 - [x] Bot Ollama — assistance standard et experte, disponibilité du modèle vérifiée, délais bornés et reprise après indisponibilité.
 - [x] Templates UI globaux — sanitization, validation ZIP, CSS appliqué. Optionnel.
+
+#### Wrapper WSGI
+- [x] Redémarrages pour jeton : réinitialisation après une sonde réussie, y compris après un redémarrage réussi.
+- [x] Corps de requête : cadrage ambigu refusé et lectures incomplètes détectées.
+- [x] Erreurs HTTP du backend : réponses gateway contrôlées.
+- [x] En-têtes internes : `X-F2F-Proxy` non exposé aux visiteurs.
+- [x] Configuration : instantané `Settings` réutilisé pour chaque requête.
+- [x] Tests unitaires Python du wrapper (7 tests).
 
 ### Client
 - [x] Daemon + tray + UI localhost:1337 (token)
@@ -55,6 +65,7 @@ Légende :
 - [x] Avatars (défaut + upload)
 - [x] Rate-limit effectif (global + par pair)
 - [x] Quitter une communauté
+- [x] Adressage IP : endpoints privé/public, priorité au pair privé et fallback public
 - [x] Transfert du rôle de modérateur à un pair en ligne
 - [x] Départ du modérateur : avis sur le mur, rôle repris avec `/claim`. La communauté n’est pas orpheline
 - [x] Pause de l’indexation
@@ -74,28 +85,68 @@ Légende :
 - [x] Documentation (README, docs/, examples/)
 - [x] Licence YOLO
 - [x] Annonce de version, identification des versions custom/sales (non fiable mais mieux que rien) 
+- [x] Mise à jour Git (expérimentale) : vérification et installation automatiques optionnelles
 
 ## À faire — Serveur
 
-- [~] Fonctionnement sur hébergement mutualisé : `examples/shared-hosting/wrapper_wsgi.py` démarre le binaire, le joint par une socket Unix privée et lui transmet l’adresse du visiteur avec un jeton. Derrière ce proxy, `GET /v1/peer-events` répond tout de suite, et le client n’ouvre cette attente que si `GET /v1/info` publie `peer_events_hold`. Certains hébergeurs refusent `PassengerMaxPoolSize`. Reste à vérifier qu’une présence ne part plus en `timeout` et que `POST /v1/index` écrit `index received`. Le client ne relance pas la liste des thèmes tant que la lecture précédente n’est pas revenue.
 - [ ] Script d'assistance à la configuration
-- [ ] Brancher l’analyse périodique des anomalies sur le modèle décisionnel ; elle n’est pas encore implémentée.
-- [ ] Envisager l'utilisation d'un modèle décisionnel Ollama optionnel, dédié à la modération (ex : `d1:3b` / System One) : intégration, évaluation et calibrage avant activation. Le champ `ollama_decision_model` est réservé dans la configuration et visible par `/info llm`.
-- [ ] Envisager l'utilisation d'un modèle type Guard/Guardian dédié à la modération (ex : `granite3-guardian:2b`) : intégration, évaluation et calibrage avant activation. On pourrait ajouter un champ `ollama_guard_model` pour cette configuration.
-- [~] Durcissements du mur : quotas mémoire hors recherche — plafonds généreux sur présence, signal, relais et mur ; le mur est une chaîne d’ajouts (48 Mio / 4 096 enregistrements) et non plus un blob remplaçable ; la file partagée de signalisation et relais garde jusqu’à 32 messages
+- [ ] Modèle décisionnel Ollama : accélérer les évaluations YES/NO existantes de la modération (`handleModerateText` / `GenerateShort`), sans changer leur politique ; définir l’intégration du tag réservé et mesurer le gain avant activation.
+- [ ] Envisager l'utilisation d'un modèle type Guard/Guardian dédié à la modération (ex : `granite3-guardian:2b`) : intégration, évaluation et calibrage avant activation. On pourrait ajouter un champ `ollama_guard_model` pour cette configuration.
+
+### Wrapper WSGI
+
+- [ ] **Proxies de confiance** : ne pas considérer toute adresse RFC1918 comme un proxy de confiance ; définir explicitement les proxies autorisés à fournir `X-Forwarded-For`.
+- [ ] **Arrêt ciblé du backend** : limiter `stop_server()` au processus lancé par le wrapper ou au propriétaire de la socket, au lieu de tuer tous les processus exécutant le binaire.
+- [~] **Intégration hébergement mutualisé** : le wrapper démarre le binaire, utilise une socket Unix privée et transmet l’adresse du visiteur avec un jeton. Documenter le comportement lorsque `PassengerMaxPoolSize` est refusé et le fallback de polling.
+- [ ] **Test Passenger de bout en bout** : valider les validations transverses et les contraintes Passenger sur un hébergeur réel.
+- [ ] **CI Python** : intégrer les tests du wrapper au workflow ForgeJo (le workflow exécute actuellement Go vet et Go test).
+- [?] **Concurrence inter-processus du wrapper WSGI** : synchroniser la lecture/écriture du jeton et de la configuration avec le verrou inter-processus, et revérifier le backend/jeton avant de proxyer une requête.
+
+## À faire — Validations transverses
+
+- [ ] **Présence et `peer-events`** : vérifier qu’une présence ne part pas en `timeout`, que le client n’ouvre l’attente que si `GET /v1/info` publie `peer_events_hold`, et que `GET /v1/peer-events` répond immédiatement dans ce cas.
+- [ ] **Index** : vérifier que `POST /v1/index` aboutit à `index received`.
+- [ ] **Thèmes** : vérifier que le client ne relance pas la liste des thèmes tant que la lecture précédente n’est pas revenue.
 
 ## À faire — Client
 
-- [ ] Adressage IP : passer à un tuple (@ip_lan,@ip_publique), connexion p2p prioritaire par @ip_lan, fallback @ip_publique
-- [ ] Heartbeat : alléger si pas sur LAN
-- [ ] Support IPv6 complet dans les connexions P2P (actuellement blocklist seulement)
+- [~] Interface déconnectée du client : les échecs répétés de `/state` affichent désormais un bandeau explicite dans une page déjà ouverte, distinct d'un serveur distant injoignable. Une page jamais chargée alors que le client est déjà arrêté reste à traiter par un mécanisme externe à ce serveur local.
+- [~] Support IPv6 complet dans les connexions P2P : la sélection des endpoints, les listeners IPv6 et les zones link-local sont implémentés ; reste à valider les cas sans adresse utilisable et l’intégration de bout en bout.
 - [?] Packaging (deb, Homebrew, Windows installer, pkg FreeBSD)
+
+## À faire — Communications et sondages
+
+- [ ] Chat vocal (PM et chatroom) :
+  - [ ] Indicateur visuel lorsqu’un participant est en train de parler.
+  - [ ] Coupe du son distincte pour tous les PM d’un côté et pour la chatroom de l’autre.
+- [~] Sondages de communauté :
+  - [x] Tous les membres peuvent proposer un sondage.
+  - [x] Maximum 2 sondages actifs par membre, sans limite pour le modérateur.
+  - [x] Le créateur du sondage et le modérateur peuvent le supprimer ou l’archiver.
+  - [x] Les sondages archivés sont stockés chiffrés côté serveur et ne sont récupérés par les clients qu’à la demande, par exemple avec un bouton « consulter les archives ».
+  - [x] Options de sondage, vote, changement ou retrait du vote et compteurs de résultats.
+  - [x] Signalements, ignore modérateur et compteur d’éléments actifs dans l’onglet.
+  - [x] Compteurs des onglets publiés dans la présence, sans polling `/count`.
+  - [ ] Validation de bout en bout avec un client et un serveur locaux.
+- [~] Boîte à idées de communauté :
+  - [x] Maximum 2 idées actives par membre, sans limite pour le modérateur.
+  - [x] Les idées peuvent être anonymes (case à cocher).
+  - [x] Champ « titre » facultatif pour les idées, avec première phrase/paragraphe comme titre de repli.
+  - [x] Possibilité de réagir comme sur le Wall, avec changement ou retrait de la reaction.
+  - [x] Modération et archivage identiques à ceux des sondages.
+  - [x] Signalements, ignore modérateur et compteur d’éléments actifs dans l’onglet.
+
+## À faire — Références documentaires
+
+- [ ] Onglet « Références » pour la bibliothèque documentaire de la communauté :
+  - [ ] Le modérateur peut créer des catégories et classer les documents par catégorie.
+  - [ ] Formulaire d’envoi de fichiers bureautiques, rattachés au type « Documents » des transferts.
+  - [ ] Le formulaire d’envoi permet de sélectionner la catégorie du document.
+  - [ ] Les fichiers sont stockés sur le serveur, chiffrés.
 
 ## À faire — Commun / futur
 
-- [ ] Améliorer la gestion de la perte de connexion à Ollama
-- [~] Mécanisme de mise à jour depuis un dépôt git (optionnel, source paramétrable, **expérimental**). **Enregistrer** garde l’adresse et la branche. La vérification automatique est une case décochée par défaut. Son résultat tient en trois lignes : avance ou retard, puis le dernier message de commit local et celui du dépôt distant. **Installer automatiquement** dépend de cette vérification et récupère la branche en avance rapide dans les 24 heures qui suivent un changement du résultat.
-- [~] Backup distribué chiffré (**expérimental**). Offres et demandes en place. Synchronisation et chiffrement à faire.
+- [?] Backup distribué chiffré : l’interface est inactive ; réplication, synchronisation et chiffrement restent à concevoir.
 - [?] Notifications tray plus riches (nouveau message, etc.)
 - [?] Internationaliser les messages d’erreur. Les textes de l’interface sont dans `fr_FR` / `en_US` ; les erreurs renvoyées par le client et le serveur restent en français en dur.
 - [?] Autres langues (après fr_FR / en_US)

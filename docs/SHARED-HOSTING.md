@@ -1,10 +1,11 @@
 # Hébergement mutualisé
 
 Ce guide décrit le déploiement de f2f sur un compte sans `systemd` et sans port public,
-par exemple avec o2switch et Passenger.
+par exemple avec [o2switch](https://www.o2switch.fr/) et [Passenger](https://www.phusionpassenger.com/).
 
-> [!NOTE]
-> Le serveur web reste exposé par l’hébergeur. Le binaire f2f est joint uniquement
+Les configurations et exemples fournis sont **indicatifs et non testés** ; adaptez-les à votre environnement et validez-les avant utilisation.
+
+> **Note :** Le serveur web reste exposé par l’hébergeur. Le binaire f2f est joint uniquement
 > en local, par une socket Unix ou `127.0.0.1`.
 
 ## Sommaire
@@ -53,7 +54,15 @@ f2f-server
 
 ## 1. Installer les fichiers
 
-Depuis le compte de l’hébergement :
+Sur une machine de build, produis le binaire pour l’architecture de l’hébergeur
+(par exemple `linux-amd64` ou `linux-arm64`, voir [BUILD.md](BUILD.md)) :
+
+```bash
+scripts/build.sh linux-amd64
+# ou : scripts/build.sh linux-arm64
+```
+
+Puis, sur le compte d’hébergement, copie les fichiers et le binaire précompilé :
 
 ```bash
 mkdir -p "$HOME/f2f"
@@ -61,18 +70,14 @@ cp examples/shared-hosting/wrapper_wsgi.py \
    examples/shared-hosting/f2f-hosted-server.json \
    examples/shared-hosting/f2f_cron.sh \
    "$HOME/f2f/"
-
-go build \
-  -ldflags="-s -w $(bash scripts/version-ldflags.sh)" \
-  -o "$HOME/f2f/f2f-server" \
-  ./cmd/server
-
+cp /chemin/vers/builds/linux-amd64/f2f-server "$HOME/f2f/f2f-server"
 chmod 711 "$HOME/f2f"
 chmod 700 "$HOME/f2f/f2f_cron.sh" "$HOME/f2f/f2f-server"
 ```
 
-Le binaire doit être compilé sur le système du compte. Un binaire compilé sur
-un autre ordinateur ou sans bit d’exécution ne démarrera pas.
+Go n’est pas nécessaire sur l’hébergeur. Utilise le binaire précompilé pour
+l’OS et l’architecture du compte, copiés depuis une machine de build ou les
+artifacts CI, et vérifie qu’il est exécutable et compatible avec l’hébergeur.
 
 ### Chargeur Passenger
 
@@ -92,8 +97,7 @@ Le chargeur généré exécute `wrapper_wsgi.py` avec un chemin relatif. Cette f
 convient lorsque le répertoire courant Passenger est `~/f2f`. La copie fournie
 construit son chemin depuis `__file__` et ne dépend pas du répertoire courant.
 
-> [!WARNING]
-> Rendre `wrapper_wsgi.py` exécutable ne sert à rien : Passenger l’importe avec
+> **Attention :** Rendre `wrapper_wsgi.py` exécutable ne sert à rien : Passenger l’importe avec
 > `PassengerPython` (`/usr/bin/python3`). Seul `f2f-server` doit être exécutable.
 
 ## 2. Configurer f2f
@@ -112,8 +116,11 @@ Gardez les valeurs suivantes adaptées à l’hébergement mutualisé :
 
 ```json
 "allow_private": false,
+"allow_loopback": false,
 "auto_bluetack_level1": false
 ```
+
+`allow_loopback` doit rester `false` dans cette intégration. Ne l'activez pas avec ce wrapper : il est conçu pour transmettre l'adresse du visiteur et laisser le serveur rejeter les identités loopback non authentifiées.
 
 `auto_bluetack_level1: true` peut retarder l’ouverture de la socket au démarrage
 et provoquer une erreur de délai dans le wrapper.
@@ -138,8 +145,7 @@ Utilisez des chemins commençant par `~/` ou contenant `$HOME`. Un chemin relati
 comme `f2f-server.json` est résolu depuis le répertoire courant de Passenger,
 pas depuis `~/f2f`.
 
-> [!CAUTION]
-> `GO_BIN`, `GO_CONFIG`, `GO_CWD`, `GO_HOST`, `GO_LOG` et `GO_PORT`
+> **Prudence :** `GO_BIN`, `GO_CONFIG`, `GO_CWD`, `GO_HOST`, `GO_LOG` et `GO_PORT`
 > ne sont pas lus par cette intégration. Réglez l’écoute dans `listen`.
 
 Pour diagnostiquer temporairement les requêtes, définissez `F2F_DEBUG=1`,
@@ -180,8 +186,7 @@ Ne changez pas l’ensemble des fichiers à `711`. Les droits recommandés sont 
 | Configuration, journal, base, jeton | `600` |
 | `Passengerfile.json` | `644`, s’il existe |
 
-> [!WARNING]
-> Un dossier `700` provoque souvent `Passenger error #2` avec
+> **Attention :** Un dossier `700` provoque souvent `Passenger error #2` avec
 > `Permission denied (errno=13)`, même si `Passengerfile.json` est absent.
 > Apache ne peut alors pas traverser le chemin.
 
@@ -245,8 +250,7 @@ Une page HTML, un `404` ou une réponse vide sur `/v1/info` indique généraleme
 un mauvais préfixe ou une application mal montée. Lancez le script depuis la
 machine qui rencontre l’échec. Cette sonde ne teste pas l’accès aux ports P2P.
 
-> [!WARNING]
-> Interrompez tout `curl` bloqué sur `/health` et déposez une nouvelle copie du
+> **Attention :** Interrompez tout `curl` bloqué sur `/health` et déposez une nouvelle copie du
 > wrapper avant de retenter. Un ancien wrapper peut lire le corps même quand
 > `Content-Length` est absent ; Passenger ne ferme pas l’entrée d’un `GET`.
 
@@ -259,7 +263,10 @@ pkill -x f2f-server
 ```
 
 Après l’arrêt, la prochaine requête doit démarrer le binaire avec le jeton.
-Deux processus ne peuvent pas utiliser la même socket ou le même port.
+Deux processus ne peuvent pas utiliser la même socket ou le même port. Ne lancez
+pas non plus deux instances actives avec le même `db` : la présence et les
+limites d’admission sont propres à chaque processus (voir
+[INSTALL-SERVER.md](INSTALL-SERVER.md#une-instance-active-par-base)).
 
 ### Comportement derrière le proxy
 
@@ -276,6 +283,12 @@ sont pas lus depuis une connexion extérieure.
 Le jeton n’est jamais enregistré dans les journaux. S’il n’est pas déjà dans
 l’environnement, le wrapper le crée dans `~/f2f/proxy.token` avec le mode `600`.
 Le cron et le processus Passenger doivent pouvoir lire ce fichier.
+
+Le wrapper refuse les requêtes avec `Transfer-Encoding` et les corps
+`POST`, `PUT`, `PATCH` ou `DELETE` sans `Content-Length` (réponse `411`),
+ainsi que les lectures incomplètes. Il ne vide ni ne tronque silencieusement
+une requête. L'en-tête interne `X-F2F-Proxy`, utilisé pour le probe de santé,
+n'est pas transmis au visiteur.
 
 Les limites utiles pour un hébergement mutualisé sont :
 

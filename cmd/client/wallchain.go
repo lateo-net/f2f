@@ -76,6 +76,33 @@ type wallDownload struct {
 	Records []wallRec `json:"records"`
 }
 
+// clearWallStateLocked forgets all transient and policy state for one local
+// wall. The caller holds c.mu and serializes this with wall downloads and edits.
+// Persistent profile history is deliberately separate from this wall state.
+func (c *Client) clearWallStateLocked(id string) {
+	delete(c.wall, id)
+	delete(c.wallLoading, id)
+	delete(c.wallReports, id)
+	delete(c.wallRev, id)
+	delete(c.wallAck, id)
+	delete(c.wallUp, id)
+	delete(c.wallSeen, id)
+	delete(c.wallPushN, id)
+	delete(c.wallSentRev, id)
+	delete(c.wallSentSum, id)
+	delete(c.wallHasOlder, id)
+	delete(c.wallSum, id)
+	delete(c.wallTip, id)
+	delete(c.wallQueue, id)
+	delete(c.wallSeeded, id)
+	delete(c.wallAnnounced, id)
+	delete(c.wallSynced, id)
+	delete(c.wallAuthor, id)
+	delete(c.wallModOnly, id)
+	delete(c.wallBanned, id)
+	delete(c.wallBannedPeers, id)
+}
+
 // enqueueWallJob appends one operation. The caller holds c.mu.
 // At the cap, the job is left unqueued so the caller can retry on a later sync.
 func (c *Client) enqueueWallJob(id string, job wallJob) bool {
@@ -89,16 +116,31 @@ func (c *Client) enqueueWallJob(id string, job wallJob) bool {
 	return true
 }
 
-// pushWall sends the queued wall operations for one community, in order.
-// An empty queue returns without touching the sync dot.
-// Presence runs first, without c.mu, because a write is refused until this key is present.
+// pushWall sends the queued wall operations for one joined community, in order.
+// The lock excludes local edits and community leave for the whole upload.
 func (c *Client) pushWall(communityID, secret string) {
 	if communityID == "" || secret == "" {
 		return
 	}
-	c.sendAllPresence()
 	c.wallFlush.Lock()
 	defer c.wallFlush.Unlock()
+	c.mu.RLock()
+	_, joined := c.communityByID(communityID)
+	c.mu.RUnlock()
+	if !joined {
+		return
+	}
+	c.pushWallHeld(communityID, secret)
+}
+
+// pushWallHeld is pushWall with wallFlush already held by the caller.
+// An empty queue returns without touching the sync dot. Presence runs first,
+// without c.mu, because a write is refused until this key is present.
+func (c *Client) pushWallHeld(communityID, secret string) {
+	if communityID == "" || secret == "" {
+		return
+	}
+	c.sendAllPresence()
 	c.mu.RLock()
 	n := len(c.wallQueue[communityID])
 	server := c.config.ServerURL
@@ -188,6 +230,9 @@ func (c *Client) pushWall(communityID, secret string) {
 // sendWallJob posts one append or drop. action is ok, retry, drop, or stop.
 // The ciphertext and the message text are not logged.
 func (c *Client) sendWallJob(server, cid, secret, prev string, job wallJob) (action, tip, hash string) {
+	if c.identity == nil {
+		return "stop", "", ""
+	}
 	var payload []byte
 	body := map[string]any{
 		"community_id": cid,
@@ -276,12 +321,28 @@ func (c *Client) noteWallRec(id string, plain []byte, hash string) {
 	}
 }
 
-// absorbWall folds the server chain onto the screen.
+// absorbWall folds a server response for a joined community. It is the
+// standalone entry point used by focused tests and other callers; syncWall uses
+// absorbWallHeld while already holding wallSyncMu to avoid recursive locking.
+func (c *Client) absorbWall(communityID, secret string, offset int, out wallDownload) {
+	c.wallSyncMu.Lock()
+	defer c.wallSyncMu.Unlock()
+	c.mu.RLock()
+	_, joined := c.communityByID(communityID)
+	c.mu.RUnlock()
+	if !joined {
+		return
+	}
+	c.absorbWallHeld(communityID, secret, offset, out)
+}
+
+// absorbWallHeld folds the server chain onto the screen. The caller holds
+// wallSyncMu, so leaving cannot interleave with the state update.
 // A pending local line whose author and time are absent from that fold is kept.
 // When the legacy blob is empty, this client's own unsent lines are queued once,
 // in batches, so a lost server copy can be rebuilt without a second copy of lines
 // the chain already has.
-func (c *Client) absorbWall(communityID, secret string, offset int, out wallDownload) {
+func (c *Client) absorbWallHeld(communityID, secret string, offset int, out wallDownload) {
 	var legacy []ChatMsg
 	if out.Legacy != "" {
 		blob, err := base64.StdEncoding.DecodeString(out.Legacy)

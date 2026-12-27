@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"sort"
+	"sync"
 	"time"
 
 	"f2f/internal/files"
@@ -69,22 +70,24 @@ func indexRefreshWait(kind string) time.Duration {
 // starts, including when that upload is later refused, so the heartbeats that
 // repeat the same ask cannot turn it into a loop. Each kind has its own clock.
 // Presence was just accepted on the heartbeat, so this send does not announce it again.
-func (c *Client) noteIndexRefresh(cid, kind string) {
+func (c *Client) noteIndexRefresh(server string, generation uint64, cid, kind string) {
 	if cid == "" || (kind != "1" && kind != "2") {
 		return
 	}
-	key := cid + "|" + kind
+	// The throttle belongs to one server/configuration snapshot. A receipt or
+	// request from another server must never suppress the initial upload there.
+	key := fmt.Sprintf("%d\x00%s\x00%s\x00%s", generation, server, cid, kind)
 	wait := indexRefreshWait(kind)
-	c.indexPushMu.Lock()
+	c.mu.Lock()
 	if c.indexRefreshAt == nil {
 		c.indexRefreshAt = map[string]time.Time{}
 	}
 	if last, ok := c.indexRefreshAt[key]; ok && time.Since(last) < wait {
-		c.indexPushMu.Unlock()
+		c.mu.Unlock()
 		return
 	}
 	c.indexRefreshAt[key] = time.Now()
-	c.indexPushMu.Unlock()
+	c.mu.Unlock()
 	log.Printf("index refresh requested for %s", shortID(cid))
 	go c.pushIndexesFrom(true, cid, nil)
 }
@@ -113,14 +116,15 @@ func (c *Client) readIndexPush() map[string]indexPushRecord {
 	return rec
 }
 
-// markIndexPushed remembers a fingerprint after the server accepted that upload.
-// The write is local only. It does not contain file names.
-func (c *Client) markIndexPushed(cid, sum string) {
-	if cid == "" || sum == "" {
-		return
-	}
-	c.indexPushMu.Lock()
-	defer c.indexPushMu.Unlock()
+// indexPushKey namespaces a receipt by server as well as community. Legacy
+// community-only records are deliberately not used for suppression.
+func indexPushKey(server, cid string) string {
+	return server + "\x00" + cid
+}
+
+// writeIndexPushRecordLocked updates the local receipt file. The caller holds
+// indexPushMu; the record contains fingerprints, not file names.
+func (c *Client) writeIndexPushRecordLocked(key, sum string) {
 	rec := map[string]indexPushRecord{}
 	b, err := os.ReadFile(statePath("f2f-index-push.json"))
 	if err == nil {
@@ -129,7 +133,7 @@ func (c *Client) markIndexPushed(cid, sum string) {
 	if rec == nil {
 		rec = map[string]indexPushRecord{}
 	}
-	rec[cid] = indexPushRecord{Hash: sum, At: time.Now().Unix()}
+	rec[key] = indexPushRecord{Hash: sum, At: time.Now().Unix()}
 	out, err := json.Marshal(rec)
 	if err != nil {
 		return
@@ -137,4 +141,70 @@ func (c *Client) markIndexPushed(cid, sum string) {
 	if err := os.WriteFile(statePath("f2f-index-push.json"), out, 0600); err != nil {
 		log.Printf("save index push: %v", err)
 	}
+}
+
+// markIndexPushed remembers a fingerprint for the currently configured server.
+// It is retained for local callers and tests; asynchronous uploads use the
+// configuration-checked variant below.
+func (c *Client) markIndexPushed(cid, sum string) {
+	if cid == "" || sum == "" {
+		return
+	}
+	c.mu.RLock()
+	server := c.config.ServerURL
+	c.mu.RUnlock()
+	c.markIndexPushedForServer(server, cid, sum)
+}
+
+// markIndexPushedForServer records a fingerprint for one explicit server.
+func (c *Client) markIndexPushedForServer(server, cid, sum string) {
+	if cid == "" || sum == "" {
+		return
+	}
+	c.indexPushMu.Lock()
+	defer c.indexPushMu.Unlock()
+	c.writeIndexPushRecordLocked(indexPushKey(server, cid), sum)
+}
+
+// reserveIndexPost allocates the sequence number and per-community lock for a
+// new index POST. A newer reservation invalidates every older POST.
+func (c *Client) reserveIndexPost(cid string) (uint64, *sync.Mutex) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.indexPostSeq == nil {
+		c.indexPostSeq = make(map[string]uint64)
+	}
+	if c.indexPostLocks == nil {
+		c.indexPostLocks = make(map[string]*sync.Mutex)
+	}
+	seq := c.indexPostSeq[cid] + 1
+	c.indexPostSeq[cid] = seq
+	lock := c.indexPostLocks[cid]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		c.indexPostLocks[cid] = lock
+	}
+	return seq, lock
+}
+
+// indexPostCurrentLocked reports whether a POST still owns the newest sequence
+// and the exact server/community snapshot that scheduled it. The caller holds c.mu.
+func (c *Client) indexPostCurrentLocked(comm CommunityConfig, comms []CommunityConfig, server string, generation, seq uint64) bool {
+	current, joined := c.communityByID(comm.ID)
+	return joined && current == comm && c.indexPostSeq[comm.ID] == seq &&
+		c.communitySnapshotCurrentLocked(comms, server, generation)
+}
+
+// markIndexPushedForConfig records a successful POST only while its sequence
+// and complete configuration snapshot are still current. The per-community POST
+// lock is already held by the caller, so a newer POST cannot overtake the write.
+func (c *Client) markIndexPushedForConfig(comm CommunityConfig, comms []CommunityConfig, server string, generation, seq uint64, sum string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.indexPostCurrentLocked(comm, comms, server, generation, seq) {
+		return
+	}
+	c.indexPushMu.Lock()
+	defer c.indexPushMu.Unlock()
+	c.writeIndexPushRecordLocked(indexPushKey(server, comm.ID), sum)
 }

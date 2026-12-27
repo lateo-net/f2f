@@ -32,6 +32,19 @@ func TestIndexLevelWarnsBeforeFull(t *testing.T) {
 	}
 }
 
+// resetBotResourceCachesForTest prevents one status test from reusing another
+// test's five-second resource and Ollama snapshots.
+func resetBotResourceCachesForTest() {
+	resourceStatusCache.mu.Lock()
+	resourceStatusCache.value = ""
+	resourceStatusCache.updated = time.Time{}
+	resourceStatusCache.mu.Unlock()
+	ollamaStatusCache.mu.Lock()
+	ollamaStatusCache.value = ""
+	ollamaStatusCache.updated = time.Time{}
+	ollamaStatusCache.mu.Unlock()
+}
+
 // TestBotMemorySuggestsPersistWhenHigh checks the reminder shown to the creator
 // when in-memory indexes approach the RAM budget.
 func TestBotMemorySuggestsPersistWhenHigh(t *testing.T) {
@@ -45,10 +58,10 @@ func TestBotMemorySuggestsPersistWhenHigh(t *testing.T) {
 	})
 	s := &Server{indexBytes: 80}
 	got := s.botIndexMemory()
-	if !strings.Contains(got, "Mémoire vive : crit (100 octets restants).") {
-		t.Fatalf("reply should rate RAM and keep the figure for crit only, got %q", got)
+	if !strings.Contains(got, "Mémoire vive disponible : 100 octets") {
+		t.Fatalf("reply should keep the creator-only available-RAM figure, got %q", got)
 	}
-	if !strings.Contains(got, "restants).\nIndex de fichiers : 80 octets en mémoire (8 % de la mémoire utilisée)") {
+	if !strings.Contains(got, "100 octets\nIndex de fichiers : 80 octets en mémoire (8 % de la mémoire utilisée)") {
 		t.Fatalf("reply should give index bytes on the next line, got %q", got)
 	}
 	if !strings.Contains(got, "persist_indexes") {
@@ -98,6 +111,7 @@ func TestBotMemoryReservedToCreator(t *testing.T) {
 // TestBotStatusReportsHostPressure checks load, low disk, and failed services.
 // The reply must not include a path or the raw failure text.
 func TestBotStatusReportsHostPressure(t *testing.T) {
+	resetBotResourceCachesForTest()
 	prevL, prevD := readLoad, readDisk
 	t.Cleanup(func() {
 		readLoad, readDisk = prevL, prevD
@@ -119,13 +133,13 @@ func TestBotStatusReportsHostPressure(t *testing.T) {
 		blockFails: 1,
 	}
 	got := s.handleBotMessage("cid", "bob", "/status", "")
-	for _, want := range []string{"Charge : crit (4.0 sur 2 cœurs).", "Disque : crit (200.0 Mio restants).", "Ollama : en échec", "base de données", "listes de blocage"} {
+	for _, want := range []string{"Charge moyenne : crit (4.0 sur 2 cœurs)", "Disque : crit (98 %)", "Ollama : en échec", "base de données", "listes de blocage"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in %q", want, got)
 		}
 	}
-	if strings.Contains(got, "10.0 Gio") || strings.Contains(got, "%") {
-		t.Fatalf("crit disk should only show what remains, got %q", got)
+	if strings.Contains(got, "10.0 Gio") || strings.Contains(got, "restants") {
+		t.Fatalf("crit disk should show its coarse percentage, not capacity or remaining bytes, got %q", got)
 	}
 	if strings.Contains(got, dir) || strings.Contains(got, "ollama.internal") || strings.Contains(got, "connection refused") {
 		t.Fatalf("status leaked a path or a raw error: %q", got)
@@ -148,16 +162,18 @@ func TestBotStatusReportsHostPressure(t *testing.T) {
 			"cid": {creator: "alice"},
 		},
 	}
+	resetBotResourceCachesForTest()
 	creator := quiet.handleBotMessage("cid", "alice", "/status", "")
-	if !strings.Contains(creator, "Charge : ok") || !strings.Contains(creator, "Disque : ok") || !strings.Contains(creator, "Mémoire vive : ok") || strings.Contains(creator, "restants") {
+	if !strings.Contains(creator, "Charge moyenne : ok") || !strings.Contains(creator, "Disque : ok") || !strings.Contains(creator, "Mémoire vive disponible") || strings.Contains(creator, "restants") {
 		t.Fatalf("quiet host: %q", creator)
 	}
 	readLoad = func() (float64, int, bool) { return 3.5, 2, true }
 	readDisk = func(string) (int64, int64, bool) { return 6 << 30, 40 << 30, true }
 	readAvailableRAM = func() int64 { return 3 << 30 }
 	readTotalRAM = func() int64 { return 16 << 30 }
+	resetBotResourceCachesForTest()
 	warned := quiet.handleBotMessage("cid", "alice", "/status", "")
-	if !strings.Contains(warned, "Charge : warn") || !strings.Contains(warned, "Disque : warn") || !strings.Contains(warned, "Mémoire vive : warn") || strings.Contains(warned, "restants") || strings.Contains(warned, "3.5") {
+	if !strings.Contains(warned, "Charge moyenne : warn") || !strings.Contains(warned, "Disque : warn") || !strings.Contains(warned, "Mémoire vive disponible") || strings.Contains(warned, "restants") {
 		t.Fatalf("warn should stay coarse, got %q", warned)
 	}
 	if !strings.Contains(creator, "Services : aucun échec.") || !strings.Contains(creator, "Mémoire vive") {
@@ -173,7 +189,8 @@ func TestBotStatusReportsHostPressure(t *testing.T) {
 	if strings.Contains(strings.Split(creator, "\n")[0], "Ollama") || !strings.Contains(creator, "\nOllama : désactivé\n") {
 		t.Fatalf("ollama should be its own line: %q", creator)
 	}
-	if member := quiet.handleBotMessage("cid", "bob", "/status", ""); !strings.Contains(member, "Charge : warn") || strings.Contains(member, "Mémoire vive") {
+	resetBotResourceCachesForTest()
+	if member := quiet.handleBotMessage("cid", "bob", "/status", ""); !strings.Contains(member, "Charge moyenne : warn") || strings.Contains(member, "Mémoire vive") {
 		t.Fatalf("member status: %q", member)
 	}
 }
@@ -207,34 +224,50 @@ func TestBotHelpFollowsLanguage(t *testing.T) {
 	if strings.Contains(why, "Diagnostic") {
 		t.Fatalf("a question must not become a diagnostic: %q", why)
 	}
-	s.botMemory["alice"] = []string{"User: secret ancien", "Bot: oui"}
-	s.botMemory["bob"] = []string{"User: reste"}
+	s.botMemory[botStateKey("cid", "alice")] = []string{"User: secret ancien", "Bot: oui"}
+	s.botMemory[botStateKey("cid", "bob")] = []string{"User: reste"}
 	if got := s.handleBotMessage("cid", "alice", "/clear", "fr_FR"); got != "" {
 		t.Fatalf("/clear should not answer: %q", got)
 	}
-	if _, ok := s.botMemory["alice"]; ok {
+	if _, ok := s.botMemory[botStateKey("cid", "alice")]; ok {
 		t.Fatal("/clear should drop this peer's assistant memory")
 	}
-	if len(s.botMemory["bob"]) != 1 || s.botMemory["bob"][0] != "User: reste" {
+	if len(s.botMemory[botStateKey("cid", "bob")]) != 1 || s.botMemory[botStateKey("cid", "bob")][0] != "User: reste" {
 		t.Fatal("/clear should leave another peer's context in place")
 	}
 	// A reply that started before /clear must not rebuild the context.
-	s.botMemory["alice"] = []string{"User: secret ancien"}
-	epoch := s.botEpoch["alice"]
-	s.forgetAssistantContext("alice")
-	if s.keepBotReply("alice", "je m'en souviens", epoch) {
+	s.botMemory[botStateKey("cid", "alice")] = []string{"User: secret ancien"}
+	epoch := s.botEpoch[botStateKey("cid", "alice")]
+	s.forgetAssistantContext("cid", "alice")
+	if s.keepBotReply("cid", "alice", "je m'en souviens", epoch) {
 		t.Fatal("an in-flight reply should not restore a cleared context")
 	}
-	if _, ok := s.botMemory["alice"]; ok {
+	if _, ok := s.botMemory[botStateKey("cid", "alice")]; ok {
 		t.Fatal("the cleared context should stay empty")
 	}
 	next := s.handleBotMessage("cid", "alice", "nouveau sujet", "fr_FR")
 	if strings.Contains(next, "secret") {
 		t.Fatalf("the next reply should not quote the cleared turn: %q", next)
 	}
-	kept := strings.Join(s.botMemory["alice"], "\n")
+	kept := strings.Join(s.botMemory[botStateKey("cid", "alice")], "\n")
 	if strings.Contains(kept, "secret") || strings.Contains(kept, "oui") || !strings.Contains(kept, "nouveau sujet") {
 		t.Fatalf("the next prompt context should be only the new turn, got %q", kept)
+	}
+}
+
+// TestBotContextIsScopedByCommunity verifies that clearing one community's
+// assistant history cannot erase another community's context for the same peer.
+func TestBotContextIsScopedByCommunity(t *testing.T) {
+	s := &Server{}
+	s.rememberUserTurn("cid-a", "alice", "secret")
+	s.rememberUserTurn("cid-b", "alice", "public")
+	s.forgetAssistantContext("cid-a", "alice")
+	if _, ok := s.botMemory[botStateKey("cid-a", "alice")]; ok {
+		t.Fatal("cleared community context was retained")
+	}
+	got := s.botMemory[botStateKey("cid-b", "alice")]
+	if len(got) != 1 || got[0] != "User: public" {
+		t.Fatalf("other community context changed: %v", got)
 	}
 }
 
@@ -266,6 +299,9 @@ func TestIsCreatorUsesStoredRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
+	if err := st.CreateCommunity("cid", "", ""); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.SetCreator("cid", "alice"); err != nil {
 		t.Fatal(err)
 	}
@@ -340,6 +376,9 @@ func TestLeaveOpensClaimAndTransfer(t *testing.T) {
 		carol = "cccccccccccccccc"
 		dave  = "dddddddddddddddd"
 	)
+	if err := st.CreateCommunity(cid, "", ""); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.SetCreator(cid, alice); err != nil {
 		t.Fatal(err)
 	}
@@ -348,11 +387,14 @@ func TestLeaveOpensClaimAndTransfer(t *testing.T) {
 		t.Fatalf("put index ok %v err %v", ok, err)
 	}
 	s := &Server{store: st, communities: map[string]*Community{}}
-	c := s.getOrCreate(cid)
+	c, err := s.loadCommunity(cid)
+	if err != nil {
+		t.Fatal(err)
+	}
 	c.mu.Lock()
-	c.peers[alice] = &PeerInfo{PeerID: alice}
-	c.peers[bob] = &PeerInfo{PeerID: bob}
-	c.peers[dave] = &PeerInfo{PeerID: dave}
+	c.peers[alice] = &PeerInfo{PeerID: alice, LastSeen: time.Now().Unix()}
+	c.peers[bob] = &PeerInfo{PeerID: bob, LastSeen: time.Now().Unix()}
+	c.peers[dave] = &PeerInfo{PeerID: dave, LastSeen: time.Now().Unix()}
 	c.indexes[alice] = []byte("idx")
 	c.banned[carol] = true
 	c.mu.Unlock()
@@ -546,6 +588,20 @@ func TestReadBodyStopsPastMax(t *testing.T) {
 	}
 }
 
+// TestDecodeCappedJSONRejectsUnreadSuffix checks that a valid JSON prefix
+// cannot hide trailing data or push a request past its body limit.
+func TestDecodeCappedJSONRejectsUnreadSuffix(t *testing.T) {
+	var dst map[string]any
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"x":1}garbage`))
+	if err := decodeCappedJSON(req, 1024, &dst); err == nil {
+		t.Fatal("JSON with a trailing suffix was accepted")
+	}
+	req = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"x":1}`+strings.Repeat(" ", 16)))
+	if err := decodeCappedJSON(req, 8, &dst); err == nil {
+		t.Fatal("oversized JSON body was accepted")
+	}
+}
+
 // TestStartupConfigIsLogged checks that startup names the effective settings
 // and does not print the moderation prompt.
 func TestStartupConfigIsLogged(t *testing.T) {
@@ -683,6 +739,12 @@ func TestOllamaWatchNoticesStatusChange(t *testing.T) {
 	}))
 	defer srv.Close()
 	s := &Server{ollama: bot.New(srv.URL, "gemma4:e4b")}
+	// Start from the same healthy state as the production startup path. Without
+	// this probe, a watcher begins with an unknown/down state and has no outage
+	// transition to report when the test server is switched off.
+	if !s.ollama.Healthy() {
+		t.Fatal("fixture Ollama endpoint is not healthy")
+	}
 	prev := ollamaWatchInterval
 	ollamaWatchInterval = 30 * time.Millisecond
 	stop := make(chan struct{})
@@ -759,9 +821,7 @@ func TestWallReloadSpamIsLogged(t *testing.T) {
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	get := func() {
-		req := httptest.NewRequest(http.MethodGet, "/v1/wall?community_id=cid&offset=0&limit=50", nil)
-		req.RemoteAddr = "192.0.2.8:40000"
-		s.handleWall(httptest.NewRecorder(), req)
+		s.noteWallFetch("cid", "192.0.2.8")
 	}
 	get()
 	got := buf.String()

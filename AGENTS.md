@@ -32,3 +32,4 @@ Never commit real secrets, private community data, or production configuration. 
 
 - La protection contre les abus à l'encontre des clients et du serveur est toujours considérée - fais des propositions en ce sens le cas échéant.
 - Chaque fonction doit avoir sa docstring. Toute portion obscure du code (difficilement lisible) doit être explicitée
+- Utilise de préférence la bibliothèque standard quand possible

@@ -1,7 +1,10 @@
 package storage
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
+	"strconv"
 
 	"f2f/internal/protocol"
 )
@@ -151,6 +154,24 @@ func (s *Store) WallTip(cid string) (string, error) {
 	return tip, err
 }
 
+// WallRevision returns a opaque revision of the persisted wall state. The
+// sequence and hidden-count tuple changes for every append and for every
+// visible-to-hidden transition, including changes made by another process.
+// An empty wall has revision zero so existing clients keep their initial state.
+func (s *Store) WallRevision(cid string) (uint64, error) {
+	var maxSeq, count, hidden int64
+	if err := s.db.QueryRow(`SELECT COALESCE(MAX(seq), 0), COUNT(*), COALESCE(SUM(hidden), 0)
+		FROM wall_records WHERE community_id = ?`, cid).Scan(&maxSeq, &count, &hidden); err != nil {
+		return 0, err
+	}
+	if maxSeq == 0 && count == 0 && hidden == 0 {
+		return 0, nil
+	}
+	material := strconv.FormatInt(maxSeq, 10) + ":" + strconv.FormatInt(count, 10) + ":" + strconv.FormatInt(hidden, 10)
+	sum := sha256.Sum256([]byte(material))
+	return binary.BigEndian.Uint64(sum[:8]), nil
+}
+
 // LookupWallRecord reports who wrote a record and whether it is already hidden.
 func (s *Store) LookupWallRecord(cid, hash string) (peer string, hidden, found bool, err error) {
 	var flag int
@@ -176,20 +197,28 @@ func (s *Store) HideWallRecord(cid, hash string) error {
 // still links. A missing community is an empty list and an empty tip.
 // At is the row's created_at. A missing time stays zero.
 func (s *Store) ListWallRecords(cid string) (tip string, recs []WallRecord, err error) {
-	tip, err = s.WallTip(cid)
+	// Read the tip and the visible rows from one immediate transaction. An
+	// append between the two old queries could otherwise pair a new tip with an
+	// older list, which makes clients validate the wrong chain state.
+	tx, err := s.db.Begin()
 	if err != nil {
 		return "", nil, err
 	}
-	rows, err := s.db.Query(`SELECT hash, peer_id, prev, kind, body, created_at FROM wall_records
+	defer tx.Rollback()
+	tip, err = wallTipTx(tx, cid)
+	if err != nil {
+		return "", nil, err
+	}
+	rows, err := tx.Query(`SELECT hash, peer_id, prev, kind, body, created_at FROM wall_records
 		WHERE community_id = ? AND hidden = 0 ORDER BY seq ASC`, cid)
 	if err != nil {
 		return "", nil, err
 	}
-	defer rows.Close()
 	for rows.Next() {
 		var rec WallRecord
 		var at sql.NullInt64
 		if err := rows.Scan(&rec.Hash, &rec.PeerID, &rec.Prev, &rec.Kind, &rec.Body, &at); err != nil {
+			rows.Close()
 			return "", nil, err
 		}
 		if at.Valid {
@@ -197,7 +226,15 @@ func (s *Store) ListWallRecords(cid string) (tip string, recs []WallRecord, err 
 		}
 		recs = append(recs, rec)
 	}
-	return tip, recs, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return "", nil, err
+	}
+	rows.Close()
+	if err := tx.Commit(); err != nil {
+		return "", nil, err
+	}
+	return tip, recs, nil
 }
 
 // LoadWall returns the encrypted wall, or nil when this community has none yet.

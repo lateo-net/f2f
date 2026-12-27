@@ -3,9 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -53,28 +51,260 @@ func (c *Client) saveIndex() error {
 	return os.WriteFile(statePath("f2f-index.json"), b, 0600)
 }
 
+// sharedDirsForIndex returns the shares eligible for indexing. Roots rejected
+// while loading an older configuration stay visible in the configuration file
+// but cannot publish or upload files until they are added again safely.
+func (c *Client) sharedDirsForIndex() []SharedDir {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.sharedDirsForIndexLocked()
+}
+
+// sharedDirsForIndexLocked returns the eligible shares while the caller holds
+// c.mu. Keeping this snapshot helper separate lets search publication use the
+// same configuration snapshot without recursively taking the client lock.
+func (c *Client) sharedDirsForIndexLocked() []SharedDir {
+	dirs := append([]SharedDir(nil), c.config.SharedDirs...)
+	if c.invalidShares == nil {
+		return dirs
+	}
+	kept := dirs[:0]
+	for _, sd := range dirs {
+		if !c.invalidShares[sd.Path] {
+			kept = append(kept, sd)
+		}
+	}
+	return kept
+}
+
+// shareForMeta maps a cached row to its configured share and relative name.
+// The name, path, and community stamp must agree; otherwise a stale or
+// hand-edited row cannot be used as an upload handle.
+func (c *Client) shareForMeta(meta files.FileMeta) (string, string, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.shareForMetaLocked(meta)
+}
+
+// shareForMetaLocked maps a cached row using the current configuration snapshot.
+// The caller holds c.mu; search publication uses this to avoid offering a row
+// after its share or community scope has been removed.
+func (c *Client) shareForMetaLocked(meta files.FileMeta) (string, string, bool) {
+	return shareForMetaInDirs(meta, c.sharedDirsForIndexLocked())
+}
+
+// shareForMetaInDirs maps a row against an explicit share snapshot. It is kept
+// separate from Client so a share-removal transaction can compare the old and
+// new configurations without taking c.mu recursively.
+func shareForMetaInDirs(meta files.FileMeta, dirs []SharedDir) (string, string, bool) {
+	if meta.Path == "" || meta.Name == "" || !filepath.IsAbs(meta.Path) {
+		return "", "", false
+	}
+	if meta.Path != filepath.Clean(meta.Path) || meta.Name != filepath.Clean(meta.Name) {
+		return "", "", false
+	}
+	path := filepath.Clean(meta.Path)
+	name := filepath.Clean(meta.Name)
+	bestLength := -1
+	bestRoot, bestName := "", ""
+	for _, sd := range dirs {
+		if sd.Community != meta.Community || !filepath.IsAbs(sd.Path) {
+			continue
+		}
+		root := filepath.Clean(sd.Path)
+		rel, err := filepath.Rel(root, path)
+		if err != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || rel != name {
+			continue
+		}
+		if len(root) > bestLength {
+			bestLength = len(root)
+			bestRoot, bestName = root, rel
+		}
+	}
+	return bestRoot, bestName, bestRoot != ""
+}
+
+// pathWithinRoot reports whether path is root or one of its descendants. It is
+// used only to invalidate cached rows after a share snapshot changes.
+func pathWithinRoot(root, path string) bool {
+	if root == "" || path == "" {
+		return false
+	}
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
+	if err != nil || filepath.IsAbs(rel) {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+// removedShareRoot reports whether path belonged to a share entry that is no
+// longer present in the current eligible snapshot. The comparison includes the
+// community scope, so changing a root's scope also triggers invalidation.
+func removedShareRoot(before, current []SharedDir, path string) bool {
+	for _, old := range before {
+		stillPresent := false
+		for _, now := range current {
+			if filepath.Clean(old.Path) == filepath.Clean(now.Path) && old.Community == now.Community {
+				stillPresent = true
+				break
+			}
+		}
+		if !stillPresent && pathWithinRoot(old.Path, path) {
+			return true
+		}
+	}
+	return false
+}
+
+// purgeIndexForShareChangeLocked removes cached rows and local search hits that
+// lost their share when before was replaced by the current configuration. Rows
+// still eligible through another share are retained. The caller holds c.mu.
+func (c *Client) purgeIndexForShareChangeLocked(before []SharedDir) {
+	current := c.sharedDirsForIndexLocked()
+	removedNames := make(map[string]bool)
+	removedPaths := make(map[string]bool)
+	changed := false
+	for name, meta := range c.fileIdx {
+		if meta.Path == "" || !removedShareRoot(before, current, meta.Path) {
+			continue
+		}
+		if _, _, eligible := shareForMetaInDirs(meta, current); eligible {
+			continue
+		}
+		delete(c.fileIdx, name)
+		removedNames[name] = true
+		removedPaths[filepath.Clean(meta.Path)] = true
+		changed = true
+	}
+	if changed {
+		c.trigramIdx = make(map[string][]string)
+		for name := range c.fileIdx {
+			c.updateTrigram(name)
+		}
+	}
+	for key, hits := range c.searchResults {
+		kept := hits[:0]
+		for _, hit := range hits {
+			drop := false
+			if hit.Local && hit.Path != "" && removedShareRoot(before, current, hit.Path) {
+				cleanPath := filepath.Clean(hit.Path)
+				drop = removedNames[hit.Name] || removedPaths[cleanPath]
+				if !drop {
+					// A legacy result can outlive its fileIdx row. It is still
+					// removable when no current row has the same name and path.
+					stillIndexed := false
+					for _, meta := range c.fileIdx {
+						if meta.Name == hit.Name && meta.Community == hit.CommunityID && filepath.Clean(meta.Path) == cleanPath {
+							stillIndexed = true
+							break
+						}
+					}
+					drop = !stillIndexed
+				}
+			}
+			if !drop {
+				kept = append(kept, hit)
+			}
+		}
+		c.searchResults[key] = kept
+	}
+}
+
+// validatedShare rechecks a row immediately before it is published or sent.
+// Size and modification time must still match the opened file, so a replaced
+// path cannot reuse an old index row as permission to disclose new contents.
+func (c *Client) validatedShare(meta files.FileMeta) (string, string, bool) {
+	root, rel, ok := c.shareForMeta(meta)
+	if !ok {
+		return "", "", false
+	}
+	info, err := files.RegularFileInfo(root, rel)
+	if err != nil || info.Size() != meta.Size || info.ModTime().Unix() != meta.Mtime {
+		return "", "", false
+	}
+	return root, rel, true
+}
+
+// cachedShareInfo classifies one cached row without changing it. A missing
+// file or a configuration mismatch is stale and can be rebuilt; an I/O or
+// no-follow error is transient and must not be persisted as a filtered cache.
+// The returned info also carries nanosecond metadata for the watcher.
+func (c *Client) cachedShareInfo(meta files.FileMeta) (os.FileInfo, bool, bool) {
+	if meta.Path == "" || meta.Name == "" || !filepath.IsAbs(meta.Path) ||
+		meta.Path != filepath.Clean(meta.Path) || meta.Name != filepath.Clean(meta.Name) {
+		return nil, true, false
+	}
+	root, rel, ok := c.shareForMeta(meta)
+	if !ok {
+		return nil, true, false
+	}
+	info, err := files.RegularFileInfo(root, rel)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, true, false
+		}
+		return nil, true, true
+	}
+	if info.Size() != meta.Size || info.ModTime().Unix() != meta.Mtime {
+		return info, true, false
+	}
+	return info, false, false
+}
+
 // loadIndex restores the local file index from disk.
-// Returns false if the cache is missing or invalid.
+// Returns false if the cache is missing or invalid. A cache with stale rows is
+// filtered only for safe, deterministic cases; transient validation failures
+// leave the original cache untouched and force a rebuild.
 func (c *Client) loadIndex() bool {
 	b, err := os.ReadFile(statePath("f2f-index.json"))
 	if err != nil {
+		c.mu.Lock()
+		c.indexIncomplete = true
+		c.mu.Unlock()
 		return false
 	}
 	var idx map[string]files.FileMeta
-	if err := json.Unmarshal(b, &idx); err != nil {
+	if err := json.Unmarshal(b, &idx); err != nil || idx == nil {
+		c.mu.Lock()
+		c.indexIncomplete = true
+		c.mu.Unlock()
 		return false
 	}
-	// A cache written before this filter can still name a secret file.
-	// Drop those rows and rewrite the cache. The log keeps only the count.
 	dropped := 0
+	invalidPaths := false
+	transient := false
 	for name, meta := range idx {
 		if files.SensitiveMeta(name, meta) {
 			delete(idx, name)
 			dropped++
+			invalidPaths = true
+			continue
 		}
+		if name != meta.Name {
+			delete(idx, name)
+			dropped++
+			invalidPaths = true
+			continue
+		}
+		info, invalid, transientError := c.cachedShareInfo(meta)
+		if invalid {
+			invalidPaths = true
+			if transientError {
+				transient = true
+				// Keep the row in memory, but do not save a filtered cache or
+				// publish the remaining rows as a complete index.
+				continue
+			}
+			delete(idx, name)
+			dropped++
+			continue
+		}
+		meta.MtimeNano = info.ModTime().UnixNano()
+		idx[name] = meta
 	}
 	c.mu.Lock()
 	c.fileIdx = idx
+	c.indexIncomplete = invalidPaths || transient
 	if len(idx) >= trigramThreshold {
 		c.trigramIdx = make(map[string][]string)
 		for name := range idx {
@@ -82,14 +312,16 @@ func (c *Client) loadIndex() bool {
 		}
 	}
 	c.mu.Unlock()
-	if dropped > 0 {
-		log.Printf("local index: dropped %d sensitive name(s)", dropped)
+	if dropped > 0 && !transient {
+		log.Printf("local index: dropped %d stale or sensitive row(s)", dropped)
 		if err := c.saveIndex(); err != nil {
 			log.Printf("save index: %v", err)
 		}
+	} else if transient {
+		log.Printf("local index: validation incomplete; keeping cache for rebuild")
 	}
 	log.Printf("loaded %d files from local index cache", len(idx))
-	return true
+	return !invalidPaths && !transient
 }
 
 // beginIndex marks that an index pass is running.
@@ -132,50 +364,85 @@ func (c *Client) setIndexPaused(on bool) {
 		return
 	}
 	log.Println("index resumed")
-	go c.reindexIncremental()
+	go func() {
+		c.reindexIncremental()
+		c.pushIndexes()
+	}()
 }
 
 // reindexIncremental updates the index only for new, modified, or deleted files.
+// A failed or paused pass is transactional: it keeps the previous index instead
+// of deleting rows merely because a walk or a hash could not be completed.
 func (c *Client) reindexIncremental() {
-	if c.indexStop() {
+	c.reindexIncrementalWithStop(c.indexStop)
+}
+
+// reindexIncrementalWithStop is the incremental pass with an injectable stop
+// check. The production caller uses the user pause; tests use it to stop a walk
+// at a known file without racing a goroutine.
+func (c *Client) reindexIncrementalWithStop(stop func() bool) {
+	c.indexPassMu.Lock()
+	defer c.indexPassMu.Unlock()
+	if stop() {
 		return
 	}
 	c.beginIndex()
 	defer c.endIndex()
+	dirs := c.sharedDirsForIndex()
 	c.mu.RLock()
-	dirs := append([]SharedDir(nil), c.config.SharedDirs...)
 	old := make(map[string]files.FileMeta, len(c.fileIdx))
+	next := make(map[string]files.FileMeta, len(c.fileIdx))
 	for k, v := range c.fileIdx {
 		old[k] = v
+		next[k] = v
 	}
 	c.mu.RUnlock()
 
 	seen := make(map[string]bool)
+	// A relative name identifies one wire-format row. Reject every repeated
+	// name across roots, including the same root configured under two scopes.
+	owners := make(map[string]bool)
 	changed := false
 	paused := false
+	failed := false
 	skipped := 0
 
 	for _, sd := range dirs {
-		if c.indexStop() {
+		if stop() {
 			paused = true
 			break
 		}
-		err := filepath.Walk(sd.Path, func(path string, info os.FileInfo, err error) error {
-			if c.indexStop() {
+		guard, guardErr := files.NewRootGuard(sd.Path)
+		if guardErr != nil {
+			failed = true
+			log.Printf("index %s: %v", sd.Path, guardErr)
+			break
+		}
+		err := filepath.Walk(sd.Path, func(path string, info os.FileInfo, walkErr error) error {
+			if stop() {
 				return files.ErrPaused
 			}
-			if err != nil || info == nil || info.IsDir() {
-				if info != nil && info.IsDir() {
-					if strings.HasPrefix(info.Name(), ".") && path != sd.Path {
-						return filepath.SkipDir
-					}
-					// Not marked seen, so the cleanup below deletes a stale row.
-					// SkipDir also avoids opening the files inside.
-					if skipDir, _ := files.IndexSkip(sd.Path, path, info); skipDir {
-						skipped++
-						return filepath.SkipDir
-					}
+			if walkErr != nil {
+				return walkErr
+			}
+			if info == nil {
+				return errors.New("index walk returned no file info")
+			}
+			if info.IsDir() {
+				if strings.HasPrefix(info.Name(), ".") && path != sd.Path {
+					return filepath.SkipDir
 				}
+				// Not marked seen, so the cleanup below deletes a stale row.
+				// SkipDir also avoids opening the files inside.
+				if skipDir, _ := files.IndexSkip(sd.Path, path, info); skipDir {
+					skipped++
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+				// Do not follow links or open non-regular files during an
+				// incremental pass. Leaving the row unseen removes stale data.
 				return nil
 			}
 			if strings.HasPrefix(info.Name(), ".") {
@@ -185,64 +452,113 @@ func (c *Client) reindexIncremental() {
 				skipped++
 				return nil
 			}
-			rel, _ := filepath.Rel(sd.Path, path)
-			seen[rel] = true
+			rel, relErr := filepath.Rel(sd.Path, path)
+			if relErr != nil {
+				return relErr
+			}
+			if owners[rel] {
+				// The wire format names files by share-relative path. Two roots
+				// or two community scopes cannot silently choose one row.
+				return errors.New("duplicate relative file name")
+			}
+			owners[rel] = true
 			prev, exists := old[rel]
-			if exists && prev.Size == info.Size() && prev.Mtime == info.ModTime().Unix() {
+			if exists && prev.Name == rel && prev.Path == path && prev.Community == sd.Community && prev.Hash != "" && prev.Size == info.Size() && prev.Mtime == info.ModTime().Unix() && (prev.MtimeNano == 0 || prev.MtimeNano == info.ModTime().UnixNano()) {
+				// Revalidate even an unchanged row. An error aborts the pass so a
+				// temporary filesystem problem cannot erase the previous index.
+				currentInfo, infoErr := guard.RegularFileInfo(rel)
+				if infoErr != nil {
+					return infoErr
+				}
+				if !os.SameFile(info, currentInfo) || info.Size() != currentInfo.Size() || info.ModTime().Unix() != currentInfo.ModTime().Unix() {
+					return errors.New("file changed during incremental walk")
+				}
+				seen[rel] = true
+				if prev.MtimeNano == 0 {
+					prev.MtimeNano = info.ModTime().UnixNano()
+					next[rel] = prev
+				}
 				return nil
 			}
-			// hash the single file
-			f, err := os.Open(path)
-			if err != nil {
-				return nil
+			hash, opened, hashErr := guard.HashRegular(rel)
+			if hashErr != nil {
+				return hashErr
 			}
-			h := sha256.New()
-			io.Copy(h, f)
-			f.Close()
+			if !os.SameFile(info, opened) || info.Size() != opened.Size() || info.ModTime().Unix() != opened.ModTime().Unix() {
+				return errors.New("file changed during incremental walk")
+			}
+			seen[rel] = true
 			m := files.FileMeta{
 				Name:      rel,
-				Size:      info.Size(),
-				Mtime:     info.ModTime().Unix(),
-				Hash:      hex.EncodeToString(h.Sum(nil)),
+				Size:      opened.Size(),
+				Mtime:     opened.ModTime().Unix(),
+				MtimeNano: opened.ModTime().UnixNano(),
+				Hash:      hash,
 				Path:      path,
 				Community: sd.Community,
 			}
-			c.mu.Lock()
-			c.fileIdx[rel] = m
-			c.updateTrigram(rel)
-			c.mu.Unlock()
+			next[rel] = m
 			changed = true
 			return nil
 		})
+		if err == nil || errors.Is(err, files.ErrPaused) {
+			if guardErr := guard.Validate(); guardErr != nil {
+				err = guardErr
+			}
+		}
 		if errors.Is(err, files.ErrPaused) {
 			paused = true
 			break
 		}
+		if err != nil {
+			failed = true
+			log.Printf("index %s: %v", sd.Path, err)
+			break
+		}
 	}
 
-	if paused {
-		if changed {
-			c.saveIndex()
-		}
-		if skipped > 0 {
-			log.Printf("index skipped %d sensitive path(s)", skipped)
-		}
-		log.Println("index paused")
+	if failed {
+		c.mu.Lock()
+		c.indexIncomplete = true
+		c.mu.Unlock()
+		log.Println("incremental index pass incomplete; keeping previous index")
 		return
 	}
-
-	c.mu.Lock()
-	for name := range c.fileIdx {
+	if paused {
+		c.mu.Lock()
+		c.indexIncomplete = true
+		c.mu.Unlock()
+		log.Println("incremental index pass paused; keeping previous index")
+		return
+	}
+	for name := range next {
 		if !seen[name] {
-			delete(c.fileIdx, name)
+			delete(next, name)
 			changed = true
 		}
 	}
-	c.mu.Unlock()
 
+	c.mu.Lock()
+	// Recheck after the walk: a pause requested while the last file was being
+	// hashed must not commit a snapshot or make it publishable.
+	if stop() {
+		c.indexIncomplete = true
+		c.mu.Unlock()
+		log.Println("incremental index pass paused; keeping previous index")
+		return
+	}
+	c.fileIdx = next
+	c.indexIncomplete = false
+	c.trigramIdx = make(map[string][]string)
+	for name := range next {
+		c.updateTrigram(name)
+	}
+	c.mu.Unlock()
 	if changed {
 		log.Println("incremental index update")
-		c.saveIndex()
+		if err := c.saveIndex(); err != nil {
+			log.Printf("save index: %v", err)
+		}
 	}
 	if skipped > 0 {
 		log.Printf("index skipped %d sensitive path(s)", skipped)
@@ -252,18 +568,25 @@ func (c *Client) reindexIncremental() {
 // reindex rebuilds the local file index from the shared directories.
 // A pause keeps the previous index: the new scan is discarded until it finishes.
 func (c *Client) reindex() {
+	c.indexPassMu.Lock()
+	defer c.indexPassMu.Unlock()
 	if c.indexStop() {
 		return
 	}
 	c.beginIndex()
 	defer c.endIndex()
-	c.mu.RLock()
-	dirs := append([]SharedDir(nil), c.config.SharedDirs...)
-	c.mu.RUnlock()
+	dirs := c.sharedDirsForIndex()
 
 	if len(dirs) == 0 {
 		c.mu.Lock()
+		if c.indexStop() {
+			c.indexIncomplete = true
+			c.mu.Unlock()
+			log.Println("index pass paused; keeping previous index")
+			return
+		}
 		c.fileIdx = make(map[string]files.FileMeta)
+		c.indexIncomplete = false
 		c.trigramIdx = make(map[string][]string)
 		c.mu.Unlock()
 		c.saveIndex()
@@ -308,7 +631,11 @@ func (c *Client) reindex() {
 	close(results)
 
 	next := make(map[string]files.FileMeta)
+	// A relative name identifies one wire-format row. Reject duplicates even
+	// when the same root is configured under more than one community scope.
+	owners := make(map[string]bool)
 	paused := false
+	failed := false
 	skipped := 0
 	for r := range results {
 		skipped += r.skipped
@@ -317,6 +644,7 @@ func (c *Client) reindex() {
 			continue
 		}
 		if r.err != nil {
+			failed = true
 			log.Printf("index %s: %v", r.path, r.err)
 			continue
 		}
@@ -324,6 +652,12 @@ func (c *Client) reindex() {
 			if files.SensitiveMeta(m.Name, m) {
 				continue
 			}
+			if owners[m.Name] {
+				failed = true
+				log.Printf("index %s: duplicate relative file name %s", r.path, m.Name)
+				continue
+			}
+			owners[m.Name] = true
 			m.Community = r.comm
 			next[m.Name] = m
 		}
@@ -333,11 +667,32 @@ func (c *Client) reindex() {
 		log.Printf("index skipped %d sensitive path(s)", skipped)
 	}
 	if paused {
-		log.Println("index paused")
+		c.mu.Lock()
+		c.indexIncomplete = true
+		c.mu.Unlock()
+		log.Println("index pass paused; keeping previous index")
+		return
+	}
+	if failed {
+		// Never replace a good index with a partial multi-root result. The
+		// next pass will retry the failed share and rebuild the complete set.
+		c.mu.Lock()
+		c.indexIncomplete = true
+		c.mu.Unlock()
+		log.Println("index pass incomplete; keeping previous index")
 		return
 	}
 	c.mu.Lock()
+	// A pause requested while workers were finishing invalidates this snapshot;
+	// keep the last complete index until a later pass finishes.
+	if c.indexStop() {
+		c.indexIncomplete = true
+		c.mu.Unlock()
+		log.Println("index pass paused; keeping previous index")
+		return
+	}
 	c.fileIdx = next
+	c.indexIncomplete = false
 	c.trigramIdx = make(map[string][]string)
 	for name := range next {
 		c.updateTrigram(name)
@@ -390,25 +745,56 @@ func (c *Client) pushIndexesOnce(startup bool) {
 // The caller has already announced presence, or does so itself.
 func (c *Client) pushIndexesFrom(force bool, only string, held map[string]bool) {
 	c.mu.RLock()
+	if c.indexPaused.Load() {
+		c.mu.RUnlock()
+		log.Printf("index not published: indexing is paused")
+		return
+	}
+	if c.indexIncomplete {
+		c.mu.RUnlock()
+		log.Printf("index not published: local snapshot is incomplete")
+		return
+	}
 	server := c.config.ServerURL
+	generation := c.configGeneration
 	comms := append([]CommunityConfig(nil), c.config.Communities...)
-	var metas []files.FileMeta
+	indexed := make([]files.FileMeta, 0, len(c.fileIdx))
 	for _, m := range c.fileIdx {
-		metas = append(metas, m)
+		indexed = append(indexed, m)
 	}
 	c.mu.RUnlock()
+	var metas []files.FileMeta
+	valid := true
+	for _, m := range indexed {
+		if files.SensitiveMeta(m.Name, m) {
+			continue
+		}
+		if _, _, ok := c.validatedShare(m); !ok {
+			// Never publish a partial index after a path stops validating.
+			// Startup rebuilds invalid caches; a later replacement must do the
+			// same instead of replacing the server copy with an empty list.
+			valid = false
+			break
+		}
+		metas = append(metas, m)
+	}
+	if !valid {
+		log.Printf("index not published: a cached file no longer validates")
+		return
+	}
 	pushed := c.readIndexPush()
 	for _, comm := range comms {
 		if comm.ID == "" || (only != "" && comm.ID != only) {
 			continue
 		}
-		list := metasForCommunity(metas, comm)
+		list := metasForCommunity(metas, comm, comms)
 		sum := indexFingerprint(list)
-		if held[comm.ID] && !indexPushDue(pushed[comm.ID], sum) {
+		record := pushed[indexPushKey(server, comm.ID)]
+		if held[comm.ID] && !indexPushDue(record, sum) {
 			log.Printf("index still on server for %s, not pushed", shortID(comm.ID))
 			continue
 		}
-		if !force && !indexPushDue(pushed[comm.ID], sum) {
+		if !force && !indexPushDue(record, sum) {
 			log.Printf("index unchanged for %s, not pushed", shortID(comm.ID))
 			continue
 		}
@@ -416,13 +802,28 @@ func (c *Client) pushIndexesFrom(force bool, only string, held map[string]bool) 
 		if err != nil {
 			continue
 		}
-		go c.postIndex(server, comm.ID, sum, blob)
+		seq, postLock := c.reserveIndexPost(comm.ID)
+		go c.postIndex(server, comm, comms, generation, sum, blob, seq, postLock)
 	}
 }
 
 // postIndex sends one encrypted index and records the fingerprint only on success.
-// The status line is logged without the blob, so a refusal does not reveal file names.
-func (c *Client) postIndex(server, cid, sum string, blob []byte) {
+// Posts for one community are serialized and carry a sequence number, so an older
+// request cannot overwrite a newer snapshot or record its receipt. The status
+// line is logged without the blob, so a refusal does not reveal file names.
+func (c *Client) postIndex(server string, comm CommunityConfig, comms []CommunityConfig, generation uint64, sum string, blob []byte, seq uint64, postLock *sync.Mutex) {
+	if postLock == nil {
+		return
+	}
+	postLock.Lock()
+	defer postLock.Unlock()
+	cid := comm.ID
+	c.mu.RLock()
+	current := c.indexPostCurrentLocked(comm, comms, server, generation, seq)
+	c.mu.RUnlock()
+	if !current {
+		return
+	}
 	ts := time.Now().Unix()
 	b64 := base64.StdEncoding.EncodeToString(blob)
 	sig := c.identity.Sign(cid, c.identity.ID, ts, []byte(b64))
@@ -446,6 +847,12 @@ func (c *Client) postIndex(server, cid, sum string, blob []byte) {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
+	c.mu.RLock()
+	current = c.indexPostCurrentLocked(comm, comms, server, generation, seq)
+	c.mu.RUnlock()
+	if !current {
+		return
+	}
 	started := time.Now()
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -475,7 +882,7 @@ func (c *Client) postIndex(server, cid, sum string, blob []byte) {
 		log.Printf("index push response read: %v", readErr)
 	}
 	debugHTTPf("POST /v1/index community=%s status=%s duration=%s", shortID(cid), resp.Status, duration)
-	c.markIndexPushed(cid, sum)
+	c.markIndexPushedForConfig(comm, comms, server, generation, seq, sum)
 }
 
 // handleIndexPause starts or stops the local file index.
@@ -487,7 +894,7 @@ func (c *Client) handleIndexPause(w http.ResponseWriter, r *http.Request) {
 	var pauseReq struct {
 		Pause bool `json:"pause"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 256)).Decode(&pauseReq); err != nil {
+	if err := decodeJSON(r, 256, &pauseReq); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}

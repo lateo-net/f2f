@@ -219,13 +219,14 @@ func TestListedThemesAreKeptForLater(t *testing.T) {
 	}
 }
 
-// TestListedThemeKeepsACopyThatHasNoDateYet checks a stylesheet stored
-// without the server date is kept, and the date is filled from the list.
-func TestListedThemeKeepsACopyThatHasNoDateYet(t *testing.T) {
+// TestListedThemeRefreshesCopyWithoutRevisionMetadata checks that a local copy
+// without revision metadata is verified instead of being stamped as current.
+func TestListedThemeRefreshesCopyWithoutRevisionMetadata(t *testing.T) {
 	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
 	id := "abcdef0123456789"
-	css := "body { background: #101820; }"
-	if err := storeCachedTemplate(id, "Army", css, ""); err != nil {
+	oldCSS := "body { background: #101820; }"
+	newCSS := "body { background: #203040; }"
+	if err := storeCachedTemplate(id, "Army", oldCSS, ""); err != nil {
 		t.Fatal(err)
 	}
 	fetches := 0
@@ -234,12 +235,14 @@ func TestListedThemeKeepsACopyThatHasNoDateYet(t *testing.T) {
 		case "/v1/templates":
 			json.NewEncoder(w).Encode(map[string]any{
 				"templates": []map[string]string{
-					{"id": id, "name": "Army", "created_at": "8"},
+					{"id": id, "name": "Army", "created_at": "8", "version": "7"},
 				},
 			})
 		case "/v1/template":
 			fetches++
-			json.NewEncoder(w).Encode(map[string]string{"id": id, "name": "Army", "css": css})
+			json.NewEncoder(w).Encode(map[string]string{
+				"id": id, "name": "Army", "css": newCSS, "created_at": "8", "version": "7",
+			})
 		default:
 			http.NotFound(w, r)
 		}
@@ -252,12 +255,112 @@ func TestListedThemeKeepsACopyThatHasNoDateYet(t *testing.T) {
 	if list.Code != http.StatusOK {
 		t.Fatalf("list status %d", list.Code)
 	}
-	if fetches != 0 {
-		t.Fatalf("stylesheet downloads %d", fetches)
+	if fetches != 1 {
+		t.Fatalf("stylesheet downloads %d, want one verification", fetches)
 	}
 	cached, ok := loadCachedTemplate(id)
-	if !ok || cached.CSS != css || cached.CreatedAt != "8" {
+	if !ok || cached.CSS != newCSS || cached.CreatedAt != "8" || cached.Version != "7" {
 		t.Fatalf("cached %+v ok=%v", cached, ok)
+	}
+}
+
+// TestListedThemeSameTimestampVersionChangeDownloads checks that a CSS-only
+// save in the same second cannot leave an older cached stylesheet in use.
+func TestListedThemeSameTimestampVersionChangeDownloads(t *testing.T) {
+	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
+	id := "abcdef0123456789"
+	oldCSS := "body { background: #101820; }"
+	newCSS := "body { background: #203040; }"
+	if err := storeCachedTemplateVersion(id, "Army", oldCSS, "8", "1"); err != nil {
+		t.Fatal(err)
+	}
+	fetches := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/templates":
+			json.NewEncoder(w).Encode(map[string]any{
+				"templates": []map[string]string{
+					{"id": id, "name": "Army", "created_at": "8", "version": "2"},
+				},
+			})
+		case "/v1/template":
+			fetches++
+			json.NewEncoder(w).Encode(map[string]string{
+				"id": id, "name": "Army", "css": newCSS, "created_at": "8", "version": "2",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := &Client{config: Config{ServerURL: srv.URL}}
+	c.rememberListedTemplates(srv.URL, []map[string]string{
+		{"id": id, "name": "Army", "created_at": "8", "version": "2"},
+	})
+	if fetches != 1 {
+		t.Fatalf("stylesheet downloads %d, want one", fetches)
+	}
+	cached, ok := loadCachedTemplate(id)
+	if !ok || cached.CSS != newCSS || cached.CreatedAt != "8" || cached.Version != "2" {
+		t.Fatalf("cached %+v ok=%v", cached, ok)
+	}
+}
+
+// TestActiveThemeSameTimestampVersionChangeDownloads checks the active-theme
+// refresh path as well as the catalog cache path.
+func TestActiveThemeSameTimestampVersionChangeDownloads(t *testing.T) {
+	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
+	id := "abcdef0123456789"
+	oldCSS := "body { background: #101820; }"
+	newCSS := "body { background: #203040; }"
+	if err := storeCachedTemplateVersion(id, "Army", oldCSS, "8", "1"); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/templates":
+			json.NewEncoder(w).Encode(map[string]any{
+				"templates": []map[string]string{
+					{"id": id, "name": "Army", "created_at": "8", "version": "2"},
+				},
+			})
+		case "/v1/template":
+			json.NewEncoder(w).Encode(map[string]string{
+				"id": id, "name": "Army", "css": newCSS, "created_at": "8", "version": "2",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := &Client{config: Config{ServerURL: srv.URL, TemplateID: id}, serverOK: true}
+	c.noteTemplateStamp(id, escapeTemplateCSS(oldCSS))
+	before := c.templateStamp
+	if !c.refreshActiveTemplate() {
+		t.Fatal("active theme refresh failed")
+	}
+	if c.templateStamp == before {
+		t.Fatal("same-date version change did not change the active stylesheet")
+	}
+	cached, ok := loadCachedTemplate(id)
+	if !ok || cached.CSS != newCSS || cached.Version != "2" {
+		t.Fatalf("cached %+v ok=%v", cached, ok)
+	}
+}
+
+// TestRemoteTemplateRejectsMismatchedID checks that a response for another
+// theme cannot be stored under the requested theme id.
+func TestRemoteTemplateRejectsMismatchedID(t *testing.T) {
+	const id = "abcdef0123456789"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]string{"id": "1111111111111111", "css": "body { color: #111111; }"})
+	}))
+	defer srv.Close()
+	c := &Client{}
+	if _, code, err := c.fetchRemoteTemplate(srv.URL, id); err == nil || code != http.StatusOK {
+		t.Fatalf("mismatched response code=%d err=%v", code, err)
 	}
 }
 
@@ -625,5 +728,60 @@ func TestTemplateListWaitsForTheReadAlreadyRunning(t *testing.T) {
 	}
 	if first.Body.String() != second.Body.String() {
 		t.Fatal("the waiting caller should reuse the same list")
+	}
+}
+
+// TestStaleThemeRefreshCannotPublishIntoNewServer checks the generation guard
+// at the final theme publication after a catalog response has arrived.
+func TestStaleThemeRefreshCannotPublishIntoNewServer(t *testing.T) {
+	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
+	started := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/templates" {
+			http.NotFound(w, r)
+			return
+		}
+		close(started)
+		<-release
+		json.NewEncoder(w).Encode(map[string]any{"templates": []map[string]string{}})
+	}))
+	defer srv.Close()
+
+	const id = "abcdef0123456789"
+	c := &Client{config: Config{ServerURL: srv.URL, TemplateID: id}, themeGeneration: 1}
+	c.templateStamp = "original-stamp"
+	done := make(chan bool, 1)
+	go func() {
+		done <- c.refreshActiveTemplateForConfig(srv.URL, 1)
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("theme catalog request did not start")
+	}
+
+	// Simulate the server replacement at the configuration boundary. The
+	// generation guard must reject the response even if a caller bypasses the
+	// normal templateServerMu serialization.
+	c.mu.Lock()
+	c.config.ServerURL = "http://new-server.invalid"
+	c.resetThemeForServerLocked()
+	c.mu.Unlock()
+	close(release)
+	select {
+	case ok := <-done:
+		if ok {
+			t.Fatal("stale theme refresh reported a successful publication")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("stale theme refresh did not finish")
+	}
+	c.mu.RLock()
+	selected := c.config.TemplateID
+	stamp := c.templateStamp
+	c.mu.RUnlock()
+	if selected != id || stamp != "original-stamp" {
+		t.Fatalf("stale theme response changed the new server state: id=%q stamp=%q", selected, stamp)
 	}
 }

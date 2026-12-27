@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -141,31 +142,231 @@ func TestHookQueueKeepsNewest(t *testing.T) {
 	}
 }
 
-// TestMigration11RetriesWhenUploaderExists checks that a database whose
-// templates.uploader column is already present can finish migration 11 again.
+// TestMigration11RetriesWhenUploaderExists checks that a database at version
+// 10 whose templates.uploader column is already present can finish migration
+// 11 again. The recorded version is deliberately 10: starting at 12 would
+// skip the code this test is meant to exercise.
 func TestMigration11RetriesWhenUploaderExists(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "f2f.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY);
+		INSERT INTO schema_migrations (version) VALUES (10);
+		CREATE TABLE communities (id TEXT PRIMARY KEY, creator TEXT, created_at INTEGER);
+		CREATE TABLE templates (
+			id TEXT PRIMARY KEY, name TEXT, html TEXT, css TEXT, author TEXT,
+			preferred_lang TEXT, created_at INTEGER, uploader TEXT NOT NULL DEFAULT ''
+		);`)
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s.Close()
 	has, err := s.tableHasColumn("templates", "uploader")
 	if err != nil || !has {
 		t.Fatalf("uploader column missing: %v %v", has, err)
 	}
-	if _, err := s.db.Exec(`DELETE FROM schema_migrations WHERE version = 11`); err != nil {
-		t.Fatal(err)
+	v, err := s.schemaVersion()
+	if err != nil || v != schemaVersion {
+		t.Fatalf("version %d err %v", v, err)
 	}
-	s.Close()
+}
 
-	again, err := Open(path)
+// TestMigration8RetriesWithOneHistoryColumn checks both possible interrupted
+// states: template_id was added before op, or op was added before template_id.
+func TestMigration8RetriesWithOneHistoryColumn(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		column string
+	}{
+		{name: "id present", column: "template_id TEXT NOT NULL DEFAULT ''"},
+		{name: "op present", column: "op TEXT NOT NULL DEFAULT 'add'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "f2f.db")
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = db.Exec(`
+				CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY);
+				INSERT INTO schema_migrations (version) VALUES (7);
+				CREATE TABLE templates (id TEXT PRIMARY KEY, name TEXT, created_at INTEGER);
+				INSERT INTO templates (id, name, created_at) VALUES ('old', 'asimov', 100);
+				CREATE TABLE template_history (
+					id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+					created_at INTEGER NOT NULL, ` + tc.column + `
+				);
+				INSERT INTO template_history (name, created_at) VALUES ('asimov', 100);`)
+			if err != nil {
+				db.Close()
+				t.Fatal(err)
+			}
+			db.Close()
+
+			s, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			var id, op string
+			if err := s.db.QueryRow(`SELECT template_id, op FROM template_history`).Scan(&id, &op); err != nil {
+				t.Fatal(err)
+			}
+			if id != "old" || op != "add" {
+				t.Fatalf("backfill id=%q op=%q", id, op)
+			}
+		})
+	}
+}
+
+// TestConcurrentOpenMigratesLegacyHistory checks that two opens starting at
+// migration 7 tolerate the same history-column alterations and backfill.
+func TestConcurrentOpenMigratesLegacyHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f2f.db")
+	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer again.Close()
-	v, err := again.schemaVersion()
-	if err != nil || v != schemaVersion {
-		t.Fatalf("version %d err %v", v, err)
+	_, err = db.Exec(`
+		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY);
+		INSERT INTO schema_migrations (version) VALUES (7);
+		CREATE TABLE templates (id TEXT PRIMARY KEY, name TEXT, created_at INTEGER);
+		INSERT INTO templates (id, name, created_at) VALUES ('old', 'asimov', 100);
+		CREATE TABLE template_history (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+			created_at INTEGER NOT NULL
+		);
+		INSERT INTO template_history (name, created_at) VALUES ('asimov', 100);`)
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s, err := Open(path)
+			if err == nil {
+				err = s.Close()
+			}
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("concurrent legacy open: %v", err)
+		}
+	}
+}
+
+// TestConcurrentOpenMigratesOnce checks that two processes opening a fresh
+// database do not race column alterations or schema-version inserts.
+func TestConcurrentOpenMigratesOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f2f.db")
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s, err := Open(path)
+			if err == nil {
+				err = s.Close()
+			}
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("concurrent open: %v", err)
+		}
+	}
+}
+
+// TestMigrationRepairsMarkedIncompleteHistory checks that a version row cannot
+// hide a partially upgraded history table from the current queries.
+func TestMigrationRepairsMarkedIncompleteHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f2f.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY);
+		INSERT INTO schema_migrations (version) VALUES (8);
+		CREATE TABLE communities (id TEXT PRIMARY KEY, creator TEXT, created_at INTEGER);
+		CREATE TABLE templates (id TEXT PRIMARY KEY, name TEXT, created_at INTEGER);
+		INSERT INTO templates (id, name, created_at) VALUES ('old', 'asimov', 100);
+		CREATE TABLE template_history (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+			created_at INTEGER NOT NULL, template_id TEXT NOT NULL DEFAULT ''
+		);
+		INSERT INTO template_history (name, created_at) VALUES ('asimov', 100);`)
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var id, op string
+	if err := s.db.QueryRow(`SELECT template_id, op FROM template_history`).Scan(&id, &op); err != nil {
+		t.Fatalf("marked history was not repaired: %v", err)
+	}
+	if id != "old" || op != "add" {
+		t.Fatalf("repaired history id=%q op=%q", id, op)
+	}
+}
+
+// TestMigrationRepairsMarkedMissingTables checks that a recorded current
+// version does not make a database with missing objects unusable.
+func TestMigrationRepairsMarkedMissingTables(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f2f.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY);
+		INSERT INTO schema_migrations (version) VALUES (13);`)
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM walls`).Scan(&count); err != nil {
+		t.Fatalf("missing walls table was not recreated: %v", err)
+	}
+	if _, err := s.ListTemplates(); err != nil {
+		t.Fatalf("recreated templates table is unusable: %v", err)
 	}
 }
 

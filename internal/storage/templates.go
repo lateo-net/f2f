@@ -15,13 +15,70 @@ import (
 // The author label is kept once it is set. A later save fills it only when
 // that label is empty. The user who uploaded the theme is stored separately.
 func (s *Store) SaveTemplate(id, name, html, css, author, lang string) error {
-	_, err := s.db.Exec(`INSERT INTO templates (id, name, html, css, author, preferred_lang, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, strftime('%s','now'))
+	_, err := s.db.Exec(`INSERT INTO templates (id, name, html, css, author, preferred_lang, created_at, version)
+		VALUES (?, ?, ?, ?, ?, ?, strftime('%s','now'), 1)
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, html=excluded.html, css=excluded.css,
-			created_at=excluded.created_at,
+			preferred_lang=excluded.preferred_lang, created_at=excluded.created_at, version=templates.version+1,
 			author=CASE WHEN templates.author IS NULL OR templates.author = '' THEN excluded.author ELSE templates.author END`,
 		id, name, html, css, author, lang)
 	return err
+}
+
+// SaveTemplateUpload saves one uploaded theme, its uploader, and its history
+// entry in a single transaction. The operation is determined inside that
+// transaction, so concurrent first uploads cannot both be recorded as adds.
+// The preview is invalidated with the save; a later builder must match the
+// current template version before it can install a swatch.
+func (s *Store) SaveTemplateUpload(id, name, html, css, author, lang, uploader string, when int64) (op string, err error) {
+	cleanName := templates.CapitalizeName(name)
+	if !templates.ValidTemplateID(id) || cleanName == "" {
+		return "", fmt.Errorf("template upload")
+	}
+	if uploader != "" && !templateUploaderID(uploader) {
+		return "", fmt.Errorf("uploader")
+	}
+	if when <= 0 {
+		when = time.Now().Unix()
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var exists int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM templates WHERE id = ?`, id).Scan(&exists); err != nil {
+		return "", err
+	}
+	op = "add"
+	if exists != 0 {
+		op = "update"
+	}
+	if _, err := tx.Exec(`INSERT INTO templates
+		(id, name, html, css, author, preferred_lang, created_at, version, uploader)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+		ON CONFLICT(id) DO UPDATE SET name=excluded.name, html=excluded.html, css=excluded.css,
+			preferred_lang=excluded.preferred_lang, created_at=excluded.created_at, version=templates.version+1,
+			author=CASE WHEN templates.author IS NULL OR templates.author = '' THEN excluded.author ELSE templates.author END,
+			uploader=CASE WHEN templates.uploader IS NULL OR templates.uploader = '' THEN excluded.uploader ELSE templates.uploader END`,
+		id, name, html, css, author, lang, when, uploader); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(`DELETE FROM template_previews WHERE template_id = ?`, id); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(`INSERT INTO template_history (name, created_at, template_id, op) VALUES (?, ?, ?, ?)`,
+		cleanName, when, id, op); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(`DELETE FROM template_history WHERE name = ? AND id NOT IN (
+		SELECT id FROM template_history WHERE name = ? ORDER BY created_at DESC, id DESC LIMIT ?
+	)`, cleanName, cleanName, templates.TemplateHistoryCap); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return op, nil
 }
 
 // NoteTemplateUploader records the peer who signed an upload, once.
@@ -44,7 +101,7 @@ func templateUploaderID(peer string) bool {
 // ListTemplates returns metadata for all global templates, newest first.
 // created_at is the unix time of the last accepted save of that row.
 func (s *Store) ListTemplates() ([]map[string]string, error) {
-	rows, err := s.db.Query(`SELECT id, name, author, preferred_lang, created_at, uploader FROM templates ORDER BY created_at DESC`)
+	rows, err := s.db.Query(`SELECT id, name, author, preferred_lang, created_at, uploader, version FROM templates ORDER BY created_at DESC, version DESC, id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -52,14 +109,18 @@ func (s *Store) ListTemplates() ([]map[string]string, error) {
 	var out []map[string]string
 	for rows.Next() {
 		var id, name, author, lang, uploader string
-		var created int64
-		if err := rows.Scan(&id, &name, &author, &lang, &created, &uploader); err != nil {
-			continue
+		var created, version int64
+		if err := rows.Scan(&id, &name, &author, &lang, &created, &uploader, &version); err != nil {
+			return nil, err
 		}
 		out = append(out, map[string]string{
 			"id": id, "name": name, "author": author, "preferred_lang": lang,
 			"created_at": strconv.FormatInt(created, 10), "uploader": uploader,
+			"version": strconv.FormatInt(version, 10),
 		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -88,9 +149,86 @@ func (s *Store) DeleteTemplate(id string) error {
 	return tx.Commit()
 }
 
+// DeleteTemplateIfVersion removes one duplicate only if the row is still the
+// version observed by the caller and another row with the same capitalized
+// name remains. The check and all related deletes share one transaction, so a
+// newer upload cannot be deleted because of a stale catalog snapshot.
+func (s *Store) DeleteTemplateIfVersion(id string, expectedVersion int64) (bool, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var name string
+	err = tx.QueryRow(`SELECT name FROM templates WHERE id = ? AND version = ?`, id, expectedVersion).Scan(&name)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	label := templates.CapitalizeName(name)
+	if label == "" {
+		return false, nil
+	}
+	// Collapse groups names after CapitalizeName, including whitespace and
+	// Unicode case normalization that SQLite lower() does not reproduce. Scan
+	// the other rows in this immediate transaction and use the same grouping
+	// rule before removing a duplicate.
+	rows, err := tx.Query(`SELECT name FROM templates WHERE id != ?`, id)
+	if err != nil {
+		return false, err
+	}
+	foundDuplicate := false
+	for rows.Next() {
+		var otherName string
+		if err := rows.Scan(&otherName); err != nil {
+			rows.Close()
+			return false, err
+		}
+		if templates.CapitalizeName(otherName) == label {
+			foundDuplicate = true
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, err
+	}
+	if err := rows.Close(); err != nil {
+		return false, err
+	}
+	if !foundDuplicate {
+		return false, nil
+	}
+	if _, err := tx.Exec(`DELETE FROM templates WHERE id = ? AND version = ?`, id, expectedVersion); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`DELETE FROM template_previews WHERE template_id = ?`, id); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`DELETE FROM template_reports WHERE template_id = ?`, id); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`DELETE FROM template_history WHERE template_id = ?`, id); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // RenameTemplate stores the capitalized label of a template that is kept.
 func (s *Store) RenameTemplate(id, name string) error {
 	_, err := s.db.Exec(`UPDATE templates SET name = ? WHERE id = ?`, name, id)
+	return err
+}
+
+// RenameTemplateIfVersion renames a row only while it is still the version
+// observed by the catalog snapshot. A stale rename is a no-op.
+func (s *Store) RenameTemplateIfVersion(id, name string, expectedVersion int64) error {
+	_, err := s.db.Exec(`UPDATE templates SET name = ? WHERE id = ? AND version = ?`, name, id, expectedVersion)
 	return err
 }
 
@@ -117,17 +255,38 @@ func (s *Store) NoteTemplateUpload(name, id, op string, when int64) error {
 	if when <= 0 {
 		when = time.Now().Unix()
 	}
-	if _, err := s.db.Exec(`INSERT INTO template_history (name, created_at, template_id, op) VALUES (?, ?, ?, ?)`,
+	// The template row is the owner of the history line. Keeping the check and
+	// insert in one immediate transaction prevents a concurrent DeleteTemplate
+	// from leaving a history row for a theme that no longer exists.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var exists int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM templates WHERE id = ?`, id).Scan(&exists); err != nil {
+		return err
+	}
+	if exists == 0 {
+		return sql.ErrNoRows
+	}
+	if _, err := tx.Exec(`INSERT INTO template_history (name, created_at, template_id, op) VALUES (?, ?, ?, ?)`,
 		name, when, id, op); err != nil {
 		return err
 	}
-	return s.trimTemplateHistory(name)
+	if _, err := tx.Exec(`DELETE FROM template_history WHERE name = ? AND id NOT IN (
+		SELECT id FROM template_history WHERE name = ? ORDER BY created_at DESC, id DESC LIMIT ?
+	)`, name, name, templates.TemplateHistoryCap); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ListTemplateHistory returns uploads, newest first, at most
 // TemplateHistoryCap per capitalized name.
-// A theme that is stored but missing from the history table still yields
-// one add line, so the tooltip is not empty after an upgrade.
+// A stored theme whose name has no history rows still yields one add line, so
+// the tooltip is not empty after an upgrade. A name that already has history
+// is left untouched: adding a trimmed old upload would defeat the cap.
 func (s *Store) ListTemplateHistory() (map[string][]templates.Upload, error) {
 	rows, err := s.db.Query(`SELECT name, template_id, op, created_at FROM template_history ORDER BY created_at DESC, id DESC`)
 	if err != nil {
@@ -136,6 +295,7 @@ func (s *Store) ListTemplateHistory() (map[string][]templates.Upload, error) {
 	defer rows.Close()
 	out := map[string][]templates.Upload{}
 	seen := map[string]bool{}
+	historyNames := map[string]bool{}
 	for rows.Next() {
 		var name, id, op string
 		var created int64
@@ -143,9 +303,15 @@ func (s *Store) ListTemplateHistory() (map[string][]templates.Upload, error) {
 			return nil, err
 		}
 		name = templates.CapitalizeName(name)
-		if name == "" || created <= 0 || !templates.ValidTemplateID(id) {
+		if name == "" || created <= 0 {
 			continue
 		}
+		if !templates.ValidTemplateID(id) {
+			// An unmigrated or damaged row must not hide the current-theme
+			// fallback for this name. Valid history rows still suppress it.
+			continue
+		}
+		historyNames[name] = true
 		if !templates.ValidUploadOp(op) {
 			op = "add"
 		}
@@ -158,7 +324,8 @@ func (s *Store) ListTemplateHistory() (map[string][]templates.Upload, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := s.addCurrentTemplates(out, seen); err != nil {
+	rows.Close()
+	if err := s.addCurrentTemplates(out, seen, historyNames); err != nil {
 		return nil, err
 	}
 	for name, list := range out {
@@ -176,9 +343,11 @@ func (s *Store) ListTemplateHistory() (map[string][]templates.Upload, error) {
 	return out, nil
 }
 
-// addCurrentTemplates appends one add line for each stored theme that has
-// no history row yet. light and dark are skipped.
-func (s *Store) addCurrentTemplates(out map[string][]templates.Upload, seen map[string]bool) error {
+// addCurrentTemplates appends one add line for each stored theme whose name
+// has no history rows at all. light and dark are skipped. The name check is
+// important: an old upload trimmed by the history cap must not be resurrected
+// as a new current-theme line merely because its row was removed.
+func (s *Store) addCurrentTemplates(out map[string][]templates.Upload, seen map[string]bool, historyNames map[string]bool) error {
 	rows, err := s.db.Query(`SELECT id, name, created_at FROM templates WHERE id NOT IN ('light', 'dark')`)
 	if err != nil {
 		return err
@@ -191,7 +360,7 @@ func (s *Store) addCurrentTemplates(out map[string][]templates.Upload, seen map[
 			return err
 		}
 		name = templates.CapitalizeName(name)
-		if name == "" || !created.Valid || created.Int64 <= 0 || !templates.ValidTemplateID(id) || seen[id] {
+		if name == "" || !created.Valid || created.Int64 <= 0 || !templates.ValidTemplateID(id) || seen[id] || historyNames[name] {
 			continue
 		}
 		seen[id] = true
@@ -203,8 +372,8 @@ func (s *Store) addCurrentTemplates(out map[string][]templates.Upload, seen map[
 // seedTemplateHistory copies the current save time of each uploaded theme.
 // light and dark are rewritten at every server start, so they are not uploads.
 // Names are capitalized so "asimov" and "Asimov" share one history.
-func (s *Store) seedTemplateHistory() error {
-	rows, err := s.db.Query(`SELECT name, created_at FROM templates WHERE id NOT IN ('light', 'dark')`)
+func seedTemplateHistory(m *migrationRunner) error {
+	rows, err := m.db.Query(`SELECT name, created_at FROM templates WHERE id NOT IN ('light', 'dark')`)
 	if err != nil {
 		return err
 	}
@@ -237,7 +406,7 @@ func (s *Store) seedTemplateHistory() error {
 		}
 		seen[key] = true
 		// A retry of this migration must not record the same save twice.
-		if _, err := s.db.Exec(`INSERT INTO template_history (name, created_at)
+		if _, err := m.db.Exec(`INSERT INTO template_history (name, created_at)
 			SELECT ?, ? WHERE NOT EXISTS (
 				SELECT 1 FROM template_history WHERE name = ? AND created_at = ?
 			)`, it.name, it.at, it.name, it.at); err != nil {
@@ -250,7 +419,7 @@ func (s *Store) seedTemplateHistory() error {
 			continue
 		}
 		names[it.name] = true
-		if err := s.trimTemplateHistory(it.name); err != nil {
+		if err := m.trimTemplateHistory(it.name); err != nil {
 			return err
 		}
 	}
@@ -260,32 +429,29 @@ func (s *Store) seedTemplateHistory() error {
 // upgradeTemplateHistory adds the template id and the add/update word to a
 // history table created before those columns existed, then fills them from
 // the themes already stored.
-func (s *Store) upgradeTemplateHistory() error {
-	has, err := s.tableHasColumn("template_history", "template_id")
-	if err != nil {
+func upgradeTemplateHistory(m *migrationRunner) error {
+	// Each column is checked independently. Use the same concurrent-alter
+	// tolerant helper as the later migrations: another process may add the
+	// column between the check and this ALTER TABLE.
+	if err := m.addColumnIfMissing("template_history", "template_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
-	if !has {
-		if _, err := s.db.Exec(`ALTER TABLE template_history ADD COLUMN template_id TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
-		}
-		if _, err := s.db.Exec(`ALTER TABLE template_history ADD COLUMN op TEXT NOT NULL DEFAULT 'add'`); err != nil {
-			return err
-		}
+	if err := m.addColumnIfMissing("template_history", "op", "TEXT NOT NULL DEFAULT 'add'"); err != nil {
+		return err
 	}
-	return s.backfillTemplateHistory()
+	return backfillTemplateHistory(m)
 }
 
 // backfillTemplateHistory copies the current theme id onto history rows that
 // only had a time, matching the name and that time. A stored theme with no
 // history row gets one add line.
-func (s *Store) backfillTemplateHistory() error {
+func backfillTemplateHistory(m *migrationRunner) error {
 	type theme struct {
 		id   string
 		name string
 		at   int64
 	}
-	rows, err := s.db.Query(`SELECT id, name, created_at FROM templates WHERE id NOT IN ('light', 'dark')`)
+	rows, err := m.db.Query(`SELECT id, name, created_at FROM templates WHERE id NOT IN ('light', 'dark')`)
 	if err != nil {
 		return err
 	}
@@ -309,7 +475,7 @@ func (s *Store) backfillTemplateHistory() error {
 		return err
 	}
 	rows.Close()
-	hist, err := s.db.Query(`SELECT id, name, template_id, created_at FROM template_history`)
+	hist, err := m.db.Query(`SELECT id, name, template_id, created_at FROM template_history`)
 	if err != nil {
 		return err
 	}
@@ -345,7 +511,7 @@ func (s *Store) backfillTemplateHistory() error {
 		return err
 	}
 	for _, f := range fills {
-		if _, err := s.db.Exec(`UPDATE template_history SET template_id = ?, op = 'add' WHERE id = ?`, f.id, f.rowID); err != nil {
+		if _, err := m.db.Exec(`UPDATE template_history SET template_id = ?, op = 'add' WHERE id = ?`, f.id, f.rowID); err != nil {
 			return err
 		}
 	}
@@ -355,13 +521,13 @@ func (s *Store) backfillTemplateHistory() error {
 		if known[t.id] {
 			continue
 		}
-		if _, err := s.db.Exec(`INSERT INTO template_history (name, created_at, template_id, op) VALUES (?, ?, ?, 'add')`,
+		if _, err := m.db.Exec(`INSERT INTO template_history (name, created_at, template_id, op) VALUES (?, ?, ?, 'add')`,
 			t.name, t.at, t.id); err != nil {
 			return err
 		}
 	}
 	for name := range names {
-		if err := s.trimTemplateHistory(name); err != nil {
+		if err := m.trimTemplateHistory(name); err != nil {
 			return err
 		}
 	}
@@ -369,8 +535,8 @@ func (s *Store) backfillTemplateHistory() error {
 }
 
 // trimTemplateHistory keeps the newest TemplateHistoryCap times of one name.
-func (s *Store) trimTemplateHistory(name string) error {
-	_, err := s.db.Exec(`DELETE FROM template_history WHERE name = ? AND id NOT IN (
+func (m *migrationRunner) trimTemplateHistory(name string) error {
+	_, err := m.db.Exec(`DELETE FROM template_history WHERE name = ? AND id NOT IN (
 		SELECT id FROM template_history WHERE name = ? ORDER BY created_at DESC, id DESC LIMIT ?
 	)`, name, name, templates.TemplateHistoryCap)
 	return err
@@ -380,5 +546,22 @@ func (s *Store) trimTemplateHistory(name string) error {
 func (s *Store) GetTemplate(id string) (name, html, css, lang string, err error) {
 	err = s.db.QueryRow(`SELECT name, html, css, preferred_lang FROM templates WHERE id = ?`, id).
 		Scan(&name, &html, &css, &lang)
+	return
+}
+
+// GetTemplateVersioned returns one stored theme together with the metadata
+// used by clients to detect a later save. The CSS and its revision come from
+// the same query, so a concurrent save cannot pair old CSS with a new version.
+// Null legacy metadata is returned as zero and can be omitted by the caller.
+func (s *Store) GetTemplateVersioned(id string) (name, html, css, lang string, createdAt, version int64, err error) {
+	var created, ver sql.NullInt64
+	err = s.db.QueryRow(`SELECT name, html, css, preferred_lang, created_at, version FROM templates WHERE id = ?`, id).
+		Scan(&name, &html, &css, &lang, &created, &ver)
+	if created.Valid {
+		createdAt = created.Int64
+	}
+	if ver.Valid {
+		version = ver.Int64
+	}
 	return
 }

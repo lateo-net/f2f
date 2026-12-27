@@ -23,6 +23,30 @@ func CommunityID(name, secret string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// validHashID reports whether id is a canonical lowercase SHA-256 hex identifier.
+func validHashID(id string) bool {
+	if len(id) != sha256.Size*2 {
+		return false
+	}
+	decoded, err := hex.DecodeString(id)
+	if err != nil || len(decoded) != sha256.Size {
+		return false
+	}
+	return hex.EncodeToString(decoded) == id
+}
+
+// ValidCommunityID reports whether id is a canonical SHA-256 community identifier.
+// Network boundaries use this check before logging or slicing an identifier.
+func ValidCommunityID(id string) bool {
+	return validHashID(id)
+}
+
+// ValidPeerIDHash reports whether id is a canonical SHA-256 peer identifier.
+// The older ValidPeerID helper remains available for UI prefix matching.
+func ValidPeerIDHash(id string) bool {
+	return validHashID(id)
+}
+
 // PeerIdentity holds a peer's long-term key.
 type PeerIdentity struct {
 	PublicKey  ed25519.PublicKey
@@ -90,15 +114,22 @@ func NewPeerIdentity() (*PeerIdentity, error) {
 // Sign creates a signature over communityID||peerID||timestamp||payload.
 // Sign creates an Ed25519 signature over the canonical message.
 func (p *PeerIdentity) Sign(communityID, peerID string, ts int64, payload []byte) []byte {
+	if p == nil || len(p.PrivateKey) != ed25519.PrivateKeySize {
+		return nil
+	}
 	msg := signatureMessage(communityID, peerID, ts, payload)
 	return ed25519.Sign(p.PrivateKey, msg)
 }
 
-// Verify checks a signature.
 // Verify checks an Ed25519 signature and timestamp freshness.
+// The accepted clock skew is asymmetric: 300 seconds in the past and 60 seconds
+// in the future, matching the preserved protocol constants.
 func Verify(pub ed25519.PublicKey, communityID, peerID string, ts int64, payload, sig []byte) bool {
+	if len(pub) != ed25519.PublicKeySize || len(sig) != ed25519.SignatureSize {
+		return false
+	}
 	if time.Now().Unix()-ts > 300 || ts-time.Now().Unix() > 60 {
-		return false // ±5 min, small clock skew
+		return false // asymmetric freshness: 300 seconds past, 60 seconds future
 	}
 	msg := signatureMessage(communityID, peerID, ts, payload)
 	return ed25519.Verify(pub, msg, sig)

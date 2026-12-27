@@ -42,7 +42,7 @@ func TestWallReactionToggle(t *testing.T) {
 	if err != nil || len(both["smile"]) != 1 || len(both["heart"]) != 1 {
 		t.Fatalf("two members: %v %+v", err, both)
 	}
-	if !strings.Contains(homePage, `data-wall="react-add"`) || !strings.Contains(homePage, "/wall-react") {
+	if !strings.Contains(homePage, `data-reaction="add"`) || !strings.Contains(homePage, "/wall-react") {
 		t.Fatal("wall reaction control is missing")
 	}
 	for _, name := range wallEmojiNames {
@@ -59,6 +59,7 @@ func TestWallReactionCooldown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.config.Communities = []CommunityConfig{{ID: "cid", Name: "community"}}
 	c.wall["cid"] = []ChatMsg{{From: "aaaaaaaaaaaaaaaa", Text: "salut", TS: 10}}
 	prev := wallReactGap
 	wallReactGap = time.Second

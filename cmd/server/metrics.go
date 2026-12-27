@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"log"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -52,24 +54,75 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleServerInfo returns the public server flags a client reads at startup.
+// handleServerInfo returns public server flags. Index-pressure details are
+// included only for a signed, currently admitted creator request; an
+// unauthenticated startup probe never receives them.
 func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	level, pct, _, _ := s.indexUse()
-	json.NewEncoder(w).Encode(map[string]any{
-		"allow_create":         s.allowCreate,
-		"review_reported":      s.reviewReported,
-		"filter_words":         s.filterWords,
-		"index_memory":         level,
-		"index_memory_percent": pct,
-		"ollama":               s.ollama.Enabled(),
-		"ollama_up":            s.ollama.Up(),
-		"ollama_expert":        s.ollamaExpert != nil && s.ollamaExpert.Enabled(),
-		"terms_sha256":         s.termsHash,
-		"client_ports":         s.clientPorts.Pairs(),
-		"themes_rev":           s.themeCatalogRev(),
-		"peer_events_hold":     s.peerEventsHold(),
-	})
+	info := map[string]any{
+		"allow_create":     s.allowCreate,
+		"review_reported":  s.reviewReported,
+		"filter_words":     s.filterWords,
+		"ollama":           s.ollama.Enabled(),
+		"ollama_up":        s.ollama.Up(),
+		"ollama_expert":    s.ollamaExpert != nil && s.ollamaExpert.Enabled(),
+		"terms_sha256":     s.termsHash,
+		"client_ports":     s.clientPorts.Pairs(),
+		"themes_rev":       s.themeCatalogRev(),
+		"peer_events_hold": s.peerEventsHold(),
+	}
+	q := r.URL.Query()
+	authFields := []string{"community_id", "peer_id", "timestamp", "signature", "public_key", "community_signature"}
+	authenticated := false
+	for _, field := range authFields {
+		if q.Get(field) != "" {
+			authenticated = true
+			break
+		}
+	}
+	if authenticated {
+		cid := q.Get("community_id")
+		peerID := q.Get("peer_id")
+		ts, err := strconv.ParseInt(q.Get("timestamp"), 10, 64)
+		if err != nil || cid == "" || peerID == "" || q.Get("signature") == "" || q.Get("public_key") == "" || q.Get("community_signature") == "" {
+			http.Error(w, "missing or invalid info credentials", http.StatusBadRequest)
+			return
+		}
+		pub, sig, ok := parsePeerKey(q.Get("public_key"), q.Get("signature"))
+		if !ok {
+			http.Error(w, "bad public key or signature", http.StatusBadRequest)
+			return
+		}
+		communitySig, err := base64.StdEncoding.DecodeString(q.Get("community_signature"))
+		if err != nil {
+			http.Error(w, "bad community signature", http.StatusBadRequest)
+			return
+		}
+		c, ok := s.authorizeCommunityRead(w, r, cid, peerID, ts, []byte("info"), sig, communitySig, pub)
+		if !ok {
+			return
+		}
+		c.mu.RLock()
+		if reason, status := s.admissionErrorLocked(c, peerID, time.Now().Unix()); status != 0 {
+			c.mu.RUnlock()
+			http.Error(w, reason, status)
+			return
+		}
+		if s.creatorLocked(c, cid) != peerID {
+			c.mu.RUnlock()
+			http.Error(w, "creator only", http.StatusForbidden)
+			return
+		}
+		c.mu.RUnlock()
+		info["index_memory"] = level
+		info["index_memory_percent"] = pct
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(info)
 }
 
 // handleAlert returns the last operational alert.
@@ -95,7 +148,7 @@ func (s *Server) handleBlocklistUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Println("manual blocklist update requested")
-	s.reloadBlocklists(s.blockFile, s.blockExtra, s.blockAuto, s.allowPrivate)
+	s.reloadBlocklists(s.blockFile, s.blockExtra, s.blockAuto, s.allowPrivate, s.allowLoopback)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{
 		"status": "reloaded",

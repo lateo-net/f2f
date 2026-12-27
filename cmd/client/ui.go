@@ -22,8 +22,11 @@ import (
 // probeServer records whether the configured server answers /v1/info.
 // The wait is serverHTTPTimeout, so a slow public reply still counts as up.
 func (c *Client) probeServer() {
+	c.serverConfigMu.Lock()
+	defer c.serverConfigMu.Unlock()
 	c.mu.RLock()
 	raw := strings.TrimRight(c.config.ServerURL, "/")
+	themeGeneration := c.themeGeneration
 	c.mu.RUnlock()
 
 	ok := false
@@ -46,19 +49,17 @@ func (c *Client) probeServer() {
 		ok = resp.StatusCode >= 200 && resp.StatusCode < 300
 		if ok {
 			var info struct {
-				ReviewReported     bool    `json:"review_reported"`
-				IndexMemory        string  `json:"index_memory"`
-				IndexMemoryPercent int     `json:"index_memory_percent"`
-				Ollama             bool    `json:"ollama"`
-				OllamaUp           bool    `json:"ollama_up"`
-				OllamaExpert       bool    `json:"ollama_expert"`
-				TermsSHA256        string  `json:"terms_sha256"`
-				FilterWords        *bool   `json:"filter_words"`
-				ClientPorts        [][]int `json:"client_ports"`
-				ThemesRev          string  `json:"themes_rev"`
-				PeerEventsHold     bool    `json:"peer_events_hold"`
+				ReviewReported bool    `json:"review_reported"`
+				Ollama         bool    `json:"ollama"`
+				OllamaUp       bool    `json:"ollama_up"`
+				OllamaExpert   bool    `json:"ollama_expert"`
+				TermsSHA256    string  `json:"terms_sha256"`
+				FilterWords    *bool   `json:"filter_words"`
+				ClientPorts    [][]int `json:"client_ports"`
+				ThemesRev      string  `json:"themes_rev"`
+				PeerEventsHold bool    `json:"peer_events_hold"`
 			}
-			decodeErr := json.NewDecoder(resp.Body).Decode(&info)
+			decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&info)
 			review = info.ReviewReported
 			// A missing key is an older server: filtering stays on.
 			// A present false is the admin switch. A failed probe leaves the previous value.
@@ -67,8 +68,6 @@ func (c *Client) probeServer() {
 				words = *info.FilterWords
 			}
 			c.mu.Lock()
-			c.indexMemory = info.IndexMemory
-			c.indexMemoryPct = info.IndexMemoryPercent
 			c.ollamaOn = info.Ollama
 			c.ollamaUp = info.OllamaUp
 			c.ollamaExpert = info.OllamaExpert
@@ -77,7 +76,7 @@ func (c *Client) probeServer() {
 			// A body that did not decode leaves the previous port ranges in place.
 			if decodeErr == nil {
 				c.noteClientPorts(info.ClientPorts)
-				c.noteThemeRev(info.ThemesRev)
+				c.noteThemeRevForConfig(info.ThemesRev, raw, themeGeneration)
 				c.notePeerEventsHold(info.PeerEventsHold)
 			}
 			latency = time.Since(started)
@@ -99,6 +98,13 @@ func (c *Client) probeServer() {
 	c.serverLatency = latency
 	c.reviewReported = review
 	c.serverLink = raw
+	if !ok {
+		// A failed probe invalidates new automatic dials, but does not close
+		// already established direct sessions.
+		for communityID := range c.peerListOK {
+			c.peerListOK[communityID] = false
+		}
+	}
 	c.mu.Unlock()
 	debugHTTPf("GET /v1/info %s status=%q duration=%s detail=%q", linkServer(raw), probeStatus, latency.Round(time.Millisecond), detail)
 	if ev := linkEvent(wasChecked, wasOK, ok, wasServer, raw); ev != "" {
@@ -148,27 +154,48 @@ func linkServer(raw string) string {
 }
 
 // refreshModerator records, for each joined community, whether this client is the creator.
-// Only a creator is told when the server's index memory is running low.
+// Only a creator is told when the server's index memory is running low. The
+// detailed value comes from a separately signed info request, never from the
+// public startup probe.
 func (c *Client) refreshModerator() {
 	c.mu.RLock()
 	comms := append([]CommunityConfig(nil), c.config.Communities...)
-	server := strings.TrimRight(c.config.ServerURL, "/")
+	server := c.config.ServerURL
+	generation := c.configGeneration
 	c.mu.RUnlock()
 	mod := false
 	creators := map[string]bool{}
+	memoryLevel := ""
+	memoryPct := 0
+	memoryFound := false
 	for _, comm := range comms {
 		if comm.ID == "" {
 			continue
 		}
-		role, err := client.GetRole(server, comm.ID, c.identity)
+		role, err := client.GetRole(server, comm.ID, c.identity, comm.Secret)
 		if err == nil && role == "creator" {
 			creators[comm.ID] = true
 			mod = true
+			if !memoryFound {
+				level, pct, memoryErr := client.GetIndexMemory(server, comm.ID, c.identity, comm.Secret)
+				if memoryErr == nil && level != "" {
+					memoryLevel, memoryPct = level, pct
+					memoryFound = true
+				}
+			}
 		}
 	}
 	c.mu.Lock()
+	if !c.communitySnapshotCurrentLocked(comms, server, generation) {
+		// The role and memory responses belong to an older configuration. Do
+		// not replace role state after a leave/rejoin or install a partial map.
+		c.mu.Unlock()
+		return
+	}
 	c.moderator = mod
 	c.creatorOf = creators
+	c.indexMemory = memoryLevel
+	c.indexMemoryPct = memoryPct
 	c.mu.Unlock()
 }
 
@@ -209,7 +236,6 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		comms = append(comms, map[string]any{
 			"name":    comm.Name,
 			"id":      comm.ID,
-			"secret":  comm.Secret,
 			"creator": c.creatorOf[comm.ID],
 		})
 	}
@@ -225,14 +251,17 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 			if p.PeerID == c.identity.ID {
 				continue
 			}
-			_, conn := c.conns[p.PeerID]
+			sec := c.conns[p.PeerID]
+			direct := sec != nil && c.linkCommunity[p.PeerID] == cid && !c.relayModeFor(p.PeerID, cid)
 			out = append(out, map[string]any{
-				"peer_id":   p.PeerID,
-				"endpoint":  p.Endpoint,
-				"last_seen": p.LastSeen,
-				"connected": conn,
-				"relay":     c.relayMode[p.PeerID],
-				"name":      p.Name,
+				"peer_id":         p.PeerID,
+				"endpoint":        p.Endpoint,
+				"public_endpoint": p.PublicEndpoint,
+				"public_ip":       p.PublicIP,
+				"last_seen":       p.LastSeen,
+				"connected":       direct,
+				"relay":           c.relayModeFor(p.PeerID, cid) && !direct,
+				"name":            p.Name,
 			})
 		}
 		peers[cid] = out
@@ -312,6 +341,7 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"chat":                 chat,
 		"pm":                   pm,
 		"wall":                 wall,
+		"community_items":      c.communityItemState(),
 		"wall_loading":         c.wallLoading,
 		"wall_sync":            c.wallLinkState(),
 		"wall_older":           c.wallOlderState(),
@@ -412,8 +442,18 @@ func (c *Client) handleSetServer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "adresse manquante", http.StatusBadRequest)
 		return
 	}
+	c.serverConfigMu.Lock()
+	defer c.serverConfigMu.Unlock()
+	c.templateServerMu.Lock()
+	defer c.templateServerMu.Unlock()
 	c.mu.Lock()
-	c.config.ServerURL = strings.TrimRight(strings.TrimSpace(req.URL), "/")
+	server := strings.TrimRight(strings.TrimSpace(req.URL), "/")
+	if c.config.ServerURL != server {
+		c.config.ServerURL = server
+		c.configGeneration++
+		c.resetThemeForServerLocked()
+		c.invalidateServerStateLocked()
+	}
 	c.mu.Unlock()
 	if err := c.saveConfig(); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -464,7 +504,7 @@ func (c *Client) handleSettings(w http.ResponseWriter, r *http.Request) {
 		MaxUploads        *int     `json:"max_uploads"`
 		UploadMBps        *float64 `json:"upload_mbps"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 4096, &req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -568,7 +608,7 @@ func (c *Client) handleAvatar(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Data string `json:"data"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 12<<20)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 12<<20, &req); err != nil {
 		http.Error(w, "image trop lourde ou illisible", http.StatusBadRequest)
 		return
 	}
@@ -598,7 +638,7 @@ func (c *Client) handleMute(w http.ResponseWriter, r *http.Request) {
 		Community string `json:"community"`
 		Peer      string `json:"peer"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.Peer == "" || req.Community == "" {
+	if err := decodeJSON(r, 4096, &req); err != nil || req.Peer == "" || req.Community == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -628,7 +668,7 @@ func (c *Client) handleWallDelete(w http.ResponseWriter, r *http.Request) {
 		Community string `json:"community"`
 		TS        int64  `json:"ts"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.Community == "" {
+	if err := decodeJSON(r, 4096, &req); err != nil || req.Community == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -671,7 +711,7 @@ func (c *Client) handleWallIgnore(w http.ResponseWriter, r *http.Request) {
 		Community string `json:"community"`
 		TS        int64  `json:"ts"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.Community == "" || req.TS == 0 {
+	if err := decodeJSON(r, 4096, &req); err != nil || req.Community == "" || req.TS == 0 {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -774,6 +814,22 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 		c.handleWallUI(w, r)
 	case "/wall-report":
 		c.handleWallReportUI(w, r)
+	case "/community-items-create":
+		c.handleCommunityItemsCreateUI(w, r)
+	case "/community-items-action":
+		c.handleCommunityItemsActionUI(w, r)
+	case "/community-items-report":
+		c.handleCommunityItemsReportUI(w, r)
+	case "/community-items-vote":
+		c.handleCommunityItemsVoteUI(w, r)
+	case "/community-items-react":
+		c.handleCommunityItemsReactUI(w, r)
+	case "/community-items-ignore":
+		c.handleCommunityItemsIgnoreUI(w, r)
+	case "/community-items-archives":
+		c.handleCommunityItemsArchivesUI(w, r)
+	case "/community-items-refresh":
+		c.handleCommunityItemsRefreshUI(w, r)
 	case "/send":
 		c.handleSend(w, r)
 	case "/downloads":

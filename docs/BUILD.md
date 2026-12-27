@@ -4,7 +4,7 @@
 
 Les runners ForgeJo (self-hosted) doivent avoir :
 
-- **Go** 1.21 ou supérieur (`go version`)
+- **Go** 1.26.0 ou supérieur (`go version`)
 - Accès au code source (git)
 - Aucune dépendance réseau au moment du build (compatible air-gap)
 - `CGO_ENABLED=0` → pas besoin de gcc / libc de développement

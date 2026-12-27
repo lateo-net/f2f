@@ -1,9 +1,10 @@
 package main
 
 import (
-	"encoding/json"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
@@ -21,7 +22,7 @@ func (c *Client) handleDownloadDir(w http.ResponseWriter, r *http.Request) {
 		Dir   string `json:"dir"`
 		Share bool   `json:"share"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || strings.TrimSpace(req.Dir) == "" {
+	if err := decodeJSON(r, 4096, &req); err != nil || strings.TrimSpace(req.Dir) == "" {
 		http.Error(w, "dossier manquant", http.StatusBadRequest)
 		return
 	}
@@ -54,7 +55,11 @@ func (c *Client) setDownloadDir(dir string, share bool) error {
 	if err != nil || !info.IsDir() {
 		return fmt.Errorf("dossier inaccessible")
 	}
+	// Transfer writes hold downloadWriteMu while checking and publishing a
+	// path. Serialize a download-directory change with that critical section.
+	c.downloadWriteMu.Lock()
 	c.mu.Lock()
+	beforeShares := append([]SharedDir(nil), c.config.SharedDirs...)
 	previous := c.config.DownloadDir
 	c.config.DownloadDir = clean
 	c.config.ShareDownloads = share
@@ -66,8 +71,11 @@ func (c *Client) setDownloadDir(dir string, share bool) error {
 	} else {
 		c.dropUnrestrictedShareLocked(clean)
 	}
+	c.purgeIndexForShareChangeLocked(beforeShares)
+	c.revokeInvalidUploadsLocked()
 	err = c.writeConfig()
 	c.mu.Unlock()
+	c.downloadWriteMu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -79,15 +87,30 @@ func (c *Client) setDownloadDir(dir string, share bool) error {
 	return nil
 }
 
-// ensureUnrestrictedShareLocked adds dir for every community when it is not already listed that way.
+// ensureUnrestrictedShareLocked adds dir for every community without creating
+// a second root entry. If an older restricted entry exists, the explicit
+// "share downloads" action promotes that entry instead of making indexing
+// encounter duplicate relative names.
 // The caller holds c.mu.
 func (c *Client) ensureUnrestrictedShareLocked(dir string) {
+	found := false
+	kept := c.config.SharedDirs[:0]
 	for _, sd := range c.config.SharedDirs {
-		if sameDir(sd.Path, dir) && sd.Community == "" {
-			return
+		if !sameDir(sd.Path, dir) {
+			kept = append(kept, sd)
+			continue
 		}
+		if found {
+			continue
+		}
+		sd.Community = ""
+		kept = append(kept, sd)
+		found = true
 	}
-	c.config.SharedDirs = append(c.config.SharedDirs, SharedDir{Path: dir})
+	if !found {
+		kept = append(kept, SharedDir{Path: dir})
+	}
+	c.config.SharedDirs = kept
 }
 
 // dropUnrestrictedShareLocked removes the all-communities entry for dir.
@@ -194,6 +217,29 @@ func partFile(dir, name string) string {
 	}
 	_ = os.MkdirAll(dir, 0750)
 	return filepath.Join(dir, base+".part")
+}
+
+// partFileUnique returns a hidden, request-specific partial path. The token is
+// a generated single-source sequence or a generated multi-source group id, not
+// remote input. Keeping this path separate from both the final name and other
+// requests prevents a completed "foo.part" from being resumed as "foo", and
+// prevents equal basenames from different shared directories sharing a file.
+func partFileUnique(dir, name, token string) string {
+	legacy := partFile(dir, name)
+	base := strings.TrimSuffix(filepath.Base(legacy), ".part")
+	sum := sha256.Sum256([]byte(token))
+	return filepath.Join(filepath.Dir(legacy), "."+base+"."+fmt.Sprintf("%x", sum[:8])+".part")
+}
+
+// newDownloadPathSalt returns random process-local entropy for partial names.
+// A restart must not make a new request reuse a stale hidden partial file: the
+// salt changes with the process even when sequence numbers and group names do not.
+func newDownloadPathSalt() (string, error) {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf[:]), nil
 }
 
 // sameDir reports whether two paths name the same folder after cleaning.

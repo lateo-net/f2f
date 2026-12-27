@@ -1,10 +1,11 @@
 package main
 
 import (
-	"encoding/json"
+	"encoding/base64"
 	"log"
 	"net/http"
 	"strconv"
+	"time"
 )
 
 // wordFilterSetting is the per-community override, "on" or "off".
@@ -34,15 +35,41 @@ func (s *Server) readWordFilter(w http.ResponseWriter, r *http.Request) {
 	cid := q.Get("community_id")
 	peerID := q.Get("peer_id")
 	ts, err := strconv.ParseInt(q.Get("timestamp"), 10, 64)
-	if err != nil || !verifyModSignature(cid, peerID, q.Get("public_key"), q.Get("signature"), ts, "wordfilter-read") {
-		s.denyMod(w, r, cid)
+	if err != nil {
+		http.Error(w, "bad timestamp", http.StatusBadRequest)
+		return
+	}
+	pub, sig, ok := parsePeerKey(q.Get("public_key"), q.Get("signature"))
+	if !ok {
+		http.Error(w, "bad public key or signature", http.StatusBadRequest)
+		return
+	}
+	communitySig, err := base64.StdEncoding.DecodeString(q.Get("community_signature"))
+	if err != nil {
+		http.Error(w, "bad community signature", http.StatusBadRequest)
+		return
+	}
+	c, ok := s.authorizeCommunityRead(w, r, cid, peerID, ts, []byte("wordfilter-read"), sig, communitySig, pub)
+	if !ok {
 		return
 	}
 	if s.store == nil {
 		http.Error(w, "word filter store", http.StatusInternalServerError)
 		return
 	}
-	enabled, override := s.wordFilterView(cid)
+	c.mu.RLock()
+	if reason, status := s.admissionErrorLocked(c, peerID, time.Now().Unix()); status != 0 {
+		c.mu.RUnlock()
+		http.Error(w, reason, status)
+		return
+	}
+	enabled, override, err := s.wordFilterView(cid)
+	if err != nil {
+		c.mu.RUnlock()
+		http.Error(w, "word filter store", http.StatusInternalServerError)
+		return
+	}
+	c.mu.RUnlock()
 	writeHookJSON(w, map[string]any{
 		"enabled":  enabled,
 		"override": override,
@@ -50,8 +77,11 @@ func (s *Server) readWordFilter(w http.ResponseWriter, r *http.Request) {
 }
 
 // wordFilterView resolves the flag. An explicit on or off wins over the server, either way.
-func (s *Server) wordFilterView(cid string) (enabled bool, override string) {
-	raw := s.store.GetSetting(wordFilterSetting(cid), "")
+func (s *Server) wordFilterView(cid string) (enabled bool, override string, err error) {
+	raw, err := s.store.GetSettingE(wordFilterSetting(cid), "")
+	if err != nil {
+		return false, "", err
+	}
 	if raw == "on" || raw == "off" {
 		override = raw
 	}
@@ -61,7 +91,7 @@ func (s *Server) wordFilterView(cid string) (enabled bool, override string) {
 	} else if override == "off" {
 		enabled = false
 	}
-	return enabled, override
+	return enabled, override, nil
 }
 
 // writeWordFilter stores the moderator's choice. The signature covers wordfilter|on or wordfilter|off.
@@ -74,8 +104,11 @@ func (s *Server) writeWordFilter(w http.ResponseWriter, r *http.Request) {
 		Signature   string `json:"signature"`
 		PublicKey   string `json:"public_key"`
 	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil || req.CommunityID == "" {
+	if err := decodeCappedJSON(r, 4096, &req); err != nil || req.CommunityID == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if !s.checkAuthAllowed(w, r, req.CommunityID) {
 		return
 	}
 	mode := "off"
@@ -86,13 +119,24 @@ func (s *Server) writeWordFilter(w http.ResponseWriter, r *http.Request) {
 		s.denyMod(w, r, req.CommunityID)
 		return
 	}
-	if !s.moderatorPolicy(w, req.CommunityID, req.PeerID) {
+	c := s.existingCommunity(req.CommunityID)
+	if c == nil {
+		http.Error(w, "not a current member", http.StatusForbidden)
+		return
+	}
+	c.mu.Lock()
+	if reason, status := s.moderatorPolicyLocked(c, req.CommunityID, req.PeerID); status != 0 {
+		c.mu.Unlock()
+		http.Error(w, reason, status)
 		return
 	}
 	if err := s.store.SetSetting(wordFilterSetting(req.CommunityID), mode); err != nil {
+		c.mu.Unlock()
 		http.Error(w, "word filter store", http.StatusInternalServerError)
 		return
 	}
+	c.mu.Unlock()
+	s.clearFailures(clientIP(r), req.CommunityID)
 	log.Printf("word filter %s %s", mode, hookShort(req.CommunityID))
 	w.WriteHeader(http.StatusNoContent)
 }

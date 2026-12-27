@@ -28,13 +28,13 @@ var fileIndexClient = &http.Client{
 
 // FetchFileIndex downloads the encrypted file indexes of one community.
 // The map key is the peer id and the value is the ciphertext. The search
-// text is not sent: the server only stores opaque blobs.
-func FetchFileIndex(serverURL, communityID string, id *protocol.PeerIdentity) (map[string][]byte, error) {
-	if id == nil {
-		return nil, fmt.Errorf("missing identity")
+// text is not sent: the server only stores opaque blobs. Both signatures
+// cover GET /v1/index, and the community secret stays in this process.
+func FetchFileIndex(serverURL, communityID string, id *protocol.PeerIdentity, communitySecret string) (map[string][]byte, error) {
+	st, err := SignStampWithCommunity(communityID, "GET /v1/index", id, communitySecret)
+	if err != nil {
+		return nil, err
 	}
-	ts := time.Now().Unix()
-	sig := id.Sign(communityID, id.ID, ts, []byte("GET /v1/index"))
 	u, err := url.Parse(serverURL + "/v1/index")
 	if err != nil {
 		return nil, err
@@ -42,9 +42,10 @@ func FetchFileIndex(serverURL, communityID string, id *protocol.PeerIdentity) (m
 	q := u.Query()
 	q.Set("community_id", communityID)
 	q.Set("peer_id", id.ID)
-	q.Set("timestamp", fmt.Sprintf("%d", ts))
-	q.Set("signature", base64.StdEncoding.EncodeToString(sig))
-	q.Set("public_key", base64.StdEncoding.EncodeToString(id.PublicKey))
+	q.Set("timestamp", fmt.Sprintf("%d", st.Timestamp))
+	q.Set("signature", st.Signature)
+	q.Set("public_key", st.PublicKey)
+	q.Set("community_signature", st.CommunitySignature)
 	u.RawQuery = q.Encode()
 
 	resp, err := fileIndexClient.Get(u.String())

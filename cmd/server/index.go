@@ -54,17 +54,7 @@ func (s *Server) cleanupIndexes(ttlHours int) {
 // downloads one community index and still refuses a fetch flood.
 // Uploads use allowIndexPost. The search text itself never reaches the server.
 func (s *Server) allowIndex(ip string) bool {
-	s.mu.Lock()
-	if s.ipLimiter == nil {
-		s.ipLimiter = make(map[string]*rate.Limiter)
-	}
-	lim, ok := s.ipLimiter[ip]
-	if !ok {
-		lim = rate.NewLimiter(2, 8)
-		s.ipLimiter[ip] = lim
-	}
-	s.mu.Unlock()
-	return lim.Allow()
+	return s.allowLimiter(&s.ipLimiter, ip, 2, 8)
 }
 
 // allowIndexPost limits how often one address may upload an index.
@@ -86,17 +76,14 @@ func (s *Server) allowIndexReplace(peer, cid string) bool {
 
 // allowLimiter returns a token from the named bucket, creating it on first use.
 // The map pointer is the server field, so a test with a zero Server still works.
+// A full map refuses only new keys; existing keys keep their original limiter.
 func (s *Server) allowLimiter(bucket *map[string]*rate.Limiter, key string, limit rate.Limit, burst int) bool {
 	s.mu.Lock()
-	if *bucket == nil {
-		*bucket = make(map[string]*rate.Limiter)
-	}
-	lim, ok := (*bucket)[key]
-	if !ok {
-		lim = rate.NewLimiter(limit, burst)
-		(*bucket)[key] = lim
-	}
+	lim, ok := boundedLimiter(bucket, key, limit, burst)
 	s.mu.Unlock()
+	if !ok {
+		return false
+	}
 	return lim.Allow()
 }
 
@@ -241,23 +228,36 @@ func (s *Server) putIndex(c *Community, cid, peer string, blob []byte) int {
 		return http.StatusRequestEntityTooLarge
 	}
 	if s.persistIndexes && s.store != nil {
-		return s.putIndexOnDisk(cid, peer, blob)
+		code := s.putIndexOnDisk(cid, peer, blob)
+		if code == http.StatusTooManyRequests {
+			s.reportIndexPressure(true)
+		}
+		return code
 	}
 	// s.mu before c.mu, same order as cleanupIndexes.
 	s.mu.Lock()
 	c.mu.Lock()
+	code, pressure := s.putIndexMemoryLocked(c, peer, blob)
+	c.mu.Unlock()
+	s.mu.Unlock()
+	if pressure {
+		s.reportIndexPressure(true)
+	} else if code == 0 {
+		s.reportIndexPressure(false)
+	}
+	return code
+}
+
+// putIndexMemoryLocked stores an in-memory index while both server and
+// community locks are held. The boolean reports a RAM-pressure refusal.
+func (s *Server) putIndexMemoryLocked(c *Community, peer string, blob []byte) (code int, pressure bool) {
 	if _, exists := c.indexes[peer]; !exists && len(c.indexes) >= s.clientLimit() {
-		c.mu.Unlock()
-		s.mu.Unlock()
-		return http.StatusTooManyRequests
+		return http.StatusTooManyRequests, false
 	}
 	prev := c.indexes[peer]
 	delta := int64(len(blob) - len(prev))
 	if s.indexBytes+delta > indexBudget(readAvailableRAM(), s.indexBytes) {
-		c.mu.Unlock()
-		s.mu.Unlock()
-		s.reportIndexPressure(true)
-		return http.StatusTooManyRequests
+		return http.StatusTooManyRequests, true
 	}
 	stored := append([]byte(nil), blob...)
 	c.indexes[peer] = stored
@@ -266,10 +266,90 @@ func (s *Server) putIndex(c *Community, cid, peer string, blob []byte) int {
 	}
 	c.indexTS[peer] = time.Now().Unix()
 	s.indexBytes += delta
+	return 0, false
+}
+
+// putIndexAdmitted stores an upload only if the peer is still admitted while
+// the write is serialized with bans, leaves, and other index uploads.
+func (s *Server) putIndexAdmitted(c *Community, cid, peer string, blob []byte) int {
+	if c == nil {
+		return http.StatusForbidden
+	}
+	if peer == "" || len(peer) > 128 || len(blob) == 0 {
+		return http.StatusRequestEntityTooLarge
+	}
+	s.mu.Lock()
+	c.mu.Lock()
+	if _, status := s.admissionErrorLocked(c, peer, time.Now().Unix()); status != 0 {
+		c.mu.Unlock()
+		s.mu.Unlock()
+		return status
+	}
+	var code int
+	pressure := false
+	if s.persistIndexes && s.store != nil {
+		code = s.putIndexOnDisk(cid, peer, blob)
+	} else {
+		code, pressure = s.putIndexMemoryLocked(c, peer, blob)
+	}
 	c.mu.Unlock()
 	s.mu.Unlock()
-	s.reportIndexPressure(false)
-	return 0
+	if pressure || code == http.StatusTooManyRequests {
+		s.reportIndexPressure(true)
+	} else if code == 0 {
+		s.reportIndexPressure(false)
+	}
+	return code
+}
+
+// refreshIndexIfSame verifies admission and refreshes an identical stored
+// index in one critical section. It returns false when a normal replacement is
+// needed, so a concurrent ban cannot turn a retry into a touch after revocation.
+func (s *Server) refreshIndexIfSame(c *Community, cid, peer string, blob []byte) (bool, int) {
+	if c == nil {
+		return false, http.StatusForbidden
+	}
+	s.mu.Lock()
+	c.mu.Lock()
+	if _, status := s.admissionErrorLocked(c, peer, time.Now().Unix()); status != 0 {
+		c.mu.Unlock()
+		s.mu.Unlock()
+		return false, status
+	}
+	if s.persistIndexes && s.store != nil {
+		prev, err := s.store.FileIndex(cid, peer)
+		if err != nil {
+			c.mu.Unlock()
+			s.mu.Unlock()
+			return false, http.StatusInternalServerError
+		}
+		if !bytes.Equal(prev, blob) {
+			c.mu.Unlock()
+			s.mu.Unlock()
+			return false, 0
+		}
+		if err := s.store.TouchFileIndex(cid, peer); err != nil {
+			c.mu.Unlock()
+			s.mu.Unlock()
+			return false, http.StatusInternalServerError
+		}
+		c.mu.Unlock()
+		s.mu.Unlock()
+		return true, 0
+	}
+	prev, ok := c.indexes[peer]
+	if !ok || !bytes.Equal(prev, blob) {
+		c.mu.Unlock()
+		s.mu.Unlock()
+		return false, 0
+	}
+	if c.indexTS == nil {
+		c.indexTS = make(map[string]int64)
+	}
+	c.indexTS[peer] = time.Now().Unix()
+	c.mu.Unlock()
+	s.mu.Unlock()
+	return true, 0
 }
 
 // putIndexOnDisk stores one encrypted index in SQLite and drops the bytes.
@@ -278,7 +358,6 @@ func (s *Server) putIndex(c *Community, cid, peer string, blob []byte) int {
 // cannot both pass the cap.
 func (s *Server) putIndexOnDisk(cid, peer string, blob []byte) int {
 	if int64(len(blob)) > indexBudget(readAvailableRAM(), 0) {
-		s.reportIndexPressure(true)
 		return http.StatusTooManyRequests
 	}
 	ok, err := s.store.PutFileIndex(cid, peer, blob, s.clientLimit())
@@ -337,6 +416,9 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		pubBytes, _ := base64.StdEncoding.DecodeString(req.PublicKey)
 		pub := ed25519.PublicKey(pubBytes)
 		sig, _ := base64.StdEncoding.DecodeString(req.Signature)
+		if !s.checkAuthAllowed(w, r, req.CommunityID) {
+			return
+		}
 		if !signedPeer(pub, req.CommunityID, req.PeerID, req.Timestamp, []byte(req.Blob), sig) {
 			s.rejectSig(w, r, req.CommunityID)
 			return
@@ -350,10 +432,16 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		if !s.admit(w, c, req.PeerID) {
 			return
 		}
-		// The same bytes only move the receipt time. They do not count as a
-		// replacement, and the blob is not copied again.
-		if s.sameIndex(c, req.CommunityID, req.PeerID, blob) {
-			s.touchIndex(c, req.CommunityID, req.PeerID)
+		// The same bytes only move the receipt time. The check and touch are
+		// serialized with admission changes, so a revoked peer cannot refresh a
+		// copy between the initial check and this critical section.
+		same, refreshStatus := s.refreshIndexIfSame(c, req.CommunityID, req.PeerID, blob)
+		if refreshStatus != 0 {
+			http.Error(w, "index refused", refreshStatus)
+			return
+		}
+		if same {
+			s.clearFailures(clientIP(r), req.CommunityID)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -362,11 +450,12 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "rate limit", http.StatusTooManyRequests)
 			return
 		}
-		if code := s.putIndex(c, req.CommunityID, req.PeerID, blob); code != 0 {
+		if code := s.putIndexAdmitted(c, req.CommunityID, req.PeerID, blob); code != 0 {
 			debugHTTPf("POST /v1/index refused reason=storage_or_capacity status=%d peer=%s community=%s", code, shortID(req.PeerID), shortID(req.CommunityID))
 			http.Error(w, "index refused", code)
 			return
 		}
+		s.clearFailures(clientIP(r), req.CommunityID)
 		log.Printf("index received from %s in %s (%d bytes)", shortID(req.PeerID), shortID(req.CommunityID), len(blob))
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -375,65 +464,57 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "rate limit", http.StatusTooManyRequests)
 		return
 	}
-	// GET — requires the same signature proof as POST
+	// GET — the encrypted index list is a sensitive read. Require the peer
+	// signature, the derived-community proof, and current admission.
 	q := r.URL.Query()
 	cid := q.Get("community_id")
 	peerID := q.Get("peer_id")
-	tsStr := q.Get("timestamp")
-	sigB64 := q.Get("signature")
-	pubB64 := q.Get("public_key")
-	if cid == "" || peerID == "" || tsStr == "" || sigB64 == "" || pubB64 == "" {
-		http.Error(w, "missing auth parameters", http.StatusUnauthorized)
+	ts, err := strconv.ParseInt(q.Get("timestamp"), 10, 64)
+	if err != nil {
+		http.Error(w, "bad timestamp", http.StatusBadRequest)
 		return
 	}
-	ts, _ := strconv.ParseInt(tsStr, 10, 64)
-	pubBytes, err := base64.StdEncoding.DecodeString(pubB64)
+	pubBytes, err := base64.StdEncoding.DecodeString(q.Get("public_key"))
 	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
 		http.Error(w, "bad public key", http.StatusBadRequest)
 		return
 	}
-	sig, err := base64.StdEncoding.DecodeString(sigB64)
+	sig, err := base64.StdEncoding.DecodeString(q.Get("signature"))
 	if err != nil {
 		http.Error(w, "bad signature", http.StatusBadRequest)
 		return
 	}
-	if !s.checkAuthAllowed(w, r, cid) {
+	communitySig, err := base64.StdEncoding.DecodeString(q.Get("community_signature"))
+	if err != nil {
+		http.Error(w, "bad community signature", http.StatusBadRequest)
 		return
 	}
-	payload := []byte("GET /v1/index")
 	pub := ed25519.PublicKey(pubBytes)
-	if !signedPeer(pub, cid, peerID, ts, payload, sig) {
-		s.rejectSig(w, r, cid)
-		return
-	}
-	s.clearFailures(clientIP(r), cid)
-
-	s.mu.RLock()
-	c, ok := s.communities[cid]
-	s.mu.RUnlock()
+	c, ok := s.authorizeCommunityRead(w, r, cid, peerID, ts, []byte("GET /v1/index"), sig, communitySig, pub)
 	if !ok {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{})
-		return
-	}
-	if !s.admit(w, c, peerID) {
 		return
 	}
 	blobs := map[string][]byte{}
+	c.mu.RLock()
+	if reason, status := s.admissionErrorLocked(c, peerID, time.Now().Unix()); status != 0 {
+		c.mu.RUnlock()
+		http.Error(w, reason, status)
+		return
+	}
 	if s.persistIndexes && s.store != nil {
 		loaded, err := s.store.LoadFileIndexes(cid)
 		if err != nil {
+			c.mu.RUnlock()
 			http.Error(w, "index unavailable", http.StatusInternalServerError)
 			return
 		}
 		blobs = loaded
-	} else if ok {
-		c.mu.RLock()
+	} else {
 		for id, blob := range c.indexes {
 			blobs[id] = blob
 		}
-		c.mu.RUnlock()
 	}
+	c.mu.RUnlock()
 	out := make(map[string]string, len(blobs))
 	for id, blob := range blobs {
 		out[id] = base64.StdEncoding.EncodeToString(blob)

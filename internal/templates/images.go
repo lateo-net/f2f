@@ -11,6 +11,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"f2f/internal/imageutil"
 )
 
 // MaxImageBytes is the largest single picture a template may embed.
@@ -28,8 +30,13 @@ var imageName = regexp.MustCompile(`(?i)^[a-z0-9][a-z0-9._-]{0,48}\.(?:png|jpe?g
 // and bare forms.
 var cssURL = regexp.MustCompile(`(?i)url\(\s*(?:'([^']*)'|"([^"]*)"|([^)'"\s]+))\s*\)`)
 
-// htmlSrc finds quoted src attributes.
-var htmlSrc = regexp.MustCompile(`(?i)\bsrc\s*=\s*(?:'([^']*)'|"([^"]*)")`)
+// htmlSrc finds src attributes in quoted and unquoted forms. The prefix is
+// captured so replacement can preserve the separator before the attribute.
+var htmlSrc = regexp.MustCompile("(?i)(^|[\\s/>])src\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))")
+
+// htmlHref finds href attributes in quoted and unquoted forms. Link targets
+// are validated separately because only relative links and fragments are safe.
+var htmlHref = regexp.MustCompile("(?i)(^|[\\s/>])href\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))")
 
 // isImageFile reports whether base is a picture name the archive may contain.
 func isImageFile(base string) bool {
@@ -91,6 +98,10 @@ func validImage(want string, raw []byte) error {
 	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > MaxImageEdge || cfg.Height > MaxImageEdge {
 		return fmt.Errorf("image dimensions")
 	}
+	// Check the total pixel count before image.Decode allocates the bitmap.
+	if cfg.Width > imageutil.MaxPixels/cfg.Height {
+		return fmt.Errorf("image pixel count")
+	}
 	if _, _, err = image.Decode(bytes.NewReader(raw)); err != nil {
 		return fmt.Errorf("image undecodable")
 	}
@@ -117,7 +128,11 @@ func parseDataImage(ref string) bool {
 	default:
 		return false
 	}
-	raw, err := base64.StdEncoding.DecodeString(ref[len(prefix):])
+	encoded := ref[len(prefix):]
+	if len(encoded) > base64.StdEncoding.EncodedLen(MaxImageBytes) {
+		return false
+	}
+	raw, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
 		return false
 	}
@@ -136,18 +151,30 @@ func cssImageURLsOK(css string) error {
 
 // htmlImageSrcsOK reports whether every src is an embedded picture.
 func htmlImageSrcsOK(html string) error {
-	if regexp.MustCompile(`(?i)\ssrcset\s*=`).MatchString(html) {
+	if regexp.MustCompile(`(?i)(?:^|[\s/>])srcset\s*=`).MatchString(html) {
 		return fmt.Errorf("srcset is not allowed")
 	}
 	for _, m := range htmlSrc.FindAllStringSubmatch(html, -1) {
-		if !parseDataImage(cssURLValue(m)) {
+		if !parseDataImage(htmlAttrValue(m)) {
 			return fmt.Errorf("image URL not allowed")
 		}
 	}
 	return nil
 }
 
-// cssURLValue returns the first non-empty capture of a url() or src match.
+// htmlAttrValue returns the value captured by an HTML URL attribute. The
+// first capture is the separator, followed by double-quoted, single-quoted,
+// and unquoted value forms.
+func htmlAttrValue(m []string) string {
+	for _, part := range m[2:] {
+		if part != "" {
+			return part
+		}
+	}
+	return ""
+}
+
+// cssURLValue returns the first non-empty capture of a url() match.
 func cssURLValue(m []string) string {
 	for _, part := range m[1:] {
 		if part != "" {
@@ -198,7 +225,7 @@ func replaceImageRefs(s string, urls map[string]string, html bool) (string, erro
 	if html {
 		s = htmlSrc.ReplaceAllStringFunc(s, func(match string) string {
 			m := htmlSrc.FindStringSubmatch(match)
-			next := swap(cssURLValue(m))
+			next := swap(htmlAttrValue(m))
 			if next == "" {
 				return match
 			}
@@ -206,7 +233,7 @@ func replaceImageRefs(s string, urls map[string]string, html bool) (string, erro
 			if strings.Contains(match, `'`) && !strings.Contains(match, `"`) {
 				quote = `'`
 			}
-			return " src=" + quote + next + quote
+			return m[1] + "src=" + quote + next + quote
 		})
 	} else {
 		s = cssURL.ReplaceAllStringFunc(s, func(match string) string {

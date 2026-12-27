@@ -28,3 +28,15 @@ func TestSignStampMatchesProtocolVerify(t *testing.T) {
 		t.Fatalf("timestamp %d", st.Timestamp)
 	}
 }
+
+// TestSignStampWithoutIdentityDoesNotPanic checks the defensive nil path used
+// by callers that can temporarily lack a local peer identity.
+func TestSignStampWithoutIdentityDoesNotPanic(t *testing.T) {
+	st := SignStamp(protocol.CommunityID("amis", "secret-fort-123456789"), "leave", nil)
+	if st.Signature != "" || st.PublicKey != "" || st.CommunitySignature != "" {
+		t.Fatalf("nil identity produced credentials: %+v", st)
+	}
+	if st.Timestamp == 0 {
+		t.Fatal("nil identity stamp has no timestamp")
+	}
+}

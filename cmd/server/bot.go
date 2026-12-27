@@ -26,6 +26,68 @@ const expertBotConcurrency = 4
 // maxBotMessageRunes bounds one assistant request. The HTTP body cap is larger.
 const maxBotMessageRunes = 8192
 
+// botAdmissionCheck rechecks the request's current community admission. A nil
+// check is used by the direct helper tests and other non-HTTP callers.
+type botAdmissionCheck func() error
+
+// botAdmissionError carries the same reason and status as an admission refusal
+// through the bot generation pipeline without writing a response prematurely.
+type botAdmissionError struct {
+	reason string
+	status int
+}
+
+// Error returns the admission refusal text.
+func (e *botAdmissionError) Error() string {
+	return e.reason
+}
+
+// botAdmissionChecker returns a closure that rechecks admission immediately
+// before a bot read, generation, or response. The community lock protects the
+// presence and ban snapshot used by the check.
+func (s *Server) botAdmissionChecker(cid, peerID string) botAdmissionCheck {
+	return func() error {
+		c := s.existingCommunity(cid)
+		if c == nil {
+			return &botAdmissionError{reason: "not a member", status: http.StatusForbidden}
+		}
+		c.mu.RLock()
+		defer c.mu.RUnlock()
+		if reason, status := s.admissionErrorLocked(c, peerID, time.Now().Unix()); status != 0 {
+			return &botAdmissionError{reason: reason, status: status}
+		}
+		return nil
+	}
+}
+
+// checkBotAdmission runs an optional admission recheck.
+func checkBotAdmission(check botAdmissionCheck) error {
+	if check == nil {
+		return nil
+	}
+	return check()
+}
+
+// botContextError returns a request cancellation error, or nil for a nil or
+// live context. Nil contexts retain the connector's background behavior.
+func botContextError(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Err()
+}
+
+// writeBotAdmissionError writes an admission error and reports whether err was
+// one. Other generation errors retain their existing handling.
+func writeBotAdmissionError(w http.ResponseWriter, err error) bool {
+	var admissionErr *botAdmissionError
+	if !errors.As(err, &admissionErr) {
+		return false
+	}
+	http.Error(w, admissionErr.reason, admissionErr.status)
+	return true
+}
+
 // handleBot answers one signed assistant request.
 func (s *Server) handleBot(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -42,8 +104,7 @@ func (s *Server) handleBot(w http.ResponseWriter, r *http.Request) {
 		Signature   string `json:"signature"`
 		PublicKey   string `json:"public_key"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeCappedJSON(r, 64<<10, &req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
@@ -69,7 +130,6 @@ func (s *Server) handleBot(w http.ResponseWriter, r *http.Request) {
 		s.rejectSig(w, r, req.CommunityID)
 		return
 	}
-	s.clearFailures(clientIP(r), req.CommunityID)
 	profile := req.Profile
 	if profile == "" {
 		profile = "default"
@@ -128,11 +188,28 @@ func (s *Server) handleBot(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Clear the failure counter only after admission, profile, and rate-limit
+	// checks have all accepted the request.
+	s.clearFailures(clientIP(r), req.CommunityID)
 	if strings.Contains(r.Header.Get("Accept"), "application/x-ndjson") && !botSlashCommand(req.Message) {
 		s.streamBotReply(w, r.Context(), req.CommunityID, req.PeerID, req.Message, botLanguage(req.Language), profile)
 		return
 	}
-	reply := s.handleBotMessageProfile(req.CommunityID, req.PeerID, req.Message, botLanguage(req.Language), profile)
+	check := s.botAdmissionChecker(req.CommunityID, req.PeerID)
+	reply, err := s.handleBotMessageProfileStreamWithAdmission(r.Context(), req.CommunityID, req.PeerID, req.Message, botLanguage(req.Language), profile, nil, check)
+	if err != nil {
+		// A cancelled request or a revoked admission has no response to send.
+		// Admission failures are written with their normal HTTP status.
+		writeBotAdmissionError(w, err)
+		return
+	}
+	if err := r.Context().Err(); err != nil {
+		return
+	}
+	if err := checkBotAdmission(check); err != nil {
+		writeBotAdmissionError(w, err)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{
@@ -143,6 +220,15 @@ func (s *Server) handleBot(w http.ResponseWriter, r *http.Request) {
 
 // streamBotReply sends generated text fragments as newline-delimited JSON events.
 func (s *Server) streamBotReply(w http.ResponseWriter, ctx context.Context, cid, peerID, message, lang, profile string) {
+	check := s.botAdmissionChecker(cid, peerID)
+	if err := botContextError(ctx); err != nil {
+		return
+	}
+	if err := checkBotAdmission(check); err != nil {
+		writeBotAdmissionError(w, err)
+		return
+	}
+
 	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -160,19 +246,35 @@ func (s *Server) streamBotReply(w http.ResponseWriter, ctx context.Context, cid,
 		}
 		return nil
 	}
-	reply, err := s.handleBotMessageProfileStream(ctx, cid, peerID, message, lang, profile, writeChunk)
+	writeChunkAdmitted := func(chunk string) error {
+		if err := botContextError(ctx); err != nil {
+			return err
+		}
+		if err := checkBotAdmission(check); err != nil {
+			return err
+		}
+		return writeChunk(chunk)
+	}
+	reply, err := s.handleBotMessageProfileStreamWithAdmission(ctx, cid, peerID, message, lang, profile, writeChunk, check)
 	if err != nil {
 		return
 	}
 	if !strings.HasPrefix(reply, emitted.String()) {
-		// A nonstreaming fallback is sent as one final text fragment.
-		if err := writeChunk(reply); err != nil {
+		// A nonstreaming fallback is sent as one final text fragment, but only
+		// while this peer is still admitted and the request is still live.
+		if err := writeChunkAdmitted(reply); err != nil {
 			return
 		}
 	} else if len(reply) > emitted.Len() {
-		if err := writeChunk(reply[emitted.Len():]); err != nil {
+		if err := writeChunkAdmitted(reply[emitted.Len():]); err != nil {
 			return
 		}
+	}
+	if err := botContextError(ctx); err != nil {
+		return
+	}
+	if err := checkBotAdmission(check); err != nil {
+		return
 	}
 	_ = encoder.Encode(map[string]bool{"done": true})
 	if canFlush {
@@ -196,12 +298,54 @@ func (s *Server) handleBotMessage(cid, peerID, msg, lang string) string {
 
 // handleBotMessageProfile answers with a server-selected model profile.
 func (s *Server) handleBotMessageProfile(cid, peerID, msg, lang, profile string) string {
-	reply, _ := s.handleBotMessageProfileStream(context.Background(), cid, peerID, msg, lang, profile, nil)
+	// Direct helpers keep the original background, non-streaming model path.
+	// HTTP callers use the context-aware checked variant below.
+	reply, _ := s.handleBotMessageProfileStream(nil, cid, peerID, msg, lang, profile, nil)
 	return reply
 }
 
 // handleBotMessageProfileStream generates a reply and emits model fragments when requested.
+// The direct-helper form has no HTTP admission check; the HTTP path uses the
+// checked variant so existing slash-command helpers retain their behavior.
 func (s *Server) handleBotMessageProfileStream(ctx context.Context, cid, peerID, msg, lang, profile string, onChunk func(string) error) (string, error) {
+	return s.handleBotMessageProfileStreamWithAdmission(ctx, cid, peerID, msg, lang, profile, onChunk, nil)
+}
+
+// handleBotMessageProfileStreamWithAdmission generates a reply while checking
+// admission before sensitive command reads, before each streamed chunk, and
+// before the final reply is returned. The defer also covers fallbacks and
+// command replies that do not pass through onChunk.
+func (s *Server) handleBotMessageProfileStreamWithAdmission(ctx context.Context, cid, peerID, msg, lang, profile string, onChunk func(string) error, check botAdmissionCheck) (reply string, err error) {
+	if err := botContextError(ctx); err != nil {
+		return "", err
+	}
+	if err := checkBotAdmission(check); err != nil {
+		return "", err
+	}
+	defer func() {
+		if contextErr := botContextError(ctx); contextErr != nil {
+			reply = ""
+			err = contextErr
+			return
+		}
+		if admissionErr := checkBotAdmission(check); admissionErr != nil {
+			reply = ""
+			err = admissionErr
+		}
+	}()
+	if onChunk != nil {
+		original := onChunk
+		onChunk = func(chunk string) error {
+			if err := botContextError(ctx); err != nil {
+				return err
+			}
+			if err := checkBotAdmission(check); err != nil {
+				return err
+			}
+			return original(chunk)
+		}
+	}
+
 	msg = strings.TrimSpace(msg)
 	lower := strings.ToLower(msg)
 
@@ -210,42 +354,73 @@ func (s *Server) handleBotMessageProfileStream(ctx context.Context, cid, peerID,
 	case lower == "/help" || lower == "help":
 		return i18n.T(lang, "bot_help"), nil
 	case lower == "/peers":
+		if err := checkBotAdmission(check); err != nil {
+			return "", err
+		}
 		return s.botPeers(cid), nil
 	case lower == "/status":
+		if err := checkBotAdmission(check); err != nil {
+			return "", err
+		}
 		return s.botStatus(cid, peerID), nil
 	case lower == "/info" || strings.HasPrefix(lower, "/info "):
+		if err := checkBotAdmission(check); err != nil {
+			return "", err
+		}
 		return s.botInfo(cid, peerID, lower), nil
 	case lower == "/claim" || strings.HasPrefix(lower, "/claim "):
+		if err := checkBotAdmission(check); err != nil {
+			return "", err
+		}
 		return s.botClaim(cid, peerID), nil
 	case lower == "/diag":
+		if err := checkBotAdmission(check); err != nil {
+			return "", err
+		}
 		return s.botDiag(cid, peerID), nil
 	case lower == "/clear":
+		if err := checkBotAdmission(check); err != nil {
+			return "", err
+		}
 		// Drops this peer's recent turns, which are the context the next prompt would send.
 		// The chat window itself stays on the client. Other peers are untouched.
-		s.forgetAssistantContext(peerID)
+		s.forgetAssistantContext(cid, peerID)
 		return "", nil
 	}
 
+	if err := checkBotAdmission(check); err != nil {
+		return "", err
+	}
 	// Conversation memory. The copy is this call's context even if /clear lands later.
-	hist, epoch := s.rememberUserTurn(peerID, msg)
+	hist, epoch := s.rememberUserTurn(cid, peerID, msg)
+	if err := checkBotAdmission(check); err != nil {
+		return "", err
+	}
 
 	// Try Ollama if configured. A /clear during the call must not put these turns back.
 	if s.ollama.Enabled() {
 		var reply string
 		var err error
 		if onChunk == nil {
-			reply, err = s.callOllama(cid, peerID, msg, hist, profile)
+			if ctx != nil {
+				reply, err = s.callOllamaContext(ctx, cid, peerID, msg, hist, profile)
+			} else {
+				reply, err = s.callOllama(cid, peerID, msg, hist, profile)
+			}
 		} else {
 			reply, err = s.callOllamaStream(ctx, cid, peerID, msg, hist, profile, onChunk)
 		}
+		if ctx != nil && botContextError(ctx) != nil {
+			return "", botContextError(ctx)
+		}
 		if err == nil {
-			notice := s.takeBotNotice(peerID)
+			notice := s.takeBotNotice(cid, peerID)
 			// A prompt that cannot fit is answered with the warning itself.
 			// That warning is not stored as a model turn.
 			if notice != "" && reply == notice {
 				return notice, nil
 			}
-			s.keepBotReply(peerID, reply, epoch)
+			s.keepBotReply(cid, peerID, reply, epoch)
 			if notice != "" {
 				reply = reply + "\n\n" + notice
 			}
@@ -257,7 +432,7 @@ func (s *Server) handleBotMessageProfileStream(ctx context.Context, cid, peerID,
 				return "", emitErr
 			}
 			reply += suffix
-			s.keepBotReply(peerID, reply, epoch)
+			s.keepBotReply(cid, peerID, reply, epoch)
 			return reply, nil
 		}
 		if profile == "expert" {
@@ -269,24 +444,33 @@ func (s *Server) handleBotMessageProfileStream(ctx context.Context, cid, peerID,
 	return "Je suis l'assistant f2f (mode basique, Ollama non disponible). Utilise /help pour les commandes.", nil
 }
 
-// forgetAssistantContext drops one peer's recent assistant turns.
-// That text is the context pasted into the next prompt when the model is connected.
-// The epoch moves forward so a reply already being generated cannot write the turns back.
-// The message is not logged. Other peers stay as they are.
-func (s *Server) forgetAssistantContext(peerID string) {
+// botStateKey scopes assistant history and notifications to one community and
+// one peer. Community and peer identifiers cannot contain the NUL separator.
+func botStateKey(cid, peerID string) string {
+	return cid + "\x00" + peerID
+}
+
+// forgetAssistantContext drops one peer's recent assistant turns in one
+// community. That text is the context pasted into the next prompt when the
+// model is connected. The epoch moves forward so a reply already being
+// generated cannot write the turns back. Other peers and communities stay as
+// they are; the message is not logged.
+func (s *Server) forgetAssistantContext(cid, peerID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.botMemory, peerID)
-	delete(s.botNotice, peerID)
+	key := botStateKey(cid, peerID)
+	delete(s.botMemory, key)
+	delete(s.botNotice, key)
 	if s.botEpoch == nil {
 		s.botEpoch = map[string]uint64{}
 	}
-	s.botEpoch[peerID]++
+	s.botEpoch[key]++
 }
 
-// rememberUserTurn stores this peer's line and reports the context generation.
-// The history is a copy capped at ten lines, so a later /clear cannot change this call's prompt.
-func (s *Server) rememberUserTurn(peerID, msg string) (hist []string, epoch uint64) {
+// rememberUserTurn stores this peer's line in one community and reports the
+// context generation. The history is a copy capped at ten lines, so a later
+// /clear cannot change this call's prompt.
+func (s *Server) rememberUserTurn(cid, peerID, msg string) (hist []string, epoch uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.botMemory == nil {
@@ -295,30 +479,32 @@ func (s *Server) rememberUserTurn(peerID, msg string) (hist []string, epoch uint
 	if s.botEpoch == nil {
 		s.botEpoch = map[string]uint64{}
 	}
-	epoch = s.botEpoch[peerID]
-	prev := s.botMemory[peerID]
+	key := botStateKey(cid, peerID)
+	epoch = s.botEpoch[key]
+	prev := s.botMemory[key]
 	hist = make([]string, len(prev), len(prev)+1)
 	copy(hist, prev)
 	hist = append(hist, "User: "+msg)
 	if len(hist) > 10 {
 		hist = hist[len(hist)-10:]
 	}
-	s.botMemory[peerID] = append([]string(nil), hist...)
+	s.botMemory[key] = append([]string(nil), hist...)
 	return hist, epoch
 }
 
-// keepBotReply appends the model line only when /clear has not run since epoch.
-// A cleared context stays empty. The reply text is not logged.
-func (s *Server) keepBotReply(peerID, reply string, epoch uint64) bool {
+// keepBotReply appends the model line in one community only when /clear has
+// not run since epoch. A cleared context stays empty. The reply text is not logged.
+func (s *Server) keepBotReply(cid, peerID, reply string, epoch uint64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.botEpoch[peerID] != epoch {
+	key := botStateKey(cid, peerID)
+	if s.botEpoch[key] != epoch {
 		return false
 	}
 	if s.botMemory == nil {
 		s.botMemory = map[string][]string{}
 	}
-	s.botMemory[peerID] = append(s.botMemory[peerID], "Bot: "+reply)
+	s.botMemory[key] = append(s.botMemory[key], "Bot: "+reply)
 	return true
 }
 
@@ -414,29 +600,26 @@ func botLanguage(lang string) string {
 	}
 }
 
-// isCreator reports whether peerID created this community.
-// The SQLite row is the reference when the community is not in memory yet,
-// or when its creator has not been copied into the process.
+// isCreator reports whether peerID is the persisted creator of this community.
+// SQLite is the reference when available; the in-memory value is only a
+// fallback for servers constructed without a store (for example, small tests).
 func (s *Server) isCreator(cid, peerID string) bool {
 	if peerID == "" || cid == "" {
 		return false
 	}
+	if s.store != nil {
+		stored, err := s.store.GetCreator(cid)
+		return err == nil && stored != "" && stored == peerID
+	}
 	s.mu.RLock()
 	c, ok := s.communities[cid]
 	s.mu.RUnlock()
-	if ok {
-		c.mu.RLock()
-		creator := c.creator
-		c.mu.RUnlock()
-		if creator != "" {
-			return creator == peerID
-		}
-	}
-	if s.store == nil {
+	if !ok {
 		return false
 	}
-	stored, err := s.store.GetCreator(cid)
-	return err == nil && stored != "" && stored == peerID
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.creator != "" && c.creator == peerID
 }
 
 // indexPersistHint tells the creator how the admin can move indexes out of RAM.
@@ -517,12 +700,15 @@ func (s *Server) botPeers(cid string) string {
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if len(c.peers) == 0 {
-		return "Aucun pair en ligne pour le moment."
-	}
+	now := time.Now().Unix()
 	var b strings.Builder
-	b.WriteString("Pairs en ligne :\n")
 	for id, p := range c.peers {
+		if !peerPresenceCurrent(p, now) {
+			continue
+		}
+		if b.Len() == 0 {
+			b.WriteString("Pairs en ligne :\n")
+		}
 		ver := p.Version
 		if ver == "" {
 			ver = "unknown"
@@ -532,10 +718,13 @@ func (s *Server) botPeers(cid string) string {
 			short = short[:8]
 		}
 		if p.Name != "" {
-			fmt.Fprintf(&b, "- %s (%s) @ %s (vu il y a %ds) version %s\n", p.Name, short, p.Endpoint, time.Now().Unix()-p.LastSeen, ver)
+			fmt.Fprintf(&b, "- %s (%s) @ %s (vu il y a %ds) version %s\n", p.Name, short, p.Endpoint, now-p.LastSeen, ver)
 		} else {
-			fmt.Fprintf(&b, "- %s @ %s (vu il y a %ds) version %s\n", short, p.Endpoint, time.Now().Unix()-p.LastSeen, ver)
+			fmt.Fprintf(&b, "- %s @ %s (vu il y a %ds) version %s\n", short, p.Endpoint, now-p.LastSeen, ver)
 		}
+	}
+	if b.Len() == 0 {
+		return "Aucun pair en ligne pour le moment."
 	}
 	return b.String()
 }
@@ -586,9 +775,17 @@ func (s *Server) botDiag(cid, peerID string) string {
 // diagStaleSeconds is how long a heartbeat may sit before /diag calls it late.
 const diagStaleSeconds int64 = 16
 
-// callOllama asks the configured model for one reply.
+// callOllama asks the configured model for one reply using the legacy
+// background, non-streaming connector path used by direct helpers.
 func (s *Server) callOllama(cid, peerID, msg string, hist []string, profile string) (string, error) {
-	return s.askAssistant(context.Background(), cid, peerID, msg, hist, profile, nil)
+	return s.askAssistant(nil, cid, peerID, msg, hist, profile, nil)
+}
+
+// callOllamaContext asks for one reply with the HTTP request's context. The
+// connector's non-streaming API has no context parameter, so the request path
+// uses its context-aware streaming API with a nil chunk callback.
+func (s *Server) callOllamaContext(ctx context.Context, cid, peerID, msg string, hist []string, profile string) (string, error) {
+	return s.askAssistant(ctx, cid, peerID, msg, hist, profile, nil)
 }
 
 // callOllamaStream sends a contextual prompt to the selected model and relays its fragments.
@@ -624,7 +821,7 @@ func (s *Server) askAssistant(ctx context.Context, cid, peerID, msg string, hist
 	window := model.LoadedContext()
 	fitted, ok := bot.FitPrompt(parts, window)
 	if !ok {
-		s.setBotNotice(peerID, bot.ContextNotice(fitted, false, true))
+		s.setBotNotice(cid, peerID, bot.ContextNotice(fitted, false, true))
 		return bot.ContextNotice(fitted, false, true), nil
 	}
 	gen, err := s.generateAssistant(ctx, model, profile, fitted.Parts.Render(), onChunk)
@@ -638,7 +835,7 @@ func (s *Server) askAssistant(ctx context.Context, cid, peerID, msg string, hist
 		}
 		if !ok {
 			notice := bot.ContextNotice(fitted, false, true)
-			s.setBotNotice(peerID, notice)
+			s.setBotNotice(cid, peerID, notice)
 			return notice, nil
 		}
 		log.Printf("bot prompt compacted after context refusal")
@@ -649,7 +846,7 @@ func (s *Server) askAssistant(ctx context.Context, cid, peerID, msg string, hist
 		}
 		if errors.Is(err, bot.ErrContextExceeded) {
 			notice := bot.ContextNotice(fitted, false, true)
-			s.setBotNotice(peerID, notice)
+			s.setBotNotice(cid, peerID, notice)
 			return notice, nil
 		}
 	}
@@ -663,13 +860,21 @@ func (s *Server) askAssistant(ctx context.Context, cid, peerID, msg string, hist
 	if notice != "" {
 		log.Printf("bot context notice: history_dropped=%t docs_shortened=%t reply_cut=%t window=%d", fitted.DroppedHistory, fitted.ShortenedDocs, gen.Cut(window), window)
 	}
-	s.setBotNotice(peerID, notice)
+	s.setBotNotice(cid, peerID, notice)
 	return gen.Text, nil
 }
 
 // generateAssistant sends one fitted prompt to the standard or expert connector.
 func (s *Server) generateAssistant(ctx context.Context, model *bot.Connector, profile, prompt string, onChunk func(string) error) (bot.Generation, error) {
 	if onChunk == nil {
+		if ctx != nil {
+			// There is no context-aware non-streaming connector method. A nil
+			// callback gives the same complete generation while honoring ctx.
+			if profile == "expert" {
+				return model.GenerateLongStreamReply(ctx, prompt, nil)
+			}
+			return model.GenerateStreamReply(ctx, prompt, nil)
+		}
 		if profile == "expert" {
 			return model.GenerateLongReply(prompt)
 		}
@@ -681,25 +886,29 @@ func (s *Server) generateAssistant(ctx context.Context, model *bot.Connector, pr
 	return model.GenerateStreamReply(ctx, prompt, onChunk)
 }
 
-// setBotNotice stores the context warning for the reply about to be returned.
-func (s *Server) setBotNotice(peerID, notice string) {
+// setBotNotice stores the context warning for the reply about to be returned
+// in one community.
+func (s *Server) setBotNotice(cid, peerID, notice string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.botNotice == nil {
 		s.botNotice = map[string]string{}
 	}
+	key := botStateKey(cid, peerID)
 	if notice == "" {
-		delete(s.botNotice, peerID)
+		delete(s.botNotice, key)
 		return
 	}
-	s.botNotice[peerID] = notice
+	s.botNotice[key] = notice
 }
 
-// takeBotNotice returns and clears the context warning for this peer.
-func (s *Server) takeBotNotice(peerID string) string {
+// takeBotNotice returns and clears the context warning for this peer and
+// community.
+func (s *Server) takeBotNotice(cid, peerID string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	notice := s.botNotice[peerID]
-	delete(s.botNotice, peerID)
+	key := botStateKey(cid, peerID)
+	notice := s.botNotice[key]
+	delete(s.botNotice, key)
 	return notice
 }

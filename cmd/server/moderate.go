@@ -56,17 +56,7 @@ func modelSaysNo(reply string) bool {
 // leaves room for a wall post and still stops one address from keeping the model busy.
 // This budget is not the index budget.
 func (s *Server) allowModerate(ip string) bool {
-	s.mu.Lock()
-	if s.modTextLimit == nil {
-		s.modTextLimit = map[string]*rate.Limiter{}
-	}
-	lim, ok := s.modTextLimit[ip]
-	if !ok {
-		lim = rate.NewLimiter(rate.Every(2*time.Second), 4)
-		s.modTextLimit[ip] = lim
-	}
-	s.mu.Unlock()
-	return lim.Allow()
+	return s.allowLimiter(&s.modTextLimit, ip, rate.Every(2*time.Second), 4)
 }
 
 // handleMod applies one signed kick, ban, or related moderation action.
@@ -88,7 +78,7 @@ func (s *Server) handleMod(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
-	if len(req.CommunityID) >= 8 && !s.checkAuthAllowed(w, r, req.CommunityID) {
+	if !s.checkAuthAllowed(w, r, req.CommunityID) {
 		return
 	}
 	pub, sig, ok := parsePeerKey(req.PublicKey, req.Signature)
@@ -97,15 +87,15 @@ func (s *Server) handleMod(w http.ResponseWriter, r *http.Request) {
 		s.rejectSig(w, r, req.CommunityID)
 		return
 	}
-	if len(req.CommunityID) >= 8 {
-		s.clearFailures(clientIP(r), req.CommunityID)
-	}
-
 	s.mu.RLock()
 	c, ok := s.communities[req.CommunityID]
 	s.mu.RUnlock()
 	if !ok {
 		http.Error(w, "no such community", http.StatusNotFound)
+		return
+	}
+	if s.store == nil {
+		http.Error(w, "moderation store unavailable", http.StatusInternalServerError)
 		return
 	}
 	c.mu.Lock()
@@ -115,36 +105,45 @@ func (s *Server) handleMod(w http.ResponseWriter, r *http.Request) {
 			c.mu.Unlock()
 		}
 	}()
-	if c.creator != req.PeerID {
-		http.Error(w, "not moderator", http.StatusForbidden)
+	if reason, status := s.moderatorPolicyLocked(c, req.CommunityID, req.PeerID); status != 0 {
+		http.Error(w, reason, status)
 		return
 	}
-	if req.Target == c.creator {
+	if req.Target == s.creatorLocked(c, req.CommunityID) {
 		http.Error(w, "cannot moderate moderator", http.StatusBadRequest)
 		return
 	}
 	switch req.Action {
 	case "kick":
 		delete(c.peers, req.Target)
-		log.Printf("kick %s from %s by %s", req.Target[:8], req.CommunityID[:8], req.PeerID[:8])
+		delete(c.signals, req.Target)
+		log.Printf("kick %s from %s by %s", shortID(req.Target), shortID(req.CommunityID), shortID(req.PeerID))
+		s.publishPeerLocked(c, peerEvent{PeerID: req.Target, Online: false})
 		unlock = false
 		c.mu.Unlock()
-		s.publishPeer(c, peerEvent{PeerID: req.Target, Online: false})
 	case "ban":
+		if err := s.store.Ban(req.CommunityID, req.Target); err != nil {
+			http.Error(w, "ban failed", http.StatusInternalServerError)
+			return
+		}
 		delete(c.peers, req.Target)
+		delete(c.signals, req.Target)
 		c.banned[req.Target] = true
-		s.store.Ban(req.CommunityID, req.Target)
-		log.Printf("ban %s from %s by %s", req.Target[:8], req.CommunityID[:8], req.PeerID[:8])
+		log.Printf("ban %s from %s by %s", shortID(req.Target), shortID(req.CommunityID), shortID(req.PeerID))
+		s.publishPeerLocked(c, peerEvent{PeerID: req.Target, Online: false})
 		unlock = false
 		c.mu.Unlock()
-		s.publishPeer(c, peerEvent{PeerID: req.Target, Online: false})
 	case "unban":
 		target := req.Target
 		if !validPeerID(target) {
 			http.Error(w, "invalid peer prefix", http.StatusBadRequest)
 			return
 		}
-		if len(target) < len(c.creator) {
+		// Full peer identifiers are 64 hexadecimal characters. Shorter
+		// targets are UI prefixes and must resolve to exactly one banned
+		// peer; using the current creator's length here would make the
+		// prefix behavior depend on unrelated role state.
+		if len(target) < 64 {
 			matches := make([]string, 0, 1)
 			for id := range c.banned {
 				if strings.HasPrefix(strings.ToLower(id), strings.ToLower(target)) {
@@ -172,15 +171,23 @@ func (s *Server) handleMod(w http.ResponseWriter, r *http.Request) {
 		delete(c.banned, target)
 		log.Printf("unban %s from %s by %s", target[:min(8, len(target))], req.CommunityID[:min(8, len(req.CommunityID))], req.PeerID[:min(8, len(req.PeerID))])
 	case "silence":
+		if c.silenced == nil {
+			c.silenced = make(map[string]int64)
+		}
 		until := time.Now().Add(30 * time.Minute).Unix()
 		c.silenced[req.Target] = until
-		log.Printf("silence %s until %d", req.Target[:8], until)
+		log.Printf("silence %s until %d", shortID(req.Target), until)
 	case "unsilence":
 		delete(c.silenced, req.Target)
 	default:
 		http.Error(w, "unknown action", http.StatusBadRequest)
 		return
 	}
+	if unlock {
+		c.mu.Unlock()
+		unlock = false
+	}
+	s.clearFailures(clientIP(r), req.CommunityID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -253,9 +260,15 @@ func (s *Server) handleModerateText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	commLevel := s.store.GetSetting("mod_"+cid, "off")
-	commPrompt := s.store.GetSetting("modprompt_"+cid, "")
-	adminPrompt := s.store.GetSetting("mod_prompt", "Refuse only explicit sex, violence, threats, and hate. Everything else is allowed, including announcements and jokes.")
+	if s.store == nil {
+		http.Error(w, "moderation store unavailable", http.StatusInternalServerError)
+		return
+	}
+	commLevel, commPrompt, adminPrompt, err := s.store.GetModPolicy(cid, "Refuse only explicit sex, violence, threats, and hate. Everything else is allowed, including announcements and jokes.")
+	if err != nil {
+		http.Error(w, "moderation store", http.StatusInternalServerError)
+		return
+	}
 	effective := strictest(s.modLevel, commLevel)
 
 	// choose the prompt from the stricter source
@@ -292,18 +305,35 @@ func (s *Server) handleModerateText(w http.ResponseWriter, r *http.Request) {
 		action = effective
 		reason = "mot-clé détecté"
 	}
-	if action == "ban" && req.Purpose == "post" && cid != "" && req.PeerID != s.creatorPeer(cid) {
-		if !s.admit(w, s.existingCommunity(cid), req.PeerID) {
-			return
-		}
-		if err := s.store.BanWallPoster(cid, req.PeerID); err != nil {
-			http.Error(w, "wall restriction unavailable", http.StatusInternalServerError)
-			return
+	if action == "ban" && req.Purpose == "post" && cid != "" {
+		c := s.existingCommunity(cid)
+		if c == nil {
+			// With no loaded community there is no admission to recheck. Keep
+			// the creator exception, but never turn this into a new community.
+			if req.PeerID != s.creatorPeer(cid) && !s.admit(w, c, req.PeerID) {
+				return
+			}
+		} else {
+			c.mu.Lock()
+			creator := s.creatorLocked(c, cid)
+			if creator != req.PeerID {
+				if reason, status := s.admissionErrorLocked(c, req.PeerID, time.Now().Unix()); status != 0 {
+					c.mu.Unlock()
+					http.Error(w, reason, status)
+					return
+				}
+				if err := s.store.BanWallPoster(cid, req.PeerID); err != nil {
+					c.mu.Unlock()
+					http.Error(w, "wall restriction unavailable", http.StatusInternalServerError)
+					return
+				}
+			}
+			c.mu.Unlock()
 		}
 	}
 
 	if action != "allow" && len(cid) >= 8 {
-		log.Printf("moderate %s action=%s", cid[:8], action)
+		log.Printf("moderate %s action=%s", shortID(cid), action)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{

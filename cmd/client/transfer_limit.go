@@ -1,12 +1,16 @@
 package main
 
 import (
-	"encoding/json"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"log"
 	"math"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -110,13 +114,37 @@ func transferSlots(configured, fallback int) int {
 
 // trimFinishedTransfers drops completed rows once the map is past the waiting bound.
 // Done and error entries are history. They must not grow the map without limit.
-// Paused and queued rows stay: the user can still resume or delete them.
+// Paused, queued, interrupted, and active rows stay: the user can still resume
+// or delete them. A multi-source group is removed only when every row is terminal;
+// deleting one failed row while another row remains could make the file look complete.
 func trimFinishedTransfers(items map[string]*Download) {
 	if len(items) <= maxQueuedTransfers {
 		return
 	}
+	groupTerminal := make(map[string]bool)
+	for _, dl := range items {
+		if dl == nil || dl.Group == "" {
+			continue
+		}
+		if _, seen := groupTerminal[dl.Group]; !seen {
+			groupTerminal[dl.Group] = true
+		}
+		if dl.Status != "done" && dl.Status != "error" {
+			groupTerminal[dl.Group] = false
+		}
+	}
 	for key, dl := range items {
-		if dl == nil || dl.Status == "done" || dl.Status == "error" {
+		if dl == nil {
+			delete(items, key)
+			continue
+		}
+		if dl.Group == "" {
+			if dl.Status == "done" || dl.Status == "error" {
+				delete(items, key)
+			}
+			continue
+		}
+		if groupTerminal[dl.Group] {
 			delete(items, key)
 		}
 	}
@@ -126,7 +154,7 @@ func trimFinishedTransfers(items map[string]*Download) {
 func countTransfer(items map[string]*Download, status string) int {
 	n := 0
 	for _, dl := range items {
-		if dl != nil && dl.Status == status {
+		if dl != nil && dl.Status == status && !(status == "active" && dl.RangeDone) {
 			n++
 		}
 	}
@@ -144,10 +172,13 @@ func pickDownloadsToStart(items map[string]*Download, active, limit int, connect
 	}
 	queued := make([]*Download, 0, len(items))
 	for _, dl := range items {
-		if dl == nil || dl.Status != "queued" {
+		if dl == nil || dl.Status != "queued" || dl.RangeDone {
 			continue
 		}
-		if !connected[dl.PeerID] {
+		// A direct session belongs to one community. A row in another
+		// community must never become runnable merely because the peer has
+		// some other direct session open.
+		if !connected[transferConnectionKey(dl.PeerID, dl.CommunityID)] {
 			continue
 		}
 		queued = append(queued, dl)
@@ -167,62 +198,367 @@ func pickDownloadsToStart(items map[string]*Download, active, limit int, connect
 	return queued
 }
 
+// downloadPathTokenLocked mixes the per-process salt into a generated partial
+// path token. The caller holds c.mu; random salt generation failure refuses the
+// request instead of falling back to a predictable cross-process name.
+func (c *Client) downloadPathTokenLocked(base string) (string, error) {
+	if c.downloadPathSalt == "" {
+		salt, err := newDownloadPathSalt()
+		if err != nil {
+			return "", err
+		}
+		c.downloadPathSalt = salt
+	}
+	return c.downloadPathSalt + "|" + base, nil
+}
+
+// downloadPathSafeLocked reports whether a row may write or publish through
+// path. Legacy rows are accepted only for a partial file directly inside the
+// configured download directory; a final name or an outside path is refused.
+// The caller holds c.mu.
+func (c *Client) downloadPathSafeLocked(dl *Download) bool {
+	if dl == nil || dl.Path == "" || !acceptTransferName(dl.Name) {
+		return false
+	}
+	dir := c.config.DownloadDir
+	if strings.TrimSpace(dir) == "" {
+		dir = defaultDownloadDir()
+	}
+	dir = filepath.Clean(dir)
+	if filepath.Dir(dl.Path) != dir || !strings.HasSuffix(filepath.Base(dl.Path), ".part") {
+		return false
+	}
+	final := filepath.Join(dir, filepath.Base(dl.Name))
+	return dl.Path != final && filepath.Base(dl.Path) != ".part"
+}
+
+// reusablePartialPathLocked reports whether path is the hidden, request-specific
+// partial name generated for the configured download directory. Legacy rows
+// with arbitrary paths are never trusted as resume handles. The caller holds
+// c.mu.
+func (c *Client) reusablePartialPathLocked(path, name string) bool {
+	if !c.downloadPathSafeLocked(&Download{Name: name, Path: path}) {
+		return false
+	}
+	base := filepath.Base(path)
+	if !strings.HasPrefix(base, ".") {
+		return false
+	}
+	stem := strings.TrimSuffix(strings.TrimPrefix(base, "."), ".part")
+	dot := strings.LastIndex(stem, ".")
+	if dot <= 0 || len(stem[dot+1:]) != 16 || stem[:dot] != filepath.Base(strings.TrimSpace(name)) {
+		return false
+	}
+	_, err := hex.DecodeString(stem[dot+1:])
+	return err == nil
+}
+
+// downloadGroupPathStartedLocked reports whether this exact logical group
+// already owns path. It lets later rows of a batch share a fresh partial file
+// without making an unrelated existing file writable.
+func (c *Client) downloadGroupPathStartedLocked(group, name, path string) bool {
+	if group == "" {
+		return false
+	}
+	for _, dl := range c.downloads {
+		if dl != nil && dl.Group == group && dl.Name == name && dl.Path == path {
+			return true
+		}
+	}
+	return false
+}
+
 // enqueueDownload records one incoming file and starts it when a slot is free.
 // offset below zero means resume from the bytes already in the partial file,
 // and end zero means read through EOF. A paused row becomes queued again:
 // asking for the same file is how the user resumes it. The returned bool is
-// false when the waiting list is already full.
-func (c *Client) enqueueDownload(peerID, name string, total, offset, end int64) bool {
-	if peerID == "" || name == "" {
-		return false
+// false when the waiting list is already full or the peer/name row belongs to
+// another community.
+func (c *Client) enqueueDownload(peerID, communityID, name string, total, offset, end int64) bool {
+	return c.enqueueDownloadGroup(peerID, communityID, name, total, offset, end, "")
+}
+
+// enqueueDownloadGroup records one incoming range. group is empty for a
+// single-source download and shared by all rows of a multi-source download.
+func (c *Client) enqueueDownloadGroup(peerID, communityID, name string, total, offset, end int64, group string) bool {
+	c.downloadWriteMu.Lock()
+	c.mu.Lock()
+	accepted, promote := c.enqueueDownloadGroupLocked(peerID, communityID, name, total, offset, end, group)
+	c.mu.Unlock()
+	c.downloadWriteMu.Unlock()
+	if accepted && promote {
+		c.promoteDownloads()
+	}
+	return accepted
+}
+
+// enqueueDownloadGroupLocked records one range while c.mu is held. The second
+// result asks the caller to promote downloads after releasing the lock; no
+// network request is made while the lock is held.
+func (c *Client) enqueueDownloadGroupLocked(peerID, communityID, name string, total, offset, end int64, group string) (accepted, promote bool) {
+	if peerID == "" || communityID == "" || !acceptTransferName(name) {
+		return false, false
 	}
 	key := peerID + "|" + name
-	c.mu.Lock()
 	if c.downloads == nil {
 		c.downloads = map[string]*Download{}
 	}
 	trimFinishedTransfers(c.downloads)
+	var previous *Download
 	if existing := c.downloads[key]; existing != nil {
+		previous = existing
+		if existing.CommunityID != communityID {
+			return false, false
+		}
+		if group != "" && existing.Group == group && (existing.Status == "done" || existing.Status == "error") {
+			// A terminal row already belongs to this logical group. Starting the
+			// same group again could alias its old partial path or leave sibling
+			// rows behind; a new multi-source request uses a new group id.
+			return false, false
+		}
+		if existing.Group != group && existing.Status != "done" && existing.Status != "error" {
+			// A new request must not resume or overwrite another logical
+			// multi-source group using the same peer and file name.
+			return false, false
+		}
 		switch existing.Status {
 		case "active", "queued":
-			c.mu.Unlock()
-			return true
-		case "paused":
+			return true, false
+		case "paused", "interrupted":
+			if !c.reusablePartialPathLocked(existing.Path, existing.Name) {
+				// A legacy row cannot be resumed through an arbitrary path. Keep
+				// its bytes untouched and make it retryable as a fresh request.
+				existing.Status = "error"
+				existing.RangeDone = false
+				resetTransferSpeed(existing)
+				return false, false
+			}
+			if existing.RangeDone {
+				// The bytes for this range are already present. Do not issue a
+				// zero-length GET; the other group rows can finish the file.
+				existing.Status = "active"
+				return true, true
+			}
+			// A repeated offer for the same row resumes its existing partial
+			// path and offset. In particular, an interrupted single-source row
+			// must not fall through and replace itself with a fresh request.
 			existing.Status = "queued"
 			existing.QueuedAt = time.Now().UnixNano()
 			resetTransferSpeed(existing)
-			c.mu.Unlock()
-			c.promoteDownloads()
-			return true
+			return true, true
 		}
 	}
-	if countTransfer(c.downloads, "queued")+countTransfer(c.downloads, "active")+countTransfer(c.downloads, "paused") >= maxQueuedTransfers {
-		c.mu.Unlock()
+	if countTransfer(c.downloads, "queued")+countTransfer(c.downloads, "active")+countTransfer(c.downloads, "paused")+countTransfer(c.downloads, "interrupted") >= maxQueuedTransfers {
 		log.Printf("download queue full, refused %s", name)
-		return false
+		return false, false
 	}
-	part := c.downloadPartPathLocked(name)
+	part := ""
+	reuse := false
+	var resumedSize int64
+	if previous != nil && group == "" && previous.Group == "" && previous.Status == "error" &&
+		previous.Path != "" && previous.Total == total && previous.End == end &&
+		!downloadRangeComplete(previous) && (offset < 0 || previous.Offset == offset) && c.reusablePartialPathLocked(previous.Path, previous.Name) {
+		// Only a single-source retry of the same unfinished request may reuse
+		// its own hidden partial file. Multi-source batches always start with a
+		// fresh group path so one row cannot inherit another row's bytes.
+		part = previous.Path
+		reuse = true
+	}
+	if reuse {
+		info, statErr := files.RegularFileInfo(filepath.Dir(part), filepath.Base(part))
+		switch {
+		case statErr == nil:
+			if info.Size() != previous.Offset {
+				// The file was truncated, extended, or replaced outside the row's
+				// bookkeeping. Never mix its bytes with a new request.
+				reuse = false
+				part = ""
+			} else {
+				resumedSize = info.Size()
+			}
+		case os.IsNotExist(statErr):
+			if previous.Offset != 0 {
+				reuse = false
+				part = ""
+			}
+		default:
+			// A symlink, hard link, permission error, or replaced parent is not
+			// a safe resume source.
+			return false, false
+		}
+	}
+	if !reuse {
+		base := group
+		if base == "" {
+			c.downloadPathSeq++
+			base = fmt.Sprintf("single-%d", c.downloadPathSeq)
+		}
+		token, err := c.downloadPathTokenLocked(base)
+		if err != nil {
+			return false, false
+		}
+		part = partFileUnique(c.config.DownloadDir, name, token)
+
+		// A fresh path must not already contain a file. Later rows of the same
+		// multi-source group are the deliberate exception: they share the path
+		// created by the first row of this batch.
+		pathStarted := c.downloadGroupPathStartedLocked(group, name, part)
+		if group == "" && c.downloadPathInUseLocked(part) {
+			return false, false
+		}
+		if group != "" && c.downloadPathInUseLocked(part) && !pathStarted {
+			return false, false
+		}
+		_, statErr := files.RegularFileInfo(filepath.Dir(part), filepath.Base(part))
+		if statErr == nil && !pathStarted {
+			return false, false
+		}
+		if statErr != nil && !os.IsNotExist(statErr) {
+			return false, false
+		}
+	}
 	if offset < 0 {
 		offset = 0
-		if info, err := os.Stat(part); err == nil {
-			offset = info.Size()
+		if reuse {
+			offset = resumedSize
+		} else {
+			// A fresh request never resumes an arbitrary file that happens to
+			// occupy its generated name.
+			_, statErr := files.RegularFileInfo(filepath.Dir(part), filepath.Base(part))
+			if statErr == nil {
+				return false, false
+			}
+			if !os.IsNotExist(statErr) {
+				return false, false
+			}
+		}
+		if offset > total || (end > 0 && offset > end) {
+			return false, false
 		}
 		end = 0
+	} else if !reuse && group == "" && offset != 0 {
+		// Writing at a nonzero offset into a fresh single-source path could
+		// create a sparse file or leave old trailing bytes.
+		return false, false
 	}
 	now := time.Now().UnixNano()
 	c.downloads[key] = &Download{
-		Name:     name,
-		PeerID:   peerID,
-		Offset:   offset,
-		Total:    total,
-		Status:   "queued",
-		Path:     part,
-		Started:  time.Now().Unix(),
-		End:      end,
-		QueuedAt: now,
+		CommunityID: communityID,
+		Name:        name,
+		PeerID:      peerID,
+		Offset:      offset,
+		Total:       total,
+		Status:      "queued",
+		Path:        part,
+		Started:     time.Now().Unix(),
+		End:         end,
+		Group:       group,
+		QueuedAt:    now,
+	}
+	return true, true
+}
+
+// downloadGroupRow is one source range in an atomic multi-source enqueue.
+type downloadGroupRow struct {
+	peerID string
+	offset int64
+	end    int64
+}
+
+// enqueueDownloadGroupBatch inserts every source range before promoting any
+// of them. If a later row is refused, all rows touched by this batch are
+// restored, so no GET can have been sent for a half-created logical download.
+// The caller must not hold c.mu.
+func (c *Client) enqueueDownloadGroupBatch(communityID, name string, total int64, rows []downloadGroupRow, group string) bool {
+	if communityID == "" || !acceptTransferName(name) || group == "" || len(rows) == 0 {
+		return false
+	}
+	c.downloadWriteMu.Lock()
+	promote := false
+	defer func() {
+		c.downloadWriteMu.Unlock()
+		if promote {
+			c.promoteDownloads()
+		}
+	}()
+	c.mu.Lock()
+	if c.downloads == nil {
+		c.downloads = map[string]*Download{}
+	}
+	// Snapshot the whole map, not just the requested keys: trimming may remove
+	// unrelated history before a later row is refused. Restoration then returns
+	// the exact pre-request state, including pointer identity and row values.
+	type snapshot struct {
+		pointer *Download
+		value   Download
+	}
+	originals := make(map[string]snapshot, len(c.downloads))
+	for key, old := range c.downloads {
+		if old == nil {
+			originals[key] = snapshot{}
+			continue
+		}
+		originals[key] = snapshot{pointer: old, value: *old}
+	}
+	restore := func() {
+		for key := range c.downloads {
+			delete(c.downloads, key)
+		}
+		for key, old := range originals {
+			if old.pointer == nil {
+				c.downloads[key] = nil
+				continue
+			}
+			*old.pointer = old.value
+			c.downloads[key] = old.pointer
+		}
+	}
+	seen := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		if row.peerID == "" || row.offset < 0 || row.end <= row.offset || row.end > total ||
+			!c.downloadSourceAllowedLocked(row.peerID, communityID, true) {
+			c.mu.Unlock()
+			return false
+		}
+		key := row.peerID + "|" + name
+		if seen[key] {
+			c.mu.Unlock()
+			return false
+		}
+		seen[key] = true
+		if old := c.downloads[key]; old != nil {
+			if old.CommunityID != communityID {
+				// Even terminal history cannot be reused by another community.
+				c.mu.Unlock()
+				return false
+			}
+			if old.Status != "done" && old.Status != "error" {
+				// A batch starts a new logical group; it never merges with an
+				// already running or waiting request for the same peer and name.
+				c.mu.Unlock()
+				return false
+			}
+		}
+	}
+	for _, row := range rows {
+		accepted, requestPromotion := c.enqueueDownloadGroupLocked(row.peerID, communityID, name, total, row.offset, row.end, group)
+		if !accepted {
+			// A refused batch must not promote unrelated pre-existing rows after
+			// rolling back rows inserted by this request.
+			promote = false
+			restore()
+			c.mu.Unlock()
+			return false
+		}
+		promote = promote || requestPromotion
+	}
+	for _, row := range rows {
+		key := row.peerID + "|" + name
+		if dl := c.downloads[key]; dl != nil && dl.Group == group {
+			dl.GroupSize = len(rows)
+		}
 	}
 	c.mu.Unlock()
-	c.promoteDownloads()
 	return true
 }
 
@@ -231,29 +567,73 @@ func (c *Client) downloadPartPathLocked(name string) string {
 	return partFile(c.config.DownloadDir, name)
 }
 
+// downloadRequestRemaining returns the still-needed part of one row. A row
+// whose received offset already reaches its assigned end needs only its EOF;
+// issuing another data GET would either be empty or overlap another range.
+func downloadRequestRemaining(dl *Download) (start, length, end int64, ok bool) {
+	if dl == nil || dl.Offset < 0 || dl.Total < 0 || dl.Offset > dl.Total || dl.End < 0 || dl.End > dl.Total {
+		return 0, 0, 0, false
+	}
+	start = dl.Offset
+	if dl.End > 0 {
+		if start >= dl.End {
+			return 0, 0, 0, false
+		}
+		return start, dl.End - start, dl.End, true
+	}
+	if dl.Total == 0 {
+		if start == 0 {
+			return 0, 0, 0, true
+		}
+		return 0, 0, 0, false
+	}
+	if start >= dl.Total {
+		return 0, 0, 0, false
+	}
+	return start, dl.Total - start, dl.Total, true
+}
+
 // promoteDownloads starts queued downloads while fewer than the limit are active.
-// The caller must not hold c.mu.
+// Only a direct session owned by the row's own community is eligible. The
+// caller must not hold c.mu or downloadWriteMu.
 func (c *Client) promoteDownloads() {
+	c.downloadWriteMu.Lock()
 	c.mu.Lock()
 	limit := transferSlots(c.config.MaxDownloads, defaultMaxDownloads)
 	active := countTransfer(c.downloads, "active")
 	connected := make(map[string]bool, len(c.conns))
 	for id, sec := range c.conns {
-		if sec != nil && !c.relayMode[id] {
-			connected[id] = true
+		communityID := c.linkCommunity[id]
+		if sec != nil && !c.relayModeFor(id, communityID) && communityID != "" && c.peerAdmittedLocked(id, communityID) {
+			connected[transferConnectionKey(id, communityID)] = true
 		}
 	}
 	start := pickDownloadsToStart(c.downloads, active, limit, connected)
 	jobs := make([]downloadJob, 0, len(start))
 	for _, dl := range start {
-		dl.Status = "active"
-		length := int64(0)
-		if dl.End > dl.Offset {
-			length = dl.End - dl.Offset
+		if dl.CommunityID == "" || dl.RangeDone {
+			continue
 		}
-		jobs = append(jobs, downloadJob{peer: dl.PeerID, name: dl.Name, offset: dl.Offset, length: length, conn: c.conns[dl.PeerID]})
+		if !c.downloadPathSafeLocked(dl) {
+			dl.Status = "error"
+			dl.RangeDone = false
+			resetTransferSpeed(dl)
+			continue
+		}
+		_, length, _, ok := downloadRequestRemaining(dl)
+		if !ok {
+			// The bytes are present but the EOF was lost. Do not issue a
+			// zero-length or overlapping request; make the row retryable.
+			dl.Status = "error"
+			dl.RangeDone = false
+			resetTransferSpeed(dl)
+			continue
+		}
+		dl.Status = "active"
+		jobs = append(jobs, downloadJob{peer: dl.PeerID, community: dl.CommunityID, name: dl.Name, offset: dl.Offset, length: length, conn: c.conns[dl.PeerID], row: dl})
 	}
 	c.mu.Unlock()
+	c.downloadWriteMu.Unlock()
 	for _, job := range jobs {
 		c.sendDownloadGET(job)
 	}
@@ -261,11 +641,13 @@ func (c *Client) promoteDownloads() {
 
 // downloadJob is one GET that promoteDownloads already marked active.
 type downloadJob struct {
-	peer   string
-	name   string
-	offset int64
-	length int64
-	conn   *session.SecureConn
+	peer      string
+	community string
+	name      string
+	offset    int64
+	length    int64
+	conn      *session.SecureConn
+	row       *Download // exact row generation that authorized this GET
 }
 
 // sendDownloadGET asks the peer for the bytes of one active download.
@@ -273,8 +655,15 @@ type downloadJob struct {
 func (c *Client) sendDownloadGET(job downloadJob) {
 	c.mu.Lock()
 	dl := c.downloads[job.peer+"|"+job.name]
-	if dl == nil || dl.Status != "active" {
+	if job.community == "" || dl == nil || dl != job.row || dl.Status != "active" || dl.CommunityID != job.community || dl.Offset != job.offset {
 		c.mu.Unlock()
+		return
+	}
+	// Recheck the connection immediately before using the captured session.
+	// A replacement or a revoked direct link must not receive this GET.
+	if c.conns[job.peer] != job.conn || c.linkCommunity[job.peer] != job.community || !c.peerAdmittedLocked(job.peer, job.community) || c.relayModeFor(job.peer, job.community) {
+		c.mu.Unlock()
+		c.reconcileStaleDownloadGET(job)
 		return
 	}
 	c.mu.Unlock()
@@ -282,12 +671,14 @@ func (c *Client) sendDownloadGET(job downloadJob) {
 		if why != nil {
 			log.Printf("download %s: %v", job.name, why)
 		}
+		c.downloadWriteMu.Lock()
 		c.mu.Lock()
-		if dl := c.downloads[job.peer+"|"+job.name]; dl != nil && dl.Status == "active" {
-			dl.Status = "error"
-			resetTransferSpeed(dl)
+		if current := c.downloads[job.peer+"|"+job.name]; current == job.row && current != nil && current.Status == "active" && current.CommunityID == job.community && current.Offset == job.offset {
+			current.Status = "error"
+			resetTransferSpeed(current)
 		}
 		c.mu.Unlock()
+		c.downloadWriteMu.Unlock()
 		c.promoteDownloads()
 	}
 	if job.conn == nil {
@@ -300,64 +691,247 @@ func (c *Client) sendDownloadGET(job downloadJob) {
 		fail(err)
 		return
 	}
-	if err := c.writeLimited(job.peer, job.conn, b); err != nil {
+	// Rate limiting can sleep, so validate the row and session after the wait.
+	// The read lock covers the actual small GET write: a replacement or a new
+	// download generation cannot slip between the check and the network write.
+	if err := c.applyRateLimit(job.peer, len(b)); err != nil {
 		fail(err)
 		return
 	}
+	c.mu.RLock()
+	current := c.conns[job.peer] == job.conn && c.linkCommunity[job.peer] == job.community && c.peerAdmittedLocked(job.peer, job.community) && !c.relayModeFor(job.peer, job.community) && c.downloads[job.peer+"|"+job.name] == job.row && job.row.Status == "active" && job.row.Offset == job.offset
+	var writeErr error
+	if current {
+		writeErr = job.conn.WriteMessage(b)
+	}
+	c.mu.RUnlock()
+	if writeErr != nil {
+		fail(writeErr)
+		return
+	}
+	if !current {
+		c.reconcileStaleDownloadGET(job)
+		return
+	}
+	// A replacement can happen just after the write lock is released. If the
+	// row is still waiting for this GET, park it instead of leaving an active
+	// row with no request in flight on either session.
+	c.reconcileStaleDownloadGET(job)
 	log.Printf("download %s from %s at offset %d", job.name, shortID(job.peer), job.offset)
 }
 
-// runUpload sends one file that admitUpload or promoteUploads already marked active.
-// It always looks for the next queued upload when it finishes, including on error.
-func (c *Client) runUpload(peerID, name string) {
+// reconcileStaleDownloadGET parks an active row when its captured session was
+// replaced or revoked before/after a GET write. A newer row, offset, pause, or
+// completion owns the transition and is left untouched. The caller must not
+// hold c.mu or downloadWriteMu.
+func (c *Client) reconcileStaleDownloadGET(job downloadJob) {
+	c.downloadWriteMu.Lock()
+	c.mu.Lock()
+	dl := c.downloads[job.peer+"|"+job.name]
+	connectionCurrent := c.conns[job.peer] == job.conn && c.linkCommunity[job.peer] == job.community && c.peerAdmittedLocked(job.peer, job.community) && !c.relayModeFor(job.peer, job.community)
+	if dl == job.row && dl != nil && dl.Status == "active" && dl.CommunityID == job.community && dl.Offset == job.offset && !connectionCurrent {
+		dl.Status = "interrupted"
+		resetTransferSpeed(dl)
+		c.mu.Unlock()
+		c.downloadWriteMu.Unlock()
+		c.promoteDownloads()
+		c.reassignStalled()
+		return
+	}
+	c.mu.Unlock()
+	c.downloadWriteMu.Unlock()
+}
+
+// uploadShareValidLocked reports whether an exact-mode upload still belongs to
+// a currently configured, visible share. Legacy path-only queue rows have no
+// root metadata and retain their compatibility behavior; request-driven rows
+// always take this check.
+// The caller holds c.mu for reading or writing.
+func (c *Client) uploadShareValidLocked(up *Download) bool {
+	if up == nil {
+		return false
+	}
+	if up.LocalRoot == "" {
+		return true
+	}
+	if up.CommunityID == "" || up.LocalPath == "" || up.LocalName == "" || !filepath.IsAbs(up.LocalPath) {
+		return false
+	}
+	root := filepath.Clean(up.LocalRoot)
+	path := filepath.Clean(up.LocalPath)
+	if root == "" || path != filepath.Join(root, up.LocalName) {
+		return false
+	}
+	for _, sd := range c.sharedDirsForIndexLocked() {
+		if !sameDir(sd.Path, root) {
+			continue
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil || rel != up.LocalName || rel == "." || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			continue
+		}
+		if sd.Community != "" {
+			resolved, ok := canonicalCommunityScope(c.config.Communities, sd.Community)
+			if !ok || resolved != up.CommunityID {
+				continue
+			}
+		} else if _, ok := c.communityByID(up.CommunityID); !ok {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// revokeInvalidUploadsLocked stops queued and active exact-mode uploads whose
+// share, community scope, or root disappeared. Active sends notice the status
+// change at their next frame check; no new GET can revive the row.
+// The caller holds c.mu for writing.
+func (c *Client) revokeInvalidUploadsLocked() {
+	for _, up := range c.uploads {
+		if up == nil || up.LocalRoot == "" || up.Status == "done" || up.Status == "error" {
+			continue
+		}
+		if !c.uploadShareValidLocked(up) {
+			up.Status = "error"
+			resetTransferSpeed(up)
+		}
+	}
+}
+
+// errUploadGenerationChanged reports that a newer GET or a revoked session
+// retired the upload while its frame was being prepared.
+var errUploadGenerationChanged = errors.New("upload generation changed")
+
+// writeUploadFrame applies rate limiting before taking the client read lock,
+// then checks the exact upload generation and captured session while writing.
+// Holding that read lock across the network write prevents a replacement GET
+// from installing a new row between the check and the frame emission.
+func (c *Client) writeUploadFrame(peerID, communityID, name string, gen int64, sec *session.SecureConn, frame []byte) error {
+	if err := c.applyRateLimit(peerID, len(frame)); err != nil {
+		return err
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	up := c.uploads[peerID+"|"+name]
+	if sec == nil || up == nil || up.Status != "active" || up.CommunityID != communityID || up.Gen != gen || !c.uploadShareValidLocked(up) || c.directConnForCommunityLocked(peerID, communityID) != sec {
+		return errUploadGenerationChanged
+	}
+	return sec.WriteMessage(frame)
+}
+
+// runUpload sends one file that admitUpload or promoteUploads already marked
+// active. It retains the compatibility entry point for older callers; new
+// request paths use runUploadForGenerationAndSession with the exact row/session.
+func (c *Client) runUpload(peerID, communityID, name string) {
+	key := peerID + "|" + name
+	c.mu.RLock()
+	up := c.uploads[key]
+	var gen int64
+	if up != nil {
+		gen = up.Gen
+	}
+	c.mu.RUnlock()
+	c.runUploadForGenerationAndSession(peerID, communityID, name, gen, nil)
+}
+
+// runUploadForGenerationAndSession sends only the row generation and direct
+// session that authorized this goroutine. A newer GET or a replaced connection
+// makes the goroutine exit without touching the replacement row.
+func (c *Client) runUploadForGenerationAndSession(peerID, communityID, name string, gen int64, expected *session.SecureConn) {
 	defer c.promoteUploads()
 	key := peerID + "|" + name
 	c.mu.Lock()
 	up := c.uploads[key]
-	if up == nil || up.Status != "active" {
+	if communityID == "" || up == nil || up.Status != "active" || up.CommunityID != communityID || up.Gen != gen {
 		c.mu.Unlock()
 		return
 	}
-	path, offset, length, total, gen := up.LocalPath, up.Offset, up.Length, up.Total, up.Gen
+	currentSec := c.directConnForCommunityLocked(peerID, communityID)
+	if expected != nil && currentSec != expected {
+		c.mu.Unlock()
+		return
+	}
+	sec := currentSec
+	if sec == nil {
+		up.Status = "error"
+		resetTransferSpeed(up)
+		c.mu.Unlock()
+		return
+	}
+	if !c.uploadShareValidLocked(up) {
+		up.Status = "error"
+		resetTransferSpeed(up)
+		c.mu.Unlock()
+		return
+	}
+	path, root, rel, offset, length, total, mtime, hash := up.LocalPath, up.LocalRoot, up.LocalName, up.Offset, up.Length, up.Total, up.LocalMtime, up.LocalHash
 	c.mu.Unlock()
-	rc, _, err := files.OpenRange(path, offset, length)
+	var rc io.ReadCloser
+	var err error
+	if root != "" {
+		// A request-driven share upload must always be pinned to the indexed
+		// metadata and content. A negative timestamp or missing hash is an
+		// invalid exact-mode row, never permission to use the compatibility open.
+		if mtime < 0 || len(hash) != sha256.Size*2 {
+			c.noteUpload(peerID, communityID, name, offset, total, "error", 0, gen)
+			return
+		}
+		// A newer GET replaces this row and increments Gen. Stop an obsolete
+		// whole-file verification as soon as that happens, and also when the
+		// direct session has been replaced, so repeated requests cannot leave
+		// several full-file hashes running for the same upload slot.
+		canceled := func() bool {
+			if !c.uploadStillActive(peerID, communityID, name, gen) {
+				return true
+			}
+			c.mu.RLock()
+			current := c.directConnForCommunityLocked(peerID, communityID)
+			c.mu.RUnlock()
+			return current != sec
+		}
+		rc, _, err = files.OpenRangeWithinExactWithCancel(root, rel, offset, length, total, mtime, hash, canceled)
+	} else {
+		// The legacy entry point is retained for queue tests and older callers.
+		// Request handlers supply a non-empty root and therefore cannot reach it.
+		// OpenRange still rejects every symlink component.
+		rc, _, err = files.OpenRange(path, offset, length)
+	}
 	if err != nil {
-		c.noteUpload(peerID, name, offset, total, "error", 0, gen)
+		c.noteUpload(peerID, communityID, name, offset, total, "error", 0, gen)
 		return
 	}
 	defer rc.Close()
-	c.noteUpload(peerID, name, offset, total, "active", 0, gen)
+	c.noteUpload(peerID, communityID, name, offset, total, "active", 0, gen)
 	buf := make([]byte, 512*1024)
 	for {
-		if !c.uploadStillActive(peerID, name, gen) {
+		if !c.uploadStillActive(peerID, communityID, name, gen) {
 			return
 		}
 		n, err := rc.Read(buf)
 		if n > 0 {
 			frame := files.EncodeBinaryData(name, offset, buf[:n], false)
-			c.mu.RLock()
-			sec, ok := c.conns[peerID]
-			c.mu.RUnlock()
-			if !ok || c.writeLimited(peerID, sec, frame) != nil {
-				c.noteUpload(peerID, name, offset, total, "error", 0, gen)
+			if err := c.writeUploadFrame(peerID, communityID, name, gen, sec, frame); err != nil {
+				c.noteUpload(peerID, communityID, name, offset, total, "error", 0, gen)
 				return
 			}
 			offset += int64(n)
-			c.noteUpload(peerID, name, offset, total, "active", n, gen)
+			c.noteUpload(peerID, communityID, name, offset, total, "active", n, gen)
 		}
 		if err != nil {
-			status := "done"
 			if err != io.EOF {
-				status = "error"
+				// A local read failure is not a successful end of file. Do not
+				// send the normal EOF frame: the receiver must not finalize a
+				// truncated partial download. The row is failed so it can be retried.
+				c.noteUpload(peerID, communityID, name, offset, total, "error", 0, gen)
+				return
 			}
 			frame := files.EncodeBinaryData(name, offset, nil, true)
-			c.mu.RLock()
-			sec, ok := c.conns[peerID]
-			c.mu.RUnlock()
-			if !ok || sec.WriteMessage(frame) != nil {
+			status := "done"
+			if err := c.writeUploadFrame(peerID, communityID, name, gen, sec, frame); err != nil {
 				status = "error"
 			}
-			c.noteUpload(peerID, name, offset, total, status, 0, gen)
+			c.noteUpload(peerID, communityID, name, offset, total, status, 0, gen)
 			return
 		}
 	}
@@ -365,34 +939,50 @@ func (c *Client) runUpload(peerID, name string) {
 
 // uploadStillActive reports whether this outgoing file still owns a slot.
 // A dropped connection or a newer GET must stop the send so the slot is freed.
-func (c *Client) uploadStillActive(peerID, name string, gen int64) bool {
+func (c *Client) uploadStillActive(peerID, communityID, name string, gen int64) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	up := c.uploads[peerID+"|"+name]
-	return up != nil && up.Status == "active" && up.Gen == gen
+	return communityID != "" && up != nil && up.Status == "active" && up.CommunityID == communityID && up.Gen == gen && c.uploadShareValidLocked(up)
 }
 
-// writeDownloadChunk writes one received block at offset.
-// The caller checks that the download is still active before and after.
+// writeDownloadChunk writes one received block at offset below the download
+// directory. The files package pins the root and rejects symlink or hard-link
+// replacement; the caller checks that the download is still active afterwards.
 func writeDownloadChunk(path string, offset int64, data []byte) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0644)
-	if err != nil {
+	return files.WriteRangeWithin(filepath.Dir(path), filepath.Base(path), offset, data)
+}
+
+// ensureEmptyDownloadFile materializes the partial path of an empty download.
+// A zero-length peer response has no chunk to create it, so the final rename
+// would otherwise fail. An existing partial file is accepted only when it is
+// already an empty regular file; a nonempty or unsafe path is left untouched.
+func ensureEmptyDownloadFile(path string) error {
+	root, name := filepath.Dir(path), filepath.Base(path)
+	info, err := files.RegularFileInfo(root, name)
+	if err == nil {
+		if info.Size() != 0 {
+			return errors.New("nonempty partial file for an empty download")
+		}
+		return nil
+	}
+	if !os.IsNotExist(err) {
 		return err
 	}
-	defer f.Close()
-	if offset > 0 {
-		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			return err
-		}
-	}
-	_, err = f.Write(data)
-	return err
+	return files.WriteRangeWithin(root, name, 0, nil)
 }
 
-// acceptTransferName keeps a modest file name for a local transfer command.
-// A control character or a huge name is refused.
+// acceptTransferName keeps a modest, canonical relative file name for a local
+// transfer command. Index entries use canonical relative names, so rejecting
+// absolute paths, dot components, and non-canonical spellings does not discard
+// a valid shared file. It also prevents a remote name from making final
+// publication derive a path outside the download directory.
 func acceptTransferName(name string) bool {
-	if name == "" || len(name) > 512 {
+	if name == "" || len(name) > 512 || filepath.IsAbs(name) || filepath.VolumeName(name) != "" {
+		return false
+	}
+	clean := filepath.Clean(name)
+	if clean == "." || clean == ".." || clean != name || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) {
 		return false
 	}
 	for _, r := range name {
@@ -476,7 +1066,7 @@ func (c *Client) handleDownloadControl(w http.ResponseWriter, r *http.Request) {
 		Peer   string `json:"peer"`
 		Name   string `json:"name"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 4096, &req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -505,8 +1095,16 @@ func (c *Client) handleDownloadControl(w http.ResponseWriter, r *http.Request) {
 
 // pauseDownload stops one active or queued download and lets the next queued file start.
 // The partial file is kept. A paused row does not occupy a slot.
-func (c *Client) pauseDownload(peerID, name string) bool {
+func (c *Client) pauseDownload(peerID, name string) (ok bool) {
 	key := peerID + "|" + name
+	c.downloadWriteMu.Lock()
+	promote := false
+	defer func() {
+		c.downloadWriteMu.Unlock()
+		if promote {
+			c.promoteDownloads()
+		}
+	}()
 	c.mu.Lock()
 	dl := c.downloads[key]
 	if dl == nil || (dl.Status != "active" && dl.Status != "queued") {
@@ -516,61 +1114,189 @@ func (c *Client) pauseDownload(peerID, name string) bool {
 	dl.Status = "paused"
 	resetTransferSpeed(dl)
 	c.mu.Unlock()
-	c.promoteDownloads()
+	promote = true
 	return true
 }
 
 // resumeDownload puts a paused download back on the queue, at the tail,
 // and starts it when a slot and the peer are free.
-func (c *Client) resumeDownload(peerID, name string) bool {
+func (c *Client) resumeDownload(peerID, name string) (ok bool) {
 	key := peerID + "|" + name
+	c.downloadWriteMu.Lock()
+	promote := false
+	defer func() {
+		c.downloadWriteMu.Unlock()
+		if promote {
+			c.promoteDownloads()
+		}
+	}()
 	c.mu.Lock()
 	dl := c.downloads[key]
 	if dl == nil || dl.Status != "paused" {
 		c.mu.Unlock()
 		return false
 	}
+	if !c.reusablePartialPathLocked(dl.Path, dl.Name) {
+		dl.Status = "error"
+		dl.RangeDone = false
+		resetTransferSpeed(dl)
+		c.mu.Unlock()
+		return false
+	}
+	if dl.RangeDone {
+		// Do not request an already delivered range again. The other rows
+		// still own the completion of the logical file.
+		dl.Status = "active"
+		c.mu.Unlock()
+		promote = true
+		return true
+	}
 	dl.Status = "queued"
 	dl.QueuedAt = time.Now().UnixNano()
 	c.mu.Unlock()
-	c.promoteDownloads()
+	promote = true
 	return true
 }
 
+// retireCommunityDownloadsLocked removes every row owned by communityID and
+// returns only safe partial paths that can be removed after unlocking. The
+// caller holds downloadWriteMu and c.mu, so no new request can reuse a path.
+func (c *Client) retireCommunityDownloadsLocked(communityID string) []string {
+	removed := make(map[string]*Download)
+	for key, dl := range c.downloads {
+		if dl != nil && dl.CommunityID == communityID {
+			removed[key] = dl
+		}
+	}
+	for key := range removed {
+		delete(c.downloads, key)
+	}
+	paths := make(map[string]bool)
+	for _, dl := range removed {
+		if c.downloadPathSafeLocked(dl) && !c.downloadPathInUseLocked(dl.Path) {
+			paths[dl.Path] = true
+		}
+	}
+	out := make([]string, 0, len(paths))
+	for path := range paths {
+		out = append(out, path)
+	}
+	return out
+}
+
 // deleteDownload drops an active, queued, or paused download and its partial file.
-// A finished file in the download folder is left in place. The next queued file starts.
-func (c *Client) deleteDownload(peerID, name string) bool {
+// A finished file in the download folder is left in place. Deleting one row of a
+// multi-source group cancels the whole logical file, so no source is left writing
+// to a partial path after the user asked to remove it.
+func (c *Client) deleteDownload(peerID, name string) (ok bool) {
 	key := peerID + "|" + name
+	c.downloadWriteMu.Lock()
+	promote := false
+	defer func() {
+		c.downloadWriteMu.Unlock()
+		if promote {
+			c.promoteDownloads()
+		}
+	}()
 	c.mu.Lock()
 	dl := c.downloads[key]
 	if dl == nil || dl.Status == "done" {
 		c.mu.Unlock()
 		return false
 	}
-	path := dl.Path
-	delete(c.downloads, key)
-	c.mu.Unlock()
-	if strings.HasSuffix(path, ".part") {
-		os.Remove(path)
+	if dl.Group != "" {
+		// A group is one logical file. Refuse ambiguous identity instead of
+		// deleting only a subset and leaving siblings able to write.
+		for _, other := range c.downloads {
+			if other == nil || other.Group != dl.Group {
+				continue
+			}
+			if other.Name != dl.Name || other.CommunityID != dl.CommunityID || other.Total != dl.Total || other.GroupSize != dl.GroupSize {
+				c.mu.Unlock()
+				return false
+			}
+		}
 	}
-	c.promoteDownloads()
+	removed := make(map[string]*Download)
+	if dl.Group == "" {
+		removed[key] = dl
+		delete(c.downloads, key)
+	} else {
+		for otherKey, other := range c.downloads {
+			if other != nil && other.Group == dl.Group {
+				removed[otherKey] = other
+				delete(c.downloads, otherKey)
+			}
+		}
+	}
+	// Legacy groups can contain different partial paths. Remove every safe
+	// partial only after the whole group is gone, never an arbitrary row path.
+	remove := make(map[string]bool)
+	for _, row := range removed {
+		if c.downloadPathSafeLocked(row) && !c.downloadPathInUseLocked(row.Path) {
+			remove[row.Path] = true
+		}
+	}
+	c.mu.Unlock()
+	for path := range remove {
+		_ = os.Remove(path)
+	}
+	promote = true
 	return true
 }
 
-// admitUpload queues or starts one outgoing file.
+// admitUpload queues or starts one outgoing file using the legacy path-only
+// entry point. New request handlers should use admitUploadAt with a share root.
 // It returns true when this caller should send the bytes now.
-// A later GET for a file already active or queued replaces that send at the new
-// offset. The previous runUpload stops because its generation no longer matches,
-// so a paused download can resume without a second sender and without a hole.
-func (c *Client) admitUpload(peerID, name, path string, offset, length, total int64) bool {
+func (c *Client) admitUpload(peerID, communityID, name, path string, offset, length, total int64) bool {
+	return c.admitUploadAt(peerID, communityID, name, "", "", path, offset, length, total)
+}
+
+// admitUploadAt queues or starts one outgoing file and retains the exact share
+// root and relative name for the later no-follow open. The metadata-pinned
+// variant is used by request handlers that have just validated a cache row.
+func (c *Client) admitUploadAt(peerID, communityID, name, root, rel, path string, offset, length, total int64) bool {
+	return c.admitUploadAtMetadata(peerID, communityID, name, root, rel, path, offset, length, total, -1, "")
+}
+
+// admitUploadAtMetadata queues one send with the expected modification time
+// and content hash. A validated request pins the descriptor and hash so a path
+// replacement cannot change the bytes sent; share-rooted rows without a valid
+// stamp are refused by runUpload rather than taking a compatibility open. A later GET
+// for the same file replaces the send at the new offset and retires the old one.
+// A peer/name row already owned by another community is never replaced.
+func (c *Client) admitUploadAtMetadata(peerID, communityID, name, root, rel, path string, offset, length, total, mtime int64, hash string) bool {
+	ok, _ := c.admitUploadAtMetadataForSession(peerID, communityID, name, root, rel, path, offset, length, total, mtime, hash, nil)
+	return ok
+}
+
+// admitUploadAtMetadataForSession admits an upload and returns the exact row
+// generation. When expected is non-nil, the direct session check and row creation
+// share c.mu, so a replaced connection cannot authorize a stale GET.
+func (c *Client) admitUploadAtMetadataForSession(peerID, communityID, name, root, rel, path string, offset, length, total, mtime int64, hash string, expected *session.SecureConn) (bool, int64) {
+	if peerID == "" || communityID == "" || name == "" {
+		return false, 0
+	}
+	if root != "" && (mtime < 0 || len(hash) != sha256.Size*2) {
+		// A share-rooted request must carry a complete exact stamp. Reject it
+		// before creating a row instead of falling back to a weaker open.
+		return false, 0
+	}
 	key := peerID + "|" + name
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if expected != nil && c.directConnForCommunityLocked(peerID, communityID) != expected {
+		return false, 0
+	}
 	if c.uploads == nil {
 		c.uploads = map[string]*Download{}
 	}
 	trimFinishedTransfers(c.uploads)
+	c.revokeInvalidUploadsLocked()
 	existing := c.uploads[key]
+	if existing != nil && existing.CommunityID != communityID {
+		return false, 0
+	}
 	gen := int64(1)
 	fresh := existing == nil || (existing.Status != "active" && existing.Status != "queued")
 	if existing != nil {
@@ -580,27 +1306,35 @@ func (c *Client) admitUpload(peerID, name, path string, offset, length, total in
 	waiting := countTransfer(c.uploads, "queued")
 	if fresh && active+waiting >= maxQueuedTransfers {
 		log.Printf("upload queue full, refused %s", name)
-		return false
+		return false, 0
 	}
 	up := &Download{
-		Name:      name,
-		PeerID:    peerID,
-		Offset:    offset,
-		Total:     total,
-		Length:    length,
-		LocalPath: path,
-		Started:   time.Now().Unix(),
-		QueuedAt:  time.Now().UnixNano(),
-		Status:    "queued",
-		Gen:       gen,
+		CommunityID: communityID,
+		Name:        name,
+		PeerID:      peerID,
+		Offset:      offset,
+		Total:       total,
+		Length:      length,
+		LocalPath:   path,
+		LocalRoot:   root,
+		LocalName:   rel,
+		LocalMtime:  mtime,
+		LocalHash:   hash,
+		Started:     time.Now().Unix(),
+		QueuedAt:    time.Now().UnixNano(),
+		Status:      "queued",
+		Gen:         gen,
+	}
+	if !c.uploadShareValidLocked(up) {
+		return false, 0
 	}
 	c.uploads[key] = up
 	active = countTransfer(c.uploads, "active")
-	if active >= transferSlots(c.config.MaxUploads, defaultMaxUploads) || c.conns[peerID] == nil {
-		return false
+	if active >= transferSlots(c.config.MaxUploads, defaultMaxUploads) || c.conns[peerID] == nil || c.linkCommunity[peerID] != communityID || !c.peerAdmittedLocked(peerID, communityID) || c.relayModeFor(peerID, communityID) {
+		return false, 0
 	}
 	up.Status = "active"
-	return true
+	return true, up.Gen
 }
 
 // promoteUploads starts the oldest queued uploads that fit under the limit.
@@ -608,23 +1342,37 @@ func (c *Client) admitUpload(peerID, name, path string, offset, length, total in
 // The caller must not hold c.mu.
 func (c *Client) promoteUploads() {
 	c.mu.Lock()
+	c.revokeInvalidUploadsLocked()
 	limit := transferSlots(c.config.MaxUploads, defaultMaxUploads)
 	active := countTransfer(c.uploads, "active")
 	connected := make(map[string]bool, len(c.conns))
 	for id, sec := range c.conns {
-		if sec != nil {
-			connected[id] = true
+		communityID := c.linkCommunity[id]
+		if sec != nil && !c.relayModeFor(id, communityID) && communityID != "" && c.peerAdmittedLocked(id, communityID) {
+			connected[transferConnectionKey(id, communityID)] = true
 		}
 	}
 	start := pickDownloadsToStart(c.uploads, active, limit, connected)
-	var names []string
+	type uploadStart struct {
+		peer      string
+		community string
+		name      string
+		gen       int64
+		sec       *session.SecureConn
+	}
+	var starts []uploadStart
 	for _, up := range start {
+		if up.CommunityID == "" {
+			continue
+		}
 		up.Status = "active"
-		names = append(names, up.PeerID+"|"+up.Name)
+		starts = append(starts, uploadStart{
+			peer: up.PeerID, community: up.CommunityID, name: up.Name, gen: up.Gen,
+			sec: c.directConnForCommunityLocked(up.PeerID, up.CommunityID),
+		})
 	}
 	c.mu.Unlock()
-	for _, key := range names {
-		peer, name, _ := strings.Cut(key, "|")
-		go c.runUpload(peer, name)
+	for _, start := range starts {
+		go c.runUploadForGenerationAndSession(start.peer, start.community, start.name, start.gen, start.sec)
 	}
 }

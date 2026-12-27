@@ -2,10 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"f2f/internal/files"
 )
@@ -32,6 +35,29 @@ func TestAcceptSearchQueryRejectsEmptyAndHuge(t *testing.T) {
 	}
 	if _, ok := acceptSearchQuery(string(long)); ok {
 		t.Fatal("65 characters should be refused")
+	}
+}
+
+// TestRateLimitedSearchStillInvalidatesOlderWork checks that even a refused
+// UI search cannot leave an older asynchronous result refresh alive.
+func TestRateLimitedSearchStillInvalidatesOlderWork(t *testing.T) {
+	c := &Client{
+		searchResults:    map[string][]SearchHit{"latest": {{Name: "old.txt"}}},
+		searchGeneration: 4,
+		searchQuery:      "old",
+		lastUISearch:     time.Now(),
+	}
+	req := httptest.NewRequest(http.MethodPost, "/search", strings.NewReader(`{"query":"new query"}`))
+	rec := httptest.NewRecorder()
+	c.handleSearchUI(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("rate-limited response = %d", rec.Code)
+	}
+	if c.searchGeneration != 5 {
+		t.Fatalf("search generation = %d, want 5", c.searchGeneration)
+	}
+	if len(c.searchResults["latest"]) != 0 {
+		t.Fatalf("old results survived a new request: %+v", c.searchResults["latest"])
 	}
 }
 
@@ -197,16 +223,27 @@ func TestReindexDropsSensitiveNames(t *testing.T) {
 }
 
 // TestLoadIndexDropsSensitiveNames checks that a cache from before the filter
-// is rewritten without the sensitive rows, and that the log path is not this test's job.
+// is rewritten without the sensitive rows and asks startup to rebuild instead
+// of treating the remaining partial cache as complete.
 func TestLoadIndexDropsSensitiveNames(t *testing.T) {
 	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
 	c, err := NewClient()
 	if err != nil {
 		t.Fatal(err)
 	}
+	dir := t.TempDir()
+	keepPath := filepath.Join(dir, "keep.txt")
+	if err := os.WriteFile(keepPath, []byte("k"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	keepInfo, err := os.Stat(keepPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.config.SharedDirs = []SharedDir{{Path: dir}}
 	raw := map[string]files.FileMeta{
-		"keep.txt":   {Name: "keep.txt", Path: "/tmp/keep.txt"},
-		"tokens.txt": {Name: "tokens.txt", Path: "/tmp/tokens.txt"},
+		"keep.txt":   {Name: "keep.txt", Path: keepPath, Size: keepInfo.Size(), Mtime: keepInfo.ModTime().Unix()},
+		"tokens.txt": {Name: "tokens.txt", Path: filepath.Join(dir, "tokens.txt")},
 	}
 	b, err := json.Marshal(raw)
 	if err != nil {
@@ -216,8 +253,8 @@ func TestLoadIndexDropsSensitiveNames(t *testing.T) {
 	if err := os.WriteFile(path, b, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if !c.loadIndex() {
-		t.Fatal("cache should load")
+	if c.loadIndex() {
+		t.Fatal("a cache with dropped rows must request a rebuild")
 	}
 	c.mu.RLock()
 	_, kept := c.fileIdx["keep.txt"]

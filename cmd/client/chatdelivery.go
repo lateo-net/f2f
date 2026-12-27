@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"f2f/internal/client"
+	"f2f/internal/session"
 )
 
 const (
@@ -59,8 +60,13 @@ func deliveryStatus(id string) string {
 	return "pending"
 }
 
-// queueChatDeliveries atomically adds a message to the bounded outbox for its recipients.
-func (c *Client) queueChatDeliveries(communityID, payload string, peers []string) (string, error) {
+// queueChatDeliveriesLocked adds a message to the bounded outbox for its
+// recipients. The caller holds c.mu; checking the expected configuration here
+// makes the queue mutation atomic with leave, rejoin, and server changes.
+func (c *Client) queueChatDeliveriesLocked(comm CommunityConfig, server string, generation uint64, payload string, peers []string) (string, error) {
+	if !c.communityRequestCurrentLocked(comm, server, generation) {
+		return "", fmt.Errorf("community configuration changed")
+	}
 	if len(peers) == 0 {
 		return "", nil
 	}
@@ -69,7 +75,6 @@ func (c *Client) queueChatDeliveries(communityID, payload string, peers []string
 		return "", err
 	}
 	now := time.Now().Unix()
-	c.mu.Lock()
 	c.pruneChatOutboxLocked(time.Now())
 	unique := make(map[string]bool, len(peers))
 	additions := make([]ChatDelivery, 0, len(peers))
@@ -78,17 +83,12 @@ func (c *Client) queueChatDeliveries(communityID, payload string, peers []string
 			continue
 		}
 		unique[peer] = true
-		additions = append(additions, ChatDelivery{ID: id, CommunityID: communityID, PeerID: peer, Payload: payload, Created: now})
+		additions = append(additions, ChatDelivery{ID: id, CommunityID: comm.ID, PeerID: peer, Payload: payload, Created: now})
 	}
 	if len(c.chatOutbox)+len(additions) > maxChatOutboxMessages || chatOutboxBytes(c.chatOutbox)+chatOutboxBytes(additions) > maxChatOutboxBytes {
-		c.mu.Unlock()
 		return "", fmt.Errorf("message outbox full; retry after pending messages expire or are delivered")
 	}
 	c.chatOutbox = append(c.chatOutbox, additions...)
-	c.mu.Unlock()
-	if err := c.persistChatOutbox(); err != nil {
-		log.Printf("save pending chat messages: %v", err)
-	}
 	return id, nil
 }
 
@@ -107,25 +107,27 @@ func (c *Client) pruneChatOutboxLocked(now time.Time) bool {
 	oldLen := len(c.chatOutbox)
 	cutoff := now.Add(-chatDeliveryTTL).Unix()
 	kept := c.chatOutbox[:0]
-	expired := make(map[string]bool)
+	// The pair (community, ID) is the status key: IDs are unique per message,
+	// but a peer can receive similar IDs in different communities.
+	expired := make(map[[2]string]bool)
 	for _, item := range c.chatOutbox {
 		if item.Created >= cutoff {
 			kept = append(kept, item)
 		} else {
-			expired[item.ID] = true
+			expired[[2]string{item.CommunityID, item.ID}] = true
 		}
 	}
 	c.chatOutbox = kept
-	for id := range expired {
+	for key := range expired {
 		stillPending := false
 		for _, item := range c.chatOutbox {
-			if item.ID == id {
+			if item.CommunityID == key[0] && item.ID == key[1] {
 				stillPending = true
 				break
 			}
 		}
 		if !stillPending {
-			c.setDeliveryStatusLocked(id, "expired")
+			c.setDeliveryStatusLocked(key[0], key[1], "expired")
 		}
 	}
 	for key, seen := range c.seenDeliveries {
@@ -136,19 +138,23 @@ func (c *Client) pruneChatOutboxLocked(now time.Time) bool {
 	return oldLen != len(kept)
 }
 
-// setDeliveryStatusLocked updates a local chat echo while the client mutex is held.
-func (c *Client) setDeliveryStatusLocked(id, status string) {
-	for communityID, messages := range c.chat {
+// setDeliveryStatusLocked updates only the local echo owned by communityID.
+// The caller holds c.mu for writing.
+func (c *Client) setDeliveryStatusLocked(communityID, id, status string) {
+	for cid, messages := range c.chat {
+		if cid != communityID {
+			continue
+		}
 		for i := range messages {
-			if messages[i].DeliveryID == id {
+			if messages[i].DeliveryID == id && messages[i].CommunityID == communityID {
 				messages[i].DeliveryStatus = status
 			}
 		}
-		c.chat[communityID] = messages
+		c.chat[cid] = messages
 	}
 	for peerID, messages := range c.pm {
 		for i := range messages {
-			if messages[i].DeliveryID == id {
+			if messages[i].DeliveryID == id && messages[i].CommunityID == communityID {
 				messages[i].DeliveryStatus = status
 			}
 		}
@@ -182,18 +188,36 @@ func (c *Client) retryChatDeliveries() {
 // would make the receiver store the frame under that other community.
 // The caller holds c.mu.
 func (c *Client) chatUsesDirectLink(peerID, communityID string) bool {
-	_, linked := c.conns[peerID]
-	return linked && communityID != "" && c.linkCommunity[peerID] == communityID
+	sec := c.conns[peerID]
+	return sec != nil && communityID != "" && c.linkCommunity[peerID] == communityID &&
+		!c.relayModeFor(peerID, communityID) && c.peerAdmittedLocked(peerID, communityID)
+}
+
+// chatDeliveryCurrentLocked reports whether an attempted delivery still belongs
+// to the configuration snapshot that selected it and is still queued. The caller
+// holds c.mu for reading or writing.
+func (c *Client) chatDeliveryCurrentLocked(item ChatDelivery, generation uint64, server string) bool {
+	if generation != c.configGeneration || server != c.config.ServerURL || !c.peerAdmittedLocked(item.PeerID, item.CommunityID) {
+		return false
+	}
+	for _, queued := range c.chatOutbox {
+		if queued.ID == item.ID && queued.CommunityID == item.CommunityID && queued.PeerID == item.PeerID &&
+			queued.Payload == item.Payload && queued.Created == item.Created && queued.LastAttempt == item.LastAttempt {
+			return true
+		}
+	}
+	return false
 }
 
 // sendPendingChatToPeer sends due queue entries to one peer without holding c.mu during network I/O.
 func (c *Client) sendPendingChatToPeer(peerID string) {
+	defer recoverP2P("chat delivery")
 	now := time.Now().Unix()
 	c.mu.Lock()
 	changed := c.pruneChatOutboxLocked(time.Now())
 	sec := c.conns[peerID]
-	relay := c.relayMode[peerID]
 	server := c.config.ServerURL
+	generation := c.configGeneration
 	secrets := make(map[string]string, len(c.config.Communities))
 	for _, community := range c.config.Communities {
 		secrets[community.ID] = community.Secret
@@ -205,16 +229,18 @@ func (c *Client) sendPendingChatToPeer(peerID string) {
 		if item.PeerID != peerID || (item.LastAttempt != 0 && now-item.LastAttempt < int64(chatDeliveryRetry.Seconds())) {
 			continue
 		}
-		present := relay
-		if !present {
-			for _, peer := range c.peers[item.CommunityID] {
-				if peer.PeerID == peerID {
-					present = true
-					break
-				}
+		// A global relay flag must never substitute for current membership in
+		// the message's own community. The peer may be online in another one.
+		// Once membership is established, retain the original fallback: a
+		// missing direct connection may still use the encrypted relay.
+		present := false
+		for _, peer := range c.peers[item.CommunityID] {
+			if peer.PeerID == peerID {
+				present = true
+				break
 			}
 		}
-		if sec == nil && !present {
+		if !present {
 			continue
 		}
 		item.LastAttempt = now
@@ -232,16 +258,33 @@ func (c *Client) sendPendingChatToPeer(peerID string) {
 		}
 	}
 	for i, item := range due {
+		c.mu.RLock()
+		current := c.chatDeliveryCurrentLocked(item, generation, server)
+		if direct[i] {
+			current = current && c.conns[peerID] == sec && c.chatUsesDirectLink(peerID, item.CommunityID)
+		}
+		c.mu.RUnlock()
+		if !current {
+			continue
+		}
 		frame := deliveryFrame(item.ID, item.Payload)
 		// A frame carries no community id. The receiver stores it under the
 		// community of the session, so a link opened for another community
 		// must not carry this message. The encrypted relay keeps that scope.
 		if sec != nil && direct[i] {
-			if err := sec.WriteMessage(frame); err == nil {
+			if err := c.writeDirectMessage(peerID, item.CommunityID, sec, frame); err == nil {
 				continue
 			} else {
 				log.Printf("send pending chat to %s: %v", peerID[:min(8, len(peerID))], err)
 			}
+		}
+		// A direct write can take time. Recheck the snapshot before falling back
+		// to the relay so leave/rejoin cannot turn it into a new delivery.
+		c.mu.RLock()
+		current = c.chatDeliveryCurrentLocked(item, generation, server)
+		c.mu.RUnlock()
+		if !current {
+			continue
 		}
 		secret := secrets[item.CommunityID]
 		if secret == "" {
@@ -260,38 +303,82 @@ func (c *Client) expireChatDeliveries() bool {
 	return c.pruneChatOutboxLocked(time.Now())
 }
 
-// acceptChatDelivery deduplicates a retransmitted message, stores it, then acknowledges it.
+// acceptChatDelivery deduplicates a retransmitted chat message, stores it, then
+// acknowledges it. Only CHAT/PM payloads are accepted: recursively dispatching an
+// arbitrary inner frame would let a peer inject delivery acknowledgements or other
+// protocol messages. Admission, storage, and deduplication share one critical section.
 func (c *Client) acceptChatDelivery(from, communityID, id string, payload []byte) {
+	c.acceptChatDeliveryForSession(from, communityID, id, payload, nil)
+}
+
+// acceptChatDeliveryForSession deduplicates and stores a delivery only while
+// the direct session that carried it is still current.
+func (c *Client) acceptChatDeliveryForSession(from, communityID, id string, payload []byte, sec *session.SecureConn) {
+	wire := string(payload)
+	if !strings.HasPrefix(wire, "CHAT ") && !strings.HasPrefix(wire, "PM ") {
+		return
+	}
+	text, pm, ok := c.prepareChatMessage(communityID, payload)
+	if !ok {
+		return
+	}
 	key := communityID + "|" + from + "|" + id
 	c.mu.Lock()
+	if !c.peerAdmittedLocked(from, communityID) || !c.directFrameAllowedLocked(from, communityID, sec) {
+		c.mu.Unlock()
+		return
+	}
 	if c.seenDeliveries == nil {
 		c.seenDeliveries = make(map[string]time.Time)
 	}
 	c.pruneChatOutboxLocked(time.Now())
 	_, duplicate := c.seenDeliveries[key]
-	if !duplicate {
-		if len(c.seenDeliveries) >= maxSeenDeliveries {
-			var oldestKey string
-			var oldest time.Time
-			for seenKey, seenAt := range c.seenDeliveries {
-				if oldest.IsZero() || seenAt.Before(oldest) {
-					oldestKey, oldest = seenKey, seenAt
-				}
-			}
-			delete(c.seenDeliveries, oldestKey)
-		}
-		c.seenDeliveries[key] = time.Now()
+	if duplicate {
+		c.mu.Unlock()
+		c.sendChatDeliveryAckForSession(from, communityID, id, sec)
+		return
 	}
+	if len(c.seenDeliveries) >= maxSeenDeliveries {
+		// Never evict a live entry to make room: doing so would make a replay
+		// inside the one-hour deduplication window acceptable again. Refuse the
+		// new delivery without acknowledging it; expired entries are pruned above,
+		// and a later retry can succeed after the cache has room.
+		c.mu.Unlock()
+		return
+	}
+	muted := c.muted[from]
+	if !muted {
+		c.storeChatLocked(from, communityID, text, pm)
+	}
+	// A mute suppresses display, not receipt: record and acknowledge the
+	// delivery so a muted peer does not cause an endless retransmission loop.
+	c.seenDeliveries[key] = time.Now()
 	c.mu.Unlock()
-	if !duplicate {
-		c.handleMessage(from, communityID, payload)
+	if !muted {
+		c.logChatMessage(from, communityID, text, pm)
 	}
-	c.sendChatDeliveryAck(from, communityID, id)
+	c.sendChatDeliveryAckForSession(from, communityID, id, sec)
 }
 
 // sendChatDeliveryAck returns a delivery receipt directly or through the encrypted relay.
 func (c *Client) sendChatDeliveryAck(peerID, communityID, id string) {
+	c.sendChatDeliveryAckForSession(peerID, communityID, id, nil)
+}
+
+// sendChatDeliveryAckForSession keeps a receipt on the session that carried the
+// delivery. If that session was replaced, the receipt is dropped instead of being
+// sent through a different direct link or relay.
+func (c *Client) sendChatDeliveryAckForSession(peerID, communityID, id string, expected *session.SecureConn) {
+	ack := []byte("DELIVERY_ACK " + id)
+	if expected != nil {
+		_ = c.writeDirectMessage(peerID, communityID, expected, ack)
+		return
+	}
 	c.mu.RLock()
+	if !c.peerAdmittedLocked(peerID, communityID) {
+		c.mu.RUnlock()
+		return
+	}
 	sec := c.conns[peerID]
 	direct := c.chatUsesDirectLink(peerID, communityID)
 	server := c.config.ServerURL
@@ -303,13 +390,12 @@ func (c *Client) sendChatDeliveryAck(peerID, communityID, id string) {
 		}
 	}
 	c.mu.RUnlock()
-	ack := []byte("DELIVERY_ACK " + id)
 	// The receipt follows the same community as the message. A link opened
 	// for another community would otherwise acknowledge it on that session.
-	if sec != nil && direct && sec.WriteMessage(ack) == nil {
+	if sec != nil && direct && c.writeDirectMessage(peerID, communityID, sec, ack) == nil {
 		return
 	}
-	if secret == "" {
+	if secret == "" || !c.peerCurrentlyAdmitted(peerID, communityID) {
 		return
 	}
 	if err := client.RelayMessage(server, communityID, secret, peerID, string(ack), c.identity); err != nil {
@@ -317,12 +403,24 @@ func (c *Client) sendChatDeliveryAck(peerID, communityID, id string) {
 	}
 }
 
-// acknowledgeChatDelivery removes the matching sender-side queue entry.
-func (c *Client) acknowledgeChatDelivery(peerID, id string) {
+// acknowledgeChatDelivery removes only the sender-side queue entry for this
+// peer, community, and delivery ID. A receipt from another community must not
+// mark a message in this community as delivered.
+func (c *Client) acknowledgeChatDelivery(peerID, communityID, id string) {
+	c.acknowledgeChatDeliveryForSession(peerID, communityID, id, nil)
+}
+
+// acknowledgeChatDeliveryForSession removes a queued delivery only while the
+// session carrying the acknowledgement is still current.
+func (c *Client) acknowledgeChatDeliveryForSession(peerID, communityID, id string, sec *session.SecureConn) {
 	c.mu.Lock()
+	if !c.peerAdmittedLocked(peerID, communityID) || !c.directFrameAllowedLocked(peerID, communityID, sec) {
+		c.mu.Unlock()
+		return
+	}
 	kept := c.chatOutbox[:0]
 	for _, item := range c.chatOutbox {
-		if item.PeerID != peerID || item.ID != id {
+		if item.PeerID != peerID || item.CommunityID != communityID || item.ID != id {
 			kept = append(kept, item)
 		}
 	}
@@ -331,13 +429,16 @@ func (c *Client) acknowledgeChatDelivery(peerID, id string) {
 	if changed {
 		stillPending := false
 		for _, item := range c.chatOutbox {
-			if item.ID == id {
+			// A broadcast uses one delivery ID for several recipient rows.
+			// One acknowledgement is not enough while any recipient still has
+			// a pending row in this community.
+			if item.CommunityID == communityID && item.ID == id {
 				stillPending = true
 				break
 			}
 		}
 		if !stillPending {
-			c.setDeliveryStatusLocked(id, "delivered")
+			c.setDeliveryStatusLocked(communityID, id, "delivered")
 		}
 	}
 	c.mu.Unlock()
@@ -478,6 +579,20 @@ func (c *Client) loadChatOutbox() error {
 		return fmt.Errorf("decrypted chat outbox exceeds configured limits")
 	}
 	c.mu.Lock()
+	// The outbox is local to the identity, not to one community. Restore only
+	// rows whose community is still joined; otherwise a removed room can be
+	// recreated in the UI (or in a later leave/rejoin) from an old disk file.
+	kept := items[:0]
+	removed := false
+	for _, item := range items {
+		_, joined := c.communityByID(item.CommunityID)
+		if item.CommunityID == "" || !joined {
+			removed = true
+			continue
+		}
+		kept = append(kept, item)
+	}
+	items = kept
 	c.chatOutbox = items
 	pruned := c.pruneChatOutboxLocked(time.Now())
 	for i := range c.chatOutbox {
@@ -485,7 +600,7 @@ func (c *Client) loadChatOutbox() error {
 	}
 	c.restorePendingLocalMessagesLocked(c.chatOutbox)
 	c.mu.Unlock()
-	if pruned {
+	if pruned || removed {
 		return c.persistChatOutbox()
 	}
 	return nil
@@ -493,23 +608,24 @@ func (c *Client) loadChatOutbox() error {
 
 // restorePendingLocalMessagesLocked rebuilds local echoes for queued messages after a restart.
 func (c *Client) restorePendingLocalMessagesLocked(items []ChatDelivery) {
-	seen := make(map[string]bool)
+	seen := make(map[[2]string]bool)
 	for _, item := range items {
-		if seen[item.ID] {
+		key := [2]string{item.CommunityID, item.ID}
+		if seen[key] {
 			continue
 		}
-		seen[item.ID] = true
+		seen[key] = true
 		switch {
 		case strings.HasPrefix(item.Payload, "CHAT "):
 			msgs := c.chat[item.CommunityID]
-			msgs = append(msgs, ChatMsg{From: c.identity.ID, Text: strings.TrimPrefix(item.Payload, "CHAT "), TS: item.Created, DeliveryID: item.ID, DeliveryStatus: "pending"})
+			msgs = append(msgs, ChatMsg{From: c.identity.ID, CommunityID: item.CommunityID, Text: strings.TrimPrefix(item.Payload, "CHAT "), TS: item.Created, DeliveryID: item.ID, DeliveryStatus: "pending"})
 			if len(msgs) > 200 {
 				msgs = msgs[len(msgs)-200:]
 			}
 			c.chat[item.CommunityID] = msgs
 		case strings.HasPrefix(item.Payload, "PM "):
 			msgs := c.pm[item.PeerID]
-			msgs = append(msgs, ChatMsg{From: c.identity.ID, Peer: item.PeerID, Text: strings.TrimPrefix(item.Payload, "PM "), TS: item.Created, PM: true, DeliveryID: item.ID, DeliveryStatus: "pending"})
+			msgs = append(msgs, ChatMsg{From: c.identity.ID, CommunityID: item.CommunityID, Peer: item.PeerID, Text: strings.TrimPrefix(item.Payload, "PM "), TS: item.Created, PM: true, DeliveryID: item.ID, DeliveryStatus: "pending"})
 			if len(msgs) > 200 {
 				msgs = msgs[len(msgs)-200:]
 			}
@@ -536,6 +652,9 @@ func deliveryPayload(raw []byte) (string, []byte, bool) {
 	if _, err := hex.DecodeString(id); err != nil {
 		return "", nil, false
 	}
+	// Delivery IDs are generated in lowercase. Canonicalize accepted hex so a
+	// case variant cannot bypass the recipient's deduplication key.
+	id = strings.ToLower(id)
 	return id, raw[i+1:], true
 }
 
@@ -553,5 +672,7 @@ func isDeliveryAck(raw []byte) (string, bool) {
 	if _, err := hex.DecodeString(id); err != nil {
 		return "", false
 	}
+	// Match the canonical lowercase ID used by outgoing deliveries.
+	id = strings.ToLower(id)
 	return id, true
 }

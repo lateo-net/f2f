@@ -47,6 +47,43 @@ func (s *Store) DeleteFileIndex(cid, peerID string) error {
 	return err
 }
 
+// LeavePeer removes a departing peer's index and, when expectedCreator is
+// non-empty, clears that creator role in the same SQLite transaction. If the
+// index delete fails, the role update is rolled back too. The expected creator
+// condition prevents a concurrent role transfer from being cleared by a stale
+// departure request.
+func (s *Store) LeavePeer(cid, peerID, expectedCreator string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var exists int
+	if err := tx.QueryRow(`SELECT 1 FROM communities WHERE id = ?`, cid).Scan(&exists); err != nil {
+		if err == sql.ErrNoRows {
+			return ErrCommunityNotFound
+		}
+		return err
+	}
+	if expectedCreator != "" {
+		result, err := tx.Exec(`UPDATE communities SET creator = '' WHERE id = ? AND creator = ?`, cid, expectedCreator)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrCommunityNotFound
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM file_indexes WHERE community_id = ? AND peer_id = ?`, cid, peerID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // PurgeFileIndexesBefore deletes persisted indexes whose server receipt time predates cutoff.
 func (s *Store) PurgeFileIndexesBefore(cutoff int64) (int64, error) {
 	result, err := s.db.Exec(`DELETE FROM file_indexes WHERE updated_at < ?`, cutoff)

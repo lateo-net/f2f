@@ -13,22 +13,29 @@ func (s *Server) logRejected(peer, cid, claimed, reason string) {
 	key := peer + "|" + cid + "|" + reason + "|" + claimed
 	now := time.Now()
 	s.mu.Lock()
-	if s.verSeen == nil {
-		s.verSeen = map[string]time.Time{}
-	}
-	if prev, ok := s.verSeen[key]; ok && now.Sub(prev) < time.Minute {
+	prev, exists := s.verSeen[key]
+	if exists && now.Sub(prev) < time.Minute {
 		s.mu.Unlock()
 		return
 	}
-	s.verSeen[key] = now
-	if len(s.verSeen) > 1024 {
+	if !exists {
+		if s.verSeen == nil {
+			s.verSeen = map[string]time.Time{}
+		}
 		cut := now.Add(-time.Minute)
 		for k, t := range s.verSeen {
-			if t.Before(cut) {
+			if !t.After(cut) {
 				delete(s.verSeen, k)
 			}
 		}
+		// A full live cache refuses a new log key. Never clear the map to make
+		// room, since that would let an attacker reset log-suppression state.
+		if len(s.verSeen) >= maxVerSeenEntries {
+			s.mu.Unlock()
+			return
+		}
 	}
+	s.verSeen[key] = now
 	s.mu.Unlock()
 	log.Printf("peer %s rejected %s: %s version %s", shortID(peer), shortID(cid), reason, claimed)
 }

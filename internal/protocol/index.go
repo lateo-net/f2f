@@ -26,3 +26,10 @@ const SignalHeader = "X-F2f-Signal"
 // not in the header. light and dark are left out: the server rewrites them
 // at startup, and that rewrite is not a new theme.
 const ThemesHeader = "X-F2f-Themes"
+
+// PollsCountHeader and IdeasCountHeader carry active community-item counts in
+// an accepted presence response. They are metadata only: no item body or
+// response ciphertext is included, and clients do not need a separate /count
+// request to refresh them.
+const PollsCountHeader = "X-F2f-Polls-Count"
+const IdeasCountHeader = "X-F2f-Ideas-Count"

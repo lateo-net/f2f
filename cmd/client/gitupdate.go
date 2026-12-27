@@ -5,10 +5,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -64,7 +62,7 @@ func (c *Client) handleGitUpdate(w http.ResponseWriter, r *http.Request) {
 		Remote string `json:"remote"`
 		Branch string `json:"branch"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 2048)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 2048, &req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
@@ -463,7 +461,7 @@ func (c *Client) handleGitAuto(w http.ResponseWriter, r *http.Request) {
 		Enabled *bool `json:"enabled"`
 		Install *bool `json:"install"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 256)).Decode(&req); err != nil {
+	if err := decodeJSON(r, 256, &req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}

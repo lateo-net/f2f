@@ -1,8 +1,6 @@
 package files
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -14,9 +12,12 @@ import (
 var ErrPaused = errors.New("index paused")
 
 type FileMeta struct {
-	Name      string `json:"name"`
-	Size      int64  `json:"size"`
-	Mtime     int64  `json:"mtime"` // unix seconds
+	Name  string `json:"name"`
+	Size  int64  `json:"size"`
+	Mtime int64  `json:"mtime"` // unix seconds
+	// MtimeNano is local watcher metadata only; it is never put on the wire or
+	// in the persisted index. Older cache rows are refreshed from the file stat.
+	MtimeNano int64  `json:"-"`
 	Hash      string `json:"hash"`
 	Path      string `json:"path,omitempty"`
 	Community string `json:"community,omitempty"`
@@ -38,6 +39,15 @@ func IndexDirUntil(dir string, stop func() bool) ([]FileMeta, error) {
 // skipped counts sensitive directories and files that were not opened.
 // A file inside a skipped directory is not counted again and is not hashed.
 func IndexDirSkipped(dir string, stop func() bool) ([]FileMeta, int, error) {
+	// Walk reports a symlink supplied as the root as a non-directory and then
+	// returns an empty, successful index. Validate the root through the same
+	// no-follow checks used for individual files so a replaced or configured
+	// link cannot silently turn into an empty shared index.
+	guard, guardErr := NewRootGuard(dir)
+	if guardErr != nil {
+		return nil, 0, guardErr
+	}
+
 	var out []FileMeta
 	skipped := 0
 	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
@@ -45,7 +55,10 @@ func IndexDirSkipped(dir string, stop func() bool) ([]FileMeta, int, error) {
 			return ErrPaused
 		}
 		if err != nil {
-			return nil // skip errors
+			// A walk error means the result is not a complete index. Returning
+			// it lets the caller keep the previous good index instead of
+			// publishing a partial replacement.
+			return err
 		}
 		if info.IsDir() {
 			if strings.HasPrefix(info.Name(), ".") && path != dir {
@@ -59,6 +72,11 @@ func IndexDirSkipped(dir string, stop func() bool) ([]FileMeta, int, error) {
 			}
 			return nil
 		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			// Walk supplies Lstat information: never follow a link or open a
+			// device, socket, or FIFO while building the published index.
+			return nil
+		}
 		if strings.HasPrefix(info.Name(), ".") {
 			return nil
 		}
@@ -66,51 +84,46 @@ func IndexDirSkipped(dir string, stop func() bool) ([]FileMeta, int, error) {
 			skipped++
 			return nil
 		}
-		f, err := os.Open(path)
-		if err != nil {
-			return nil
+		rel, relErr := filepath.Rel(dir, path)
+		if relErr != nil {
+			return relErr
 		}
-		defer f.Close()
-		h := sha256.New()
-		if _, err := io.Copy(h, f); err != nil {
-			return nil
+		hash, opened, hashErr := guard.HashRegular(rel)
+		if hashErr != nil {
+			return hashErr
 		}
-		rel, _ := filepath.Rel(dir, path)
+		if !os.SameFile(info, opened) || info.Size() != opened.Size() || info.ModTime().Unix() != opened.ModTime().Unix() {
+			return errors.New("file changed during directory walk")
+		}
 		out = append(out, FileMeta{
-			Name:  rel,
-			Size:  info.Size(),
-			Mtime: info.ModTime().Unix(),
-			Hash:  hex.EncodeToString(h.Sum(nil)),
-			Path:  path,
+			Name:      rel,
+			Size:      opened.Size(),
+			Mtime:     opened.ModTime().Unix(),
+			MtimeNano: opened.ModTime().UnixNano(),
+			Hash:      hash,
+			Path:      path,
 		})
 		return nil
 	})
+	if err == nil {
+		if guardErr := guard.Validate(); guardErr != nil {
+			err = guardErr
+		}
+	}
 	return out, skipped, err
 }
 
-// OpenRange opens a file and seeks to offset, returning a reader limited to length
-// (or to EOF if length <= 0).
+// IsRegularFile reports whether path is a regular file with no symlink in any
+// component. The check is anchored at the volume root and rechecks the path.
+func IsRegularFile(path string) bool {
+	return isRegularAbsolute(path)
+}
+
+// OpenRange opens a regular file and seeks to offset, returning a reader limited
+// to length (or to EOF if length <= 0). New share-aware callers should use
+// OpenRangeWithin so containment is checked against the configured root.
 func OpenRange(path string, offset, length int64) (io.ReadCloser, int64, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, 0, err
-	}
-	if offset > 0 {
-		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			f.Close()
-			return nil, 0, err
-		}
-	}
-	info, err := f.Stat()
-	if err != nil {
-		f.Close()
-		return nil, 0, err
-	}
-	remain := info.Size() - offset
-	if length > 0 && length < remain {
-		remain = length
-	}
-	return &limitedReadCloser{f, remain}, remain, nil
+	return openRangeAbsolute(path, offset, length)
 }
 
 type limitedReadCloser struct {

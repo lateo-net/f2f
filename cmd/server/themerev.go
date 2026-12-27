@@ -9,41 +9,16 @@ import (
 	"f2f/internal/templates"
 )
 
-// themeCatalogRev returns the revision of uploaded theme versions.
-// The value changes when a theme is added, saved again, renamed, or removed.
-// light and dark are ignored, because the server rewrites them at startup.
+// themeCatalogRev returns the revision of uploaded theme versions. It reads
+// SQLite on every call so a write made by another server process is visible on
+// the next presence or info response; a process-local invalidation alone would
+// leave connected clients with a stale hint.
 func (s *Server) themeCatalogRev() string {
-	s.mu.RLock()
-	if s.themeRevReady {
-		rev := s.themeRev
-		s.mu.RUnlock()
-		return rev
-	}
-	gen := s.themeRevGen
-	s.mu.RUnlock()
-
-	rev := s.computeThemeCatalogRev()
-
-	s.mu.Lock()
-	if s.themeRevGen == gen {
-		s.themeRev = rev
-		s.themeRevReady = true
-	}
-	s.mu.Unlock()
-	return rev
+	return s.computeThemeCatalogRev()
 }
 
-// forgetThemeCatalog drops the cached revision after the theme list changes.
-// The next presence or info reply computes it again.
-func (s *Server) forgetThemeCatalog() {
-	s.mu.Lock()
-	s.themeRevReady = false
-	s.themeRevGen++
-	s.mu.Unlock()
-}
-
-// computeThemeCatalogRev hashes the uploaded theme ids, names, and save times.
-// A database error yields an empty revision, which clients ignore.
+// computeThemeCatalogRev hashes the uploaded theme ids, names, save times, and
+// monotonic versions. A database error yields an empty revision, which clients ignore.
 func (s *Server) computeThemeCatalogRev() string {
 	if s.store == nil {
 		return ""
@@ -58,7 +33,7 @@ func (s *Server) computeThemeCatalogRev() string {
 		if _, builtin := templates.Lookup(id); builtin || !templates.ValidTemplateID(id) {
 			continue
 		}
-		lines = append(lines, id+"\x00"+row["name"]+"\x00"+row["created_at"])
+		lines = append(lines, id+"\x00"+row["name"]+"\x00"+row["created_at"]+"\x00"+row["version"])
 	}
 	sort.Strings(lines)
 	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))

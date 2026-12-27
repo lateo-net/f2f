@@ -38,7 +38,7 @@ Le nom du fichier image commence par une lettre ou un chiffre, puis seulement de
    - des images `png`, `jpeg` ou `gif` (optionnel), référencées par leur nom de fichier
 4. Clique sur **Uploader une archive**. Après un envoi accepté, le nom et le fichier sont effacés.
 
-Le client envoie l’archive au serveur, qui l’extrait et la vérifie. Le nom est capitalisé, mot par mot (`nuit bleue` devient `Nuit Bleue`). Deux dépôts du même nom ne laissent qu’une entrée, la plus récente, affichée avec cette capitale. Le client demande alors au serveur de supprimer l’autre. `light` et `dark` restent, affichés `Light` et `Dark`. Un tiret ne sépare pas deux mots : le libellé garde ce tiret.
+Le client envoie l’archive au serveur, qui l’extrait et la vérifie. Le nom est capitalisé, mot par mot (`nuit bleue` devient `Nuit Bleue`). Deux dépôts du même nom ne laissent qu’une entrée, la plus récente, affichée avec cette capitale. Chaque enregistrement incrémente une version monotone ; la sauvegarde du thème, son historique et l’invalidation de l’aperçu sont transactionnels. Le client demande alors au serveur de supprimer l’autre avec une signature couvrant la liste des identifiants ; une suppression anonyme est refusée et une copie déjà modifiée par un autre dépôt n’est pas supprimée. `light` et `dark` restent, affichés `Light` et `Dark`. Un tiret ne sépare pas deux mots : le libellé garde ce tiret.
 
 À côté de la liste, **Historique** apparaît pour un thème envoyé. Au survol, chaque ligne est `identifiant date add` ou `identifiant date update`. `add` est le premier enregistrement de cet identifiant. `update` est un nouvel envoi du même identifiant. Seules ces lignes sont conservées, au plus 25 : l’ancienne feuille de style reste supprimée. Les thèmes inclus, Light et Dark, n’affichent pas ce mot.
 
@@ -104,6 +104,8 @@ Le client et le serveur refusent une archive qui dépasse l’une de ces limites
 
 Huit fichiers couvrent la page, la feuille de style, le manifeste et cinq images. Une image JPEG se compresse peu dans le zip : la limite de l’archive est donc la même que celle du contenu décompressé. Après intégration, le texte stocké peut atteindre le double, parce que l’image devient du base64.
 
+Les envois d’archive et les contrôles d’image partagent une limite d’une requête par seconde par adresse, avec une rafale de huit, vérifiée avant la lecture du corps de la requête.
+
 Après extraction, le contenu passe encore par les règles de sécurité ci-dessous.
 
 ## Récupérer
@@ -124,6 +126,11 @@ Le serveur **rejette** tout template contenant :
 | Balises hors whitelist | Tout ce qui n’est pas dans la liste ci-dessous |
 | Taille > 2048 Ko | HTML et CSS une fois les images intégrées |
 | Image distante | `url(https://…)`, SVG, `data:` autre qu’un PNG, JPEG ou GIF |
+| Échappements CSS | les séquences `\\…` sont refusées ; les commentaires ne peuvent pas masquer une URL active |
+
+Les liens `<a>` sont validés aussi sous forme non entre guillemets. Les échappements
+HTML dans une cible de lien sont décodés avant le contrôle ; seuls les liens relatifs,
+de même origine ou les ancres `#` sont acceptés.
 
 ### Balises autorisées
 

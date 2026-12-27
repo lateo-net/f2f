@@ -7,23 +7,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"f2f/internal/protocol"
-	"f2f/internal/storage"
 )
 
 // TestWallPostFlag checks that only the moderator can close the wall, and that a member can read the flag.
 func TestWallPostFlag(t *testing.T) {
-	st, err := storage.Open(filepath.Join(t.TempDir(), "f2f.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
+	s, cid := wallChainFixture(t)
 	mod, err := protocol.NewPeerIdentity()
 	if err != nil {
 		t.Fatal(err)
@@ -32,15 +26,11 @@ func TestWallPostFlag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const cid = "abcdef0123456789abcdef0123456789"
-	if err := st.SetCreator(cid, mod.ID); err != nil {
+	if err := s.store.SetCreator(cid, mod.ID); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{
-		store:       st,
-		communities: map[string]*Community{},
-		lockouts:    map[string]*lockout{},
-	}
+	announcePresence(t, s, cid, mod)
+	announcePresence(t, s, cid, member)
 	if rec := postWallFlag(s, cid, member, true); rec.Code != http.StatusForbidden {
 		t.Fatalf("member: %d %s", rec.Code, rec.Body.String())
 	}
@@ -58,7 +48,7 @@ func TestWallPostFlag(t *testing.T) {
 	if view.ModOnly {
 		t.Fatal("flag stayed closed")
 	}
-	if err := st.Ban(cid, mod.ID); err != nil {
+	if err := s.store.Ban(cid, mod.ID); err != nil {
 		t.Fatal(err)
 	}
 	if rec := postWallFlag(s, cid, mod, true); rec.Code != http.StatusForbidden {
@@ -95,14 +85,17 @@ func postWallFlag(s *Server, cid string, id *protocol.PeerIdentity, modOnly bool
 // getWallFlag reads the flag as a signed member.
 func getWallFlag(t *testing.T, s *Server, cid string, id *protocol.PeerIdentity) wallFlagView {
 	t.Helper()
+	announcePresence(t, s, cid, id)
 	ts := time.Now().Unix()
-	sig := id.Sign(cid, id.ID, ts, []byte("wallpost-read"))
+	payload := "wallpost-read"
+	sig := id.Sign(cid, id.ID, ts, []byte(payload))
 	q := url.Values{}
 	q.Set("community_id", cid)
 	q.Set("peer_id", id.ID)
 	q.Set("timestamp", strconv.FormatInt(ts, 10))
 	q.Set("signature", base64.StdEncoding.EncodeToString(sig))
 	q.Set("public_key", base64.StdEncoding.EncodeToString(id.PublicKey))
+	q.Set("community_signature", testCommunityProof(cid, id, ts, payload))
 	rec := httptest.NewRecorder()
 	s.handleWallPost(rec, httptest.NewRequest(http.MethodGet, "/v1/community/wall-post?"+q.Encode(), nil))
 	if rec.Code != http.StatusOK {

@@ -52,7 +52,6 @@ func (s *Server) readThemeBody(w http.ResponseWriter, r *http.Request) (themeBod
 		http.Error(w, "slow down", http.StatusTooManyRequests)
 		return themeBody{}, false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 	var req struct {
 		ID        string `json:"id"`
 		PeerID    string `json:"peer_id"`
@@ -60,7 +59,7 @@ func (s *Server) readThemeBody(w http.ResponseWriter, r *http.Request) (themeBod
 		Signature string `json:"signature"`
 		PublicKey string `json:"public_key"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeCappedJSON(r, 4<<10, &req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return themeBody{}, false
 	}
@@ -113,10 +112,14 @@ func (s *Server) signedTemplateUploader(w http.ResponseWriter, r *http.Request, 
 
 // peerModerates reports whether this peer is the creator of any community.
 // Theme removal and ignoring are global, so any moderator of this server may ask.
-// The database is the reference when the community is not in memory.
+// SQLite is authoritative when available; memory is only a no-store fallback.
 func (s *Server) peerModerates(peerID string) bool {
 	if !validPeerID(peerID) {
 		return false
+	}
+	if s.store != nil {
+		ok, err := s.store.PeerIsCreator(peerID)
+		return err == nil && ok
 	}
 	s.mu.RLock()
 	list := make([]*Community, 0, len(s.communities))
@@ -132,11 +135,7 @@ func (s *Server) peerModerates(peerID string) bool {
 			return true
 		}
 	}
-	if s.store == nil {
-		return false
-	}
-	ok, err := s.store.PeerIsCreator(peerID)
-	return err == nil && ok
+	return false
 }
 
 // handleTemplateReport stores one member's report of an uploaded theme.
@@ -168,7 +167,7 @@ func (s *Server) handleTemplateReport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
 	}
-	log.Printf("template report %s by %s", raw.actor.ID, raw.actor.PeerID[:8])
+	log.Printf("template report %s by %s", raw.actor.ID, shortID(raw.actor.PeerID))
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"status": "saved"})
 }
@@ -249,7 +248,7 @@ func (s *Server) handleTemplateIgnore(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
 	}
-	log.Printf("template reports cleared %s by %s", raw.actor.ID, raw.actor.PeerID[:8])
+	log.Printf("template reports cleared %s by %s", raw.actor.ID, shortID(raw.actor.PeerID))
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"status": "ignored"})
 }
@@ -286,8 +285,7 @@ func (s *Server) handleTemplateRemove(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
 	}
-	s.forgetThemeCatalog()
-	log.Printf("template removed %s by %s", raw.actor.ID, raw.actor.PeerID[:8])
+	log.Printf("template removed %s by %s", raw.actor.ID, shortID(raw.actor.PeerID))
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"status": "deleted"})
 }

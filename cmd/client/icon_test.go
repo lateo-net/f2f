@@ -41,16 +41,23 @@ func TestBrandMarkStaysWithEveryTemplate(t *testing.T) {
 // TestIconRouteServesTheMark checks both paths used by the page and the guides.
 func TestIconRouteServesTheMark(t *testing.T) {
 	c := &Client{}
+	req := httptest.NewRequest(http.MethodGet, "/f2f_alt.png", nil)
+	rr := httptest.NewRecorder()
+	c.handleUI(rr, req)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("missing UI token: %d", rr.Code)
+	}
+	c.config.UIToken = "tokensecret"
 	for _, path := range []string{"/f2f_alt.png", "/docs/f2f_alt.png"} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req := httptest.NewRequest(http.MethodGet, path+"?token=tokensecret", nil)
 		rr := httptest.NewRecorder()
 		c.handleUI(rr, req)
 		if rr.Code != http.StatusOK || rr.Header().Get("Content-Type") != "image/png" || !bytes.HasPrefix(rr.Body.Bytes(), []byte("\x89PNG")) {
 			t.Fatalf("%s: %d %q %d bytes", path, rr.Code, rr.Header().Get("Content-Type"), rr.Body.Len())
 		}
 	}
-	req := httptest.NewRequest(http.MethodPost, "/f2f_alt.png", nil)
-	rr := httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/f2f_alt.png?token=tokensecret", nil)
+	rr = httptest.NewRecorder()
 	c.handleUI(rr, req)
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST icon: %d", rr.Code)

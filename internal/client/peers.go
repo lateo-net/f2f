@@ -14,11 +14,13 @@ import (
 )
 
 type PeerInfo struct {
-	PeerID    string `json:"peer_id"`
-	Endpoint  string `json:"endpoint"`
-	PublicKey string `json:"public_key"`
-	Name      string `json:"name,omitempty"`
-	LastSeen  int64  `json:"last_seen"`
+	PeerID         string `json:"peer_id"`
+	Endpoint       string `json:"endpoint"`
+	PublicEndpoint string `json:"public_endpoint,omitempty"`
+	PublicIP       string `json:"public_ip,omitempty"`
+	PublicKey      string `json:"public_key"`
+	Name           string `json:"name,omitempty"`
+	LastSeen       int64  `json:"last_seen"`
 }
 
 type PeersResponse struct {
@@ -27,11 +29,13 @@ type PeersResponse struct {
 
 // PeerEvent is one presence change pushed by the server.
 type PeerEvent struct {
-	Seq      int64  `json:"seq"`
-	PeerID   string `json:"peer_id"`
-	Endpoint string `json:"endpoint,omitempty"`
-	Name     string `json:"name,omitempty"`
-	Online   bool   `json:"online"`
+	Seq            int64  `json:"seq"`
+	PeerID         string `json:"peer_id"`
+	Endpoint       string `json:"endpoint,omitempty"`
+	PublicEndpoint string `json:"public_endpoint,omitempty"`
+	PublicIP       string `json:"public_ip,omitempty"`
+	Name           string `json:"name,omitempty"`
+	Online         bool   `json:"online"`
 }
 
 // PeerEventPage is the long-poll reply. Reset means the client missed events
@@ -43,13 +47,16 @@ type PeerEventPage struct {
 }
 
 // WaitPeerEvents blocks until the server has a presence change after since, or the request ends.
-// hc should allow at least 30 seconds. A dedicated server answers after 20 seconds when nothing changed.
+// hc should allow at least 30 seconds. A dedicated server answers after 16 seconds when nothing changed.
 // Shared hosting answers at once, and the client calls this only when /v1/info says the server holds the read.
-func WaitPeerEvents(serverURL, communityID string, since int64, id *protocol.PeerIdentity, hc *http.Client) (PeerEventPage, error) {
+func WaitPeerEvents(serverURL, communityID string, since int64, id *protocol.PeerIdentity, communitySecret string, hc *http.Client) (PeerEventPage, error) {
 	if hc == nil {
 		hc = peerEventClient
 	}
-	st := SignStamp(communityID, "events", id)
+	st, err := SignStampWithCommunity(communityID, "events", id, communitySecret)
+	if err != nil {
+		return PeerEventPage{}, err
+	}
 	u, err := url.Parse(serverURL + "/v1/peer-events")
 	if err != nil {
 		return PeerEventPage{}, err
@@ -60,6 +67,7 @@ func WaitPeerEvents(serverURL, communityID string, since int64, id *protocol.Pee
 	q.Set("timestamp", fmt.Sprintf("%d", st.Timestamp))
 	q.Set("signature", st.Signature)
 	q.Set("public_key", st.PublicKey)
+	q.Set("community_signature", st.CommunitySignature)
 	q.Set("since", fmt.Sprintf("%d", since))
 	u.RawQuery = q.Encode()
 	resp, err := hc.Get(u.String())
@@ -72,15 +80,18 @@ func WaitPeerEvents(serverURL, communityID string, since int64, id *protocol.Pee
 		return PeerEventPage{}, fmt.Errorf("peer events failed: %s %s", resp.Status, strings.TrimSpace(string(body)))
 	}
 	var page PeerEventPage
-	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&page); err != nil {
 		return PeerEventPage{}, err
 	}
 	return page, nil
 }
 
 // FetchPeers returns the list of other peers in the community.
-func FetchPeers(serverURL, communityID string, id *protocol.PeerIdentity) ([]PeerInfo, error) {
-	st := SignStamp(communityID, "list", id)
+func FetchPeers(serverURL, communityID string, id *protocol.PeerIdentity, communitySecret string) ([]PeerInfo, error) {
+	st, err := SignStampWithCommunity(communityID, "list", id, communitySecret)
+	if err != nil {
+		return nil, err
+	}
 
 	u, err := url.Parse(serverURL + "/v1/peers")
 	if err != nil {
@@ -92,6 +103,7 @@ func FetchPeers(serverURL, communityID string, id *protocol.PeerIdentity) ([]Pee
 	q.Set("timestamp", fmt.Sprintf("%d", st.Timestamp))
 	q.Set("signature", st.Signature)
 	q.Set("public_key", st.PublicKey)
+	q.Set("community_signature", st.CommunitySignature)
 	u.RawQuery = q.Encode()
 
 	resp, err := GetURL(u.String())
@@ -100,12 +112,12 @@ func FetchPeers(serverURL, communityID string, id *protocol.PeerIdentity) ([]Pee
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return nil, fmt.Errorf("peers failed: %s %s", resp.Status, body)
 	}
 
 	var out PeersResponse
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
 		return nil, err
 	}
 	return out.Peers, nil
@@ -120,6 +132,9 @@ func VerifyPeerKey(peerID, pubB64 string) (ed25519.PublicKey, error) {
 	if len(pubBytes) != ed25519.PublicKeySize {
 		return nil, fmt.Errorf("bad key size")
 	}
-	// In a real impl we would also check sha256(pub) == peerID
-	return ed25519.PublicKey(pubBytes), nil
+	pub := ed25519.PublicKey(pubBytes)
+	if !protocol.PeerMatchesKey(pub, peerID) {
+		return nil, fmt.Errorf("peer id does not match public key")
+	}
+	return pub, nil
 }

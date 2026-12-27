@@ -24,8 +24,9 @@ type Config struct {
 	MaxClients          int      `json:"max_clients"` // clients, and therefore indexes, allowed in one community
 	AllowCreate         bool     `json:"allow_create"`
 	ReviewReported      bool     `json:"review_reported"`
-	FilterWords         bool     `json:"filter_words"` // chat word lists; preset true, so only an explicit false turns them off
-	AllowPrivate        bool     `json:"allow_private"`
+	FilterWords         bool     `json:"filter_words"`    // chat word lists; preset true, so only an explicit false turns them off
+	AllowPrivate        bool     `json:"allow_private"`   // false by default; RFC1918 ranges require explicit opt-in
+	AllowLoopback       bool     `json:"allow_loopback"`  // direct loopback clients are allowed only when explicitly enabled
 	PersistIndexes      bool     `json:"persist_indexes"` // default false (in-memory preferred)
 	Blocklist           string   `json:"blocklist"`
 	Blocklists          []string `json:"blocklists"`
@@ -45,6 +46,7 @@ func loadConfig(path string) Config {
 		IndexTTLHours:  defaultIndexTTLHours,
 		MaxClients:     defaultMaxClients,
 		ModPrompt:      "Refuse only explicit sex, violence, threats, and hate. Everything else is allowed, including announcements and jokes.",
+		AllowPrivate:   false, // RFC1918 ranges are blocked unless explicitly enabled
 		AutoBluetackL1: false, // off by default (air-gap friendly)
 		Terms:          defaultTerms,
 		FilterWords:    true, // omitted key stays on; "filter_words": false is the off switch
@@ -57,9 +59,12 @@ func loadConfig(path string) Config {
 		log.Printf("config %s: %v (using defaults)", path, err)
 		return cfg
 	}
+	defaults := cfg
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		log.Printf("config parse: %v (using defaults)", err)
-		return cfg
+		// Unmarshal can apply fields before returning a type error. Return the
+		// original defaults rather than a partially parsed configuration.
+		return defaults
 	}
 	expandConfigPaths(&cfg)
 	log.Printf("loaded config from %s", path)
@@ -91,6 +96,10 @@ func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, 
 	private := "blocked"
 	if cfg.AllowPrivate {
 		private = "allowed"
+	}
+	loopback := "blocked"
+	if cfg.AllowLoopback {
+		loopback = "allowed for local tests"
 	}
 	indexes := "in memory, up to half the available RAM"
 	if cfg.PersistIndexes {
@@ -137,6 +146,7 @@ func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, 
 	}
 	log.Printf("[config] word filter %s", words)
 	log.Printf("[config] private ranges %s", private)
+	log.Printf("[config] loopback %s", loopback)
 	clientPorts, _ := protocol.ParsePortRanges(cfg.ClientPorts)
 	log.Printf("[config] client ports %s", protocol.FormatPortRanges(clientPorts))
 	log.Printf("[config] file indexes %s, %d per community", indexes, maxClients)

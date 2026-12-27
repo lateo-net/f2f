@@ -35,7 +35,9 @@ func DoWithRetry(req *http.Request, maxAttempts int) (*http.Response, error) {
 			return resp, nil
 		}
 		if resp != nil {
-			io.Copy(io.Discard, resp.Body)
+			// A failed request may have a large error body. Bound the drain so
+			// a malicious response cannot keep the retry path allocating.
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
 		}
 		lastErr = err

@@ -4,9 +4,11 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"time"
 
 	"f2f/internal/protocol"
@@ -41,7 +43,8 @@ func hexHash(s string) bool {
 // handleWall appends one opaque record, hides one, or lists the chain.
 // A POST that still carries a whole-wall blob is refused: one member must
 // not be able to replace everyone else's history.
-// GET stays unsigned. noteWallFetch logs the reload, never the ciphertext.
+// GET requires the same peer and community proofs plus current presence.
+// noteWallFetch logs the reload, never the ciphertext.
 func (s *Server) handleWall(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		s.postWallRecord(w, r)
@@ -51,20 +54,52 @@ func (s *Server) handleWall(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	cid := r.URL.Query().Get("community_id")
+	q := r.URL.Query()
+	cid := q.Get("community_id")
+	peerID := q.Get("peer_id")
+	ts, err := strconv.ParseInt(q.Get("timestamp"), 10, 64)
+	if err != nil {
+		http.Error(w, "bad timestamp", http.StatusBadRequest)
+		return
+	}
+	pub, sig, ok := parsePeerKey(q.Get("public_key"), q.Get("signature"))
+	if !ok {
+		http.Error(w, "bad public key or signature", http.StatusBadRequest)
+		return
+	}
+	communitySig, err := base64.StdEncoding.DecodeString(q.Get("community_signature"))
+	if err != nil {
+		http.Error(w, "bad community signature", http.StatusBadRequest)
+		return
+	}
+	c, ok := s.authorizeCommunityRead(w, r, cid, peerID, ts, []byte("wall-read"), sig, communitySig, pub)
+	if !ok {
+		return
+	}
 	s.noteWallFetch(cid, clientIP(r))
-	legacy := s.legacyWall(cid)
+	// Take a final admission check and both wall snapshots under the same
+	// community lock. Wall appends and kicks use that lock too, so a revocation
+	// cannot slip between the authorization and the stored-data read.
+	c.mu.Lock()
+	if reason, status := s.admissionErrorLocked(c, peerID, time.Now().Unix()); status != 0 {
+		c.mu.Unlock()
+		http.Error(w, reason, status)
+		return
+	}
+	legacy := s.legacyWallLocked(c, cid)
 	var tip string
 	var recs []storage.WallRecord
 	if s.store != nil && cid != "" {
 		var err error
 		tip, recs, err = s.store.ListWallRecords(cid)
 		if err != nil {
+			c.mu.Unlock()
 			log.Printf("wall list %s: %v", shortID(cid), err)
 			http.Error(w, "wall unavailable", http.StatusInternalServerError)
 			return
 		}
 	}
+	c.mu.Unlock()
 	if recs == nil {
 		recs = []storage.WallRecord{}
 	}
@@ -106,11 +141,17 @@ func (s *Server) bumpWallRev(cid string) {
 	c.mu.Unlock()
 }
 
-// wallRevision is the current wall hint for presence.
-// A nil community is zero, which is also the revision before any post.
-func (s *Server) wallRevision(c *Community) uint64 {
+// wallRevision is the current wall hint for presence. When SQLite is available,
+// it is derived from the persisted records so another process's append or hide
+// is visible immediately; the in-memory counter is only a fallback.
+func (s *Server) wallRevision(c *Community, cid string) uint64 {
 	if c == nil {
 		return 0
+	}
+	if s.store != nil && cid != "" {
+		if rev, err := s.store.WallRevision(cid); err == nil {
+			return rev
+		}
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -128,21 +169,15 @@ func (s *Server) peerHasSignal(c *Community, peer string) bool {
 	return len(c.signals[peer]) > 0
 }
 
-// legacyWall is the old single ciphertext, if one was stored before the chain.
-// A read error yields nil so the new records can still be served.
-func (s *Server) legacyWall(cid string) []byte {
+// legacyWallLocked returns the old single ciphertext, if one was stored before
+// the chain. The caller holds c.mu for writing, which also permits filling the
+// in-memory cache. A read error yields nil so new records can still be served.
+func (s *Server) legacyWallLocked(c *Community, cid string) []byte {
 	if cid == "" {
 		return nil
 	}
-	// A wall read must not create an in-memory community. Presence is the only join path.
-	c := s.existingCommunity(cid)
-	if c != nil {
-		c.mu.RLock()
-		blob := c.wall
-		c.mu.RUnlock()
-		if len(blob) > 0 {
-			return blob
-		}
+	if c != nil && len(c.wall) > 0 {
+		return c.wall
 	}
 	if s.store == nil {
 		return nil
@@ -155,13 +190,8 @@ func (s *Server) legacyWall(cid string) []byte {
 	if len(stored) == 0 {
 		return nil
 	}
-	if c != nil {
-		c.mu.Lock()
-		if len(c.wall) == 0 {
-			c.wall = stored
-		}
-		stored = c.wall
-		c.mu.Unlock()
+	if c != nil && len(c.wall) == 0 {
+		c.wall = stored
 	}
 	return stored
 }
@@ -232,7 +262,6 @@ func (s *Server) postWallRecord(w http.ResponseWriter, r *http.Request) {
 		s.rejectSig(w, r, req.CommunityID)
 		return
 	}
-	s.clearFailures(clientIP(r), req.CommunityID)
 	c := s.existingCommunity(req.CommunityID)
 	if !s.admit(w, c, req.PeerID) {
 		return
@@ -246,7 +275,9 @@ func (s *Server) postWallRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Kind == "drop" {
-		s.dropWallRecord(w, req.CommunityID, req.PeerID, req.Hash)
+		if s.dropWallRecord(w, c, req.CommunityID, req.PeerID, req.Hash) {
+			s.clearFailures(clientIP(r), req.CommunityID)
+		}
 		return
 	}
 	if req.Prev != "" && !hexHash(req.Prev) {
@@ -262,33 +293,63 @@ func (s *Server) postWallRecord(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "wall too large", http.StatusRequestEntityTooLarge)
 		return
 	}
-	if req.Kind == "msg" && s.wallMsgBlocked(req.CommunityID, req.PeerID) {
-		http.Error(w, "wall locked", http.StatusForbidden)
+	// Admission and the append must be one critical section. Otherwise a
+	// concurrent ban, kick, or leave can revoke the peer between the initial
+	// check and the database write. The revision is advanced in the same section
+	// so clients cannot observe a new wall without the corresponding revision.
+	c.mu.Lock()
+	if reason, status := s.admissionErrorLocked(c, req.PeerID, time.Now().Unix()); status != 0 {
+		c.mu.Unlock()
+		http.Error(w, reason, status)
 		return
 	}
 	if req.Kind == "msg" {
-		banned, err := s.store.IsWallPosterBanned(req.CommunityID, req.PeerID)
-		if err != nil {
+		if peerSilencedLocked(c, req.PeerID, time.Now().Unix()) {
+			c.mu.Unlock()
+			http.Error(w, "peer is silenced", http.StatusForbidden)
+			return
+		}
+		blocked, policyErr := s.wallMsgBlockedLocked(c, req.CommunityID, req.PeerID)
+		if policyErr != nil {
+			c.mu.Unlock()
+			http.Error(w, "wall unavailable", http.StatusInternalServerError)
+			return
+		}
+		if blocked {
+			c.mu.Unlock()
+			http.Error(w, "wall locked", http.StatusForbidden)
+			return
+		}
+		banned, policyErr := s.store.IsWallPosterBanned(req.CommunityID, req.PeerID)
+		if policyErr != nil {
+			c.mu.Unlock()
 			http.Error(w, "wall unavailable", http.StatusInternalServerError)
 			return
 		}
 		if banned {
+			c.mu.Unlock()
 			http.Error(w, "wall posting revoked", http.StatusForbidden)
 			return
 		}
 	}
-	// An ignore dismisses reports. Only the community creator may append one,
+	// An ignore dismisses reports. Only the current creator may append one,
 	// so a member cannot grow the chain with records honest clients would skip.
-	if req.Kind == "ignore" && !s.isCreator(req.CommunityID, req.PeerID) {
+	if req.Kind == "ignore" && s.creatorLocked(c, req.CommunityID) != req.PeerID {
+		c.mu.Unlock()
 		http.Error(w, "not moderator", http.StatusForbidden)
 		return
 	}
 	hash, tip, state, err := s.store.AppendWallRecord(req.CommunityID, req.PeerID, req.Prev, req.Kind, raw, maxWallCount, maxWallChain)
 	if err != nil {
+		c.mu.Unlock()
 		log.Printf("wall append %s: %v", shortID(req.CommunityID), err)
 		http.Error(w, "wall not stored", http.StatusInternalServerError)
 		return
 	}
+	if state == "ok" {
+		c.wallRev++
+	}
+	c.mu.Unlock()
 	switch state {
 	case "conflict":
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -298,70 +359,107 @@ func (s *Server) postWallRecord(w http.ResponseWriter, r *http.Request) {
 	case "full":
 		http.Error(w, "wall full", http.StatusRequestEntityTooLarge)
 	default:
-		s.bumpWallRev(req.CommunityID)
+		s.clearFailures(clientIP(r), req.CommunityID)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{"hash": hash, "tip": tip})
 	}
 }
 
-// wallMsgBlocked is true when this community reserved messages for the moderator.
-// Reactions, reports, deletions, and ignores stay allowed for a locked wall:
-// the server cannot see which message they point at. An ignore is still
-// refused unless the signer is the moderator.
-func (s *Server) wallMsgBlocked(cid, peerID string) bool {
+// creatorLocked returns the persisted current moderator while the caller holds
+// c.mu. Reading the row here prevents a stale in-memory role from authorizing a
+// transfer or moderation action after another process changed it. If storage is
+// unavailable, the role is empty and the operation fails closed.
+func (s *Server) creatorLocked(c *Community, cid string) string {
+	if s.store != nil {
+		creator, err := s.store.GetCreator(cid)
+		if err != nil {
+			return ""
+		}
+		return creator
+	}
+	if c == nil {
+		return ""
+	}
+	return c.creator
+}
+
+// wallMsgBlockedLocked reports whether this community reserved messages for
+// the moderator. Reactions, reports, deletions, and ignores stay allowed for a
+// locked wall: the server cannot see which message they point at. An ignore is
+// still refused unless the signer is the moderator. The caller holds c.mu, so
+// the role used here cannot change during the subsequent wall mutation.
+func (s *Server) wallMsgBlockedLocked(c *Community, cid, peerID string) (bool, error) {
 	if s.store == nil {
-		return false
+		return false, errors.New("wall store unavailable")
 	}
-	if s.store.GetSetting(wallPostSetting(cid), "all") != "mod" {
-		return false
+	mode, err := s.store.GetSettingE(wallPostSetting(cid), "all")
+	if err != nil {
+		return false, err
 	}
-	return peerID != s.creatorPeer(cid)
+	if mode != "mod" {
+		return false, nil
+	}
+	return peerID != s.creatorLocked(c, cid), nil
 }
 
 // dropWallRecord hides one record when the signer wrote it or is the moderator.
 // A second drop of the same hash succeeds and leaves the tip where it is.
-func (s *Server) dropWallRecord(w http.ResponseWriter, cid, peerID, hash string) {
+// The community lock makes the admission, ownership, hide, and revision checks
+// atomic with kicks, bans, leaves, and other wall writes. The caller has already
+// performed the signature and rate-limit checks.
+func (s *Server) dropWallRecord(w http.ResponseWriter, c *Community, cid, peerID, hash string) bool {
 	if !hexHash(hash) {
 		http.Error(w, "bad request", http.StatusBadRequest)
-		return
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if reason, status := s.admissionErrorLocked(c, peerID, time.Now().Unix()); status != 0 {
+		http.Error(w, reason, status)
+		return false
 	}
 	owner, hidden, found, err := s.store.LookupWallRecord(cid, hash)
 	if err != nil {
 		log.Printf("wall drop %s: %v", shortID(cid), err)
 		http.Error(w, "wall unavailable", http.StatusInternalServerError)
-		return
+		return false
 	}
 	if !found {
 		http.Error(w, "not found", http.StatusNotFound)
-		return
+		return false
 	}
-	if owner != peerID && s.creatorPeer(cid) != peerID {
+	creator := s.creatorLocked(c, cid)
+	if owner != peerID && creator != peerID {
 		http.Error(w, "not allowed", http.StatusForbidden)
-		return
+		return false
 	}
 	if !hidden {
 		if err := s.store.HideWallRecord(cid, hash); err != nil {
 			log.Printf("wall drop %s: %v", shortID(cid), err)
 			http.Error(w, "wall not stored", http.StatusInternalServerError)
-			return
+			return false
 		}
-		s.bumpWallRev(cid)
+		c.wallRev++
 	}
 	tip, err := s.store.WallTip(cid)
 	if err != nil {
 		log.Printf("wall drop %s: %v", shortID(cid), err)
 		http.Error(w, "wall unavailable", http.StatusInternalServerError)
-		return
+		return false
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"hash": hash, "tip": tip})
+	return true
 }
 
 // wallFetch remembers recent GET /v1/wall times for one address and community.
 type wallFetch struct {
-	at     []time.Time
-	logged time.Time
-	spamAt time.Time
+	at       []time.Time
+	logged   time.Time
+	spamAt   time.Time
+	last     time.Time // last request, used to expire a saturated history safely
+	count    int       // requests in this episode, including timestamps not retained
+	overflow bool      // the rolling history exceeded wallFetchLimit
 }
 
 // wallFetchLimit is how many reloads of one community from one address
@@ -369,46 +467,112 @@ type wallFetch struct {
 // twice a minute, so this still leaves room for a few older-page clicks.
 const wallFetchLimit = 12
 
+// pruneWallFetches removes entries with no request or log activity in the
+// current minute. The caller must hold s.mu for writing. In particular, a
+// recent request, log, or spam timestamp keeps an entry even if its request
+// slice is empty; the last-used timestamp is what protects saturated episodes.
+func pruneWallFetches(entries map[string]*wallFetch, cut time.Time) {
+	for key, f := range entries {
+		if f == nil {
+			delete(entries, key)
+			continue
+		}
+		recent := f.logged.After(cut) || f.spamAt.After(cut) || f.last.After(cut)
+		for _, at := range f.at {
+			if at.After(cut) {
+				recent = true
+				break
+			}
+		}
+		if !recent {
+			delete(entries, key)
+		}
+	}
+}
+
 // noteWallFetch counts a wall reload.
 // One line per minute records that this address read this community, with the count.
 // Past wallFetchLimit the line says spam, still at most once a minute.
-// The ciphertext is never included.
+// The ciphertext is never included. A full live map refuses a new key rather
+// than discarding another address's counters.
 func (s *Server) noteWallFetch(cid, ip string) {
 	const window = time.Minute
 	now := time.Now()
 	key := ip + "|" + cid
+	cut := now.Add(-window)
 	s.mu.Lock()
-	if s.wallFetches == nil {
-		s.wallFetches = map[string]*wallFetch{}
-	}
-	f := s.wallFetches[key]
-	if f == nil {
+	f, exists := s.wallFetches[key]
+	if !exists {
+		if s.wallFetches == nil {
+			s.wallFetches = map[string]*wallFetch{}
+		}
+		pruneWallFetches(s.wallFetches, cut)
+		if len(s.wallFetches) >= maxWallFetchEntries {
+			s.mu.Unlock()
+			return
+		}
+		f = &wallFetch{}
+		s.wallFetches[key] = f
+	} else if f == nil {
 		f = &wallFetch{}
 		s.wallFetches[key] = f
 	}
-	cut := now.Add(-window)
-	kept := f.at[:0]
-	for _, t := range f.at {
-		if t.After(cut) {
-			kept = append(kept, t)
+
+	// A saturated history is reset only after a full minute without a request.
+	// The last-used timestamp makes that reset explicit and prevents a live
+	// spam episode from being cleared merely to make room for another key.
+	if f.overflow && !f.last.IsZero() && now.Sub(f.last) >= window {
+		f.at = nil
+		f.count = 0
+		f.overflow = false
+		f.logged = time.Time{}
+		f.spamAt = time.Time{}
+	}
+	if f.overflow && f.count <= wallFetchLimit {
+		f.overflow = false
+	}
+	f.last = now
+
+	n := 0
+	spam := false
+	routine := false
+	if f.overflow {
+		// The retained slice is saturated. Count the request without retaining
+		// another timestamp; spamAt and logged provide the existing cooldown.
+		f.count++
+		n = f.count
+		spam = f.spamAt.IsZero() || now.Sub(f.spamAt) >= window
+	} else {
+		kept := f.at[:0]
+		for _, t := range f.at {
+			if t.After(cut) {
+				kept = append(kept, t)
+			}
+		}
+		if len(kept) >= wallFetchLimit+1 {
+			// Keep at most wallFetchLimit+1 timestamps. Further requests use
+			// count and last instead of growing this per-key slice forever.
+			f.at = kept
+			f.overflow = true
+			f.count = len(kept) + 1
+			n = f.count
+			spam = f.spamAt.IsZero() || now.Sub(f.spamAt) >= window
+		} else {
+			f.at = append(kept, now)
+			f.count = len(f.at)
+			n = f.count
+			if n > wallFetchLimit {
+				f.overflow = true
+			}
+			spam = n > wallFetchLimit && (f.spamAt.IsZero() || now.Sub(f.spamAt) >= window)
+			routine = !spam && (f.logged.IsZero() || now.Sub(f.logged) >= window)
 		}
 	}
-	f.at = append(kept, now)
-	n := len(f.at)
-	spam := n > wallFetchLimit && (f.spamAt.IsZero() || now.Sub(f.spamAt) >= window)
-	routine := !spam && (f.logged.IsZero() || now.Sub(f.logged) >= window)
 	if spam {
 		f.spamAt = now
 		f.logged = now
 	} else if routine {
 		f.logged = now
-	}
-	if len(s.wallFetches) > 2048 {
-		for k, e := range s.wallFetches {
-			if len(e.at) == 0 || !e.at[len(e.at)-1].After(cut) {
-				delete(s.wallFetches, k)
-			}
-		}
 	}
 	s.mu.Unlock()
 	if spam {

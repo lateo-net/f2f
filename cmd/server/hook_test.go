@@ -71,11 +71,13 @@ func TestHookCreatorIngestAndLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const cid = "abcdef0123456789abcdef0123456789"
-	if err := st.SetCreator(cid, mod.ID); err != nil {
+	cid := testCommunityID()
+	if err := st.CreateCommunity(cid, mod.ID, base64.StdEncoding.EncodeToString(testCommunityKey(cid).PublicKey)); err != nil {
 		t.Fatal(err)
 	}
 	s := &Server{store: st, communities: map[string]*Community{}}
+	announcePresence(t, s, cid, mod)
+	announcePresence(t, s, cid, member)
 
 	var buf bytes.Buffer
 	log.SetOutput(&buf)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -20,44 +21,52 @@ import (
 )
 
 type PeerInfo struct {
-	PeerID    string `json:"peer_id"`
-	Endpoint  string `json:"endpoint"`
-	PublicKey string `json:"public_key"` // base64
-	Name      string `json:"name,omitempty"`
-	LastSeen  int64  `json:"last_seen"`
-	Version   string `json:"-"` // claimed build, logs only; not sent to other members
-	pub       ed25519.PublicKey
+	PeerID         string `json:"peer_id"`
+	Endpoint       string `json:"endpoint"`
+	PublicEndpoint string `json:"public_endpoint,omitempty"`
+	PublicIP       string `json:"public_ip,omitempty"` // observed source IP, not a dial port
+	PublicKey      string `json:"public_key"`          // base64
+	Name           string `json:"name,omitempty"`
+	LastSeen       int64  `json:"last_seen"`
+	Version        string `json:"-"` // claimed build, logs only; not sent to other members
+	pub            ed25519.PublicKey
 }
 
 type Community struct {
-	mu       sync.RWMutex
-	peers    map[string]*PeerInfo
-	signals  map[string][]SignalMsg
-	creator  string
-	banned   map[string]bool
-	silenced map[string]int64 // peerID -> unix until (0 = permanent)
-	indexes  map[string][]byte
-	indexTS  map[string]int64
-	wall     []byte
-	wallRev  uint64 // bumps when a wall record is added or hidden
-	peerSeq  int64
-	peerLog  []peerEvent // recent presence changes, capped
-	peerWake chan struct{}
+	mu      sync.RWMutex
+	peers   map[string]*PeerInfo
+	signals map[string][]SignalMsg
+	// relaySeen bounds accepted relay signatures for idempotent retries.
+	relaySeen    map[string]time.Time
+	creator      string
+	communityKey string // base64 public key derived from the community secret
+	banned       map[string]bool
+	silenced     map[string]int64 // peerID -> unix until (0 = permanent)
+	indexes      map[string][]byte
+	indexTS      map[string]int64
+	wall         []byte
+	wallRev      uint64 // bumps when a wall record is added or hidden
+	peerSeq      int64
+	peerLog      []peerEvent // recent presence changes, capped
+	peerWake     chan struct{}
 }
 
 // peerEvent is one presence change pushed to the other members.
 // Online is false when the peer leaves, is kicked, or times out.
 type peerEvent struct {
-	Seq      int64  `json:"seq"`
-	PeerID   string `json:"peer_id"`
-	Endpoint string `json:"endpoint,omitempty"`
-	Name     string `json:"name,omitempty"`
-	Online   bool   `json:"online"`
+	Seq            int64  `json:"seq"`
+	PeerID         string `json:"peer_id"`
+	Endpoint       string `json:"endpoint,omitempty"`
+	PublicEndpoint string `json:"public_endpoint,omitempty"`
+	PublicIP       string `json:"public_ip,omitempty"`
+	Name           string `json:"name,omitempty"`
+	Online         bool   `json:"online"`
 }
 
 type lockout struct {
 	failures int
 	until    time.Time
+	updated  time.Time
 	level    int // escalation level
 }
 
@@ -69,12 +78,12 @@ type Server struct {
 	mu                     sync.RWMutex
 	communities            map[string]*Community
 	ollama                 *bot.Connector
-	ollamaExpert           *bot.Connector // optional, administrator-selected model for explicit expert requests
-	ollamaExpertModel      string         // configured expert tag, including when it matches the standard model
-	ollamaDecisionModel    string         // reserved model tag; decision-model behavior is not implemented yet
-	botMemory              map[string][]string
-	botEpoch               map[string]uint64 // bumps on /clear so an in-flight reply cannot restore that peer
-	botNotice              map[string]string // context warning for the reply about to be returned
+	ollamaExpert           *bot.Connector      // optional, administrator-selected model for explicit expert requests
+	ollamaExpertModel      string              // configured expert tag, including when it matches the standard model
+	ollamaDecisionModel    string              // reserved model tag; decision-model behavior is not implemented yet
+	botMemory              map[string][]string // community ID + NUL + peer ID -> recent turns
+	botEpoch               map[string]uint64   // same key; bumps on /clear to block stale replies
+	botNotice              map[string]string   // same key; context warning for the next reply
 	store                  *storage.Store
 	metrics                *storage.MetricsStore
 	modLevel               string
@@ -83,16 +92,15 @@ type Server struct {
 	blockExtra             []string        // extra remote lists
 	blockAuto              bool            // automatic Bluetack Level1
 	allowPrivate           bool            // RFC1918 ranges stay reachable
+	allowLoopback          bool            // direct loopback clients are allowed only when explicitly enabled
 	ipWhitelist            *blocklist.List // nil disables the administrator-configured source-IP whitelist
 	lockouts               map[string]*lockout
 	ipLimiter              map[string]*rate.Limiter // GET /v1/index, per address
 	indexPostLimiter       map[string]*rate.Limiter // POST /v1/index, per address
+	templateWriteLimiter   map[string]*rate.Limiter // template upload and image check, per address
 	templateDropLimiter    map[string]*rate.Limiter // POST /v1/templates/drop, per address
 	templateReportLimiter  map[string]*rate.Limiter // theme report and removal, per address
 	templatePreviewLimiter map[string]*rate.Limiter // theme swatch reads, per address
-	themeRev               string                   // revision of uploaded theme versions
-	themeRevReady          bool
-	themeRevGen            uint64
 	indexReplaceLimiter    map[string]*rate.Limiter // a changed index, per member and community
 	modTextLimit           map[string]*rate.Limiter // POST /v1/moderate-text, separate from the index budget
 	expertBotLimit         map[string]*rate.Limiter // expensive expert generations, keyed by peer ID
@@ -106,6 +114,7 @@ type Server struct {
 	indexLevel             string
 	indexLevelLog          time.Time
 	powChallenges          map[string]time.Time
+	powLimiters            [powLimiterShards]*rate.Limiter // bounded challenge buckets
 	allowCreate            bool
 	reviewReported         bool
 	filterWords            bool // chat word lists; a per-community setting can override this either way
@@ -132,7 +141,8 @@ type Server struct {
 
 // NewServer creates a server with the given configuration.
 // allowPrivate controls whether RFC1918 ranges are blocked (false = block them).
-func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, blockFile string, extraLists []string, autoLevel1 bool, allowCreate bool, allowPrivate bool, persistIndexes bool) *Server {
+// allowLoopback controls whether direct loopback clients are allowed (false = block them).
+func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, blockFile string, extraLists []string, autoLevel1 bool, allowCreate bool, allowPrivate bool, persistIndexes bool, allowLoopback bool) *Server {
 	defaultModel := strings.TrimSpace(ollamaModel)
 	if defaultModel == "" {
 		defaultModel = "ministral-3:3b"
@@ -142,9 +152,18 @@ func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, bloc
 		log.Fatalf("sqlite %s: %v%s", dbPath, err, sqlitePathNote(dbPath))
 	}
 	if modLevel == "" {
-		modLevel = store.GetSetting("mod_level", "off")
+		var settingErr error
+		modLevel, settingErr = store.GetSettingE("mod_level", "off")
+		if settingErr != nil {
+			log.Fatalf("sqlite setting %s: %v%s", dbPath, settingErr, sqlitePathNote(dbPath))
+		}
 	}
-	metrics, _ := storage.OpenMetrics(dbPath + ".metrics")
+	metrics, metricsErr := storage.OpenMetrics(dbPath + ".metrics")
+	if metricsErr != nil {
+		// Metrics are optional; keep the community server available, but make a
+		// disabled metrics database visible instead of silently losing it.
+		log.Printf("metrics database %s: %v", dbPath+".metrics", metricsErr)
+	}
 	var expert *bot.Connector
 	if strings.TrimSpace(ollamaExpertModel) != "" && strings.TrimSpace(ollamaExpertModel) != defaultModel {
 		expert = bot.New(ollamaURL, ollamaExpertModel)
@@ -162,6 +181,7 @@ func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, bloc
 		lockouts:               make(map[string]*lockout),
 		ipLimiter:              make(map[string]*rate.Limiter),
 		indexPostLimiter:       make(map[string]*rate.Limiter),
+		templateWriteLimiter:   make(map[string]*rate.Limiter),
 		templateDropLimiter:    make(map[string]*rate.Limiter),
 		templateReportLimiter:  make(map[string]*rate.Limiter),
 		templatePreviewLimiter: make(map[string]*rate.Limiter),
@@ -183,8 +203,9 @@ func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, bloc
 		blockExtra:             append([]string(nil), extraLists...),
 		blockAuto:              autoLevel1,
 		allowPrivate:           allowPrivate,
+		allowLoopback:          allowLoopback,
 	}
-	s.reloadBlocklists(blockFile, extraLists, autoLevel1, allowPrivate)
+	s.reloadBlocklists(blockFile, extraLists, autoLevel1, allowPrivate, allowLoopback)
 	s.ensureBuiltinTemplates()
 	go s.previewLoop()
 	go s.cleanup()
@@ -195,63 +216,182 @@ func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, bloc
 	return s
 }
 
-// getOrCreate returns the in-memory community, creating it when presence has not loaded it yet.
-func (s *Server) getOrCreate(cid string) *Community {
+// newCommunity builds an in-memory community from persisted public state.
+func newCommunity(creator, communityKey string, bans map[string]bool) *Community {
+	if bans == nil {
+		bans = make(map[string]bool)
+	}
+	return &Community{
+		peers:        make(map[string]*PeerInfo),
+		signals:      make(map[string][]SignalMsg),
+		relaySeen:    make(map[string]time.Time),
+		creator:      creator,
+		communityKey: communityKey,
+		banned:       bans,
+		silenced:     make(map[string]int64),
+		indexes:      make(map[string][]byte),
+		indexTS:      make(map[string]int64),
+		peerWake:     make(chan struct{}),
+	}
+}
+
+var errCommunityExists = errors.New("community already exists")
+
+// readCommunity loads persisted public community state without changing the
+// server's in-memory map. It is used by presence before a community is known
+// to be active, so a rejected proof cannot leave a newly loaded row behind.
+func (s *Server) readCommunity(cid string) (*Community, error) {
+	if s.store == nil {
+		return nil, errors.New("community store unavailable")
+	}
+	creator, communityKey, err := s.store.GetCommunity(cid)
+	if err != nil {
+		return nil, err
+	}
+	bans, err := s.store.LoadBans(cid)
+	if err != nil {
+		return nil, err
+	}
+	// Permanent indexes stay in SQLite. Loading them here would put them back in RAM.
+	return newCommunity(creator, communityKey, bans), nil
+}
+
+// loadCommunity loads an approved community without creating it.
+// SQLite errors are returned so callers fail closed instead of joining blindly.
+func (s *Server) loadCommunity(cid string) (*Community, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c, ok := s.communities[cid]
-	if !ok {
-		creator, _ := s.store.GetCreator(cid)
-		bans, _ := s.store.LoadBans(cid)
-		c = &Community{
-			peers:    make(map[string]*PeerInfo),
-			signals:  make(map[string][]SignalMsg),
-			creator:  creator,
-			banned:   bans,
-			silenced: make(map[string]int64),
-			indexes:  make(map[string][]byte),
-			indexTS:  make(map[string]int64),
-			peerWake: make(chan struct{}),
-		}
-		// Permanent indexes stay in SQLite. Loading them here would put them back in RAM.
-		s.communities[cid] = c
+	if c, ok := s.communities[cid]; ok {
+		return c, nil
 	}
-	return c
+	c, err := s.readCommunity(cid)
+	if err != nil {
+		return nil, err
+	}
+	if s.communities == nil {
+		s.communities = make(map[string]*Community)
+	}
+	s.communities[cid] = c
+	return c, nil
+}
+
+// createApprovedCommunity inserts and loads a community in one critical section.
+// It never updates a row that already exists.
+func (s *Server) createApprovedCommunity(cid, creator, communityKey string) (*Community, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.store == nil {
+		return nil, errors.New("community store unavailable")
+	}
+	if _, ok := s.communities[cid]; ok {
+		return nil, errCommunityExists
+	}
+	if _, _, err := s.store.GetCommunity(cid); err == nil {
+		return nil, errCommunityExists
+	} else if !errors.Is(err, storage.ErrCommunityNotFound) {
+		return nil, err
+	}
+	if err := s.store.CreateCommunity(cid, creator, communityKey); err != nil {
+		return nil, err
+	}
+	c := newCommunity(creator, communityKey, nil)
+	s.communities[cid] = c
+	return c, nil
 }
 
 // checkLockout reports whether the IP+community is currently locked out.
+// Expired entries stay until retention cleanup so failure escalation is not reset.
 func (s *Server) checkLockout(ip, cid string) (blocked bool, retryAfter time.Duration) {
 	key := ip + "|" + cid
-	s.mu.RLock()
-	lo, ok := s.lockouts[key]
-	s.mu.RUnlock()
-	if !ok {
-		return false, 0
+	now := time.Now()
+	s.mu.Lock()
+	lo := s.lockouts[key]
+	if lo != nil && !lo.until.IsZero() && now.Before(lo.until) {
+		blocked = true
+		retryAfter = lo.until.Sub(now)
 	}
-	if time.Now().Before(lo.until) {
-		return true, time.Until(lo.until)
-	}
-	return false, 0
+	s.mu.Unlock()
+	return blocked, retryAfter
 }
 
-// lockoutAfterFailures is the number of bad signatures, for one address and
-// one community, that starts a lockout. The lockout durations stay 5 min to 24 h.
-const lockoutAfterFailures = 8
+const (
+	// lockoutAfterFailures is the number of bad signatures, for one address and
+	// one community, that starts a lockout. The lockout durations stay 5 min to 24 h.
+	lockoutAfterFailures = 8
+	// maxLockoutEntries bounds memory used by arbitrary source/community pairs.
+	maxLockoutEntries = 4096
+	// lockoutRetention preserves escalation across even the longest lockout.
+	lockoutRetention = 7 * 24 * time.Hour
+)
+
+// pruneLockoutsLocked removes entries inactive for longer than the retention
+// period and evicts the oldest entries when the map reaches its cap. Active
+// lockouts and recent counters are retained to preserve escalation. The caller
+// must hold s.mu for writing.
+func (s *Server) pruneLockoutsLocked(now time.Time) {
+	for key, lo := range s.lockouts {
+		if lo == nil {
+			delete(s.lockouts, key)
+			continue
+		}
+		if !lo.until.IsZero() && now.Before(lo.until) {
+			continue
+		}
+		lastSeen := lo.updated
+		if lastSeen.IsZero() {
+			lastSeen = lo.until
+		}
+		if !lastSeen.IsZero() && now.Sub(lastSeen) > lockoutRetention {
+			delete(s.lockouts, key)
+		}
+	}
+	for len(s.lockouts) >= maxLockoutEntries {
+		oldestKey := ""
+		var oldest time.Time
+		for key, lo := range s.lockouts {
+			if lo == nil || (!lo.until.IsZero() && now.Before(lo.until)) {
+				continue
+			}
+			updated := lo.updated
+			if updated.IsZero() {
+				updated = lo.until
+			}
+			if oldestKey == "" || updated.Before(oldest) {
+				oldestKey, oldest = key, updated
+			}
+		}
+		if oldestKey == "" {
+			return
+		}
+		delete(s.lockouts, oldestKey)
+	}
+}
 
 // recordFailure counts a bad signature for one address and community.
 // Eight failures clear the counter and start a lockout. The lockout grows
 // from 5 minutes to 24 hours if the same pair keeps failing.
 func (s *Server) recordFailure(ip, cid string) {
 	key := ip + "|" + cid
+	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.lockouts == nil {
+		s.lockouts = make(map[string]*lockout)
+	}
+	s.pruneLockoutsLocked(now)
 	lo, ok := s.lockouts[key]
 	if !ok {
-		lo = &lockout{}
+		// If every retained entry is still active, do not evict a live lockout
+		// just to make room for another attacker-chosen source/community pair.
+		if len(s.lockouts) >= maxLockoutEntries {
+			return
+		}
+		lo = &lockout{updated: now}
 		s.lockouts[key] = lo
 	}
+	lo.updated = now
 	lo.failures++
-	log.Printf("client auth failure from %s on community %s (count=%d)", ip, cid[:8], lo.failures)
+	log.Printf("client auth failure from %s on community %s (count=%d)", ip, shortID(cid), lo.failures)
 	if lo.failures >= lockoutAfterFailures {
 		lo.level++
 		lo.failures = 0
@@ -267,8 +407,8 @@ func (s *Server) recordFailure(ip, cid string) {
 		if idx >= len(durations) {
 			idx = len(durations) - 1
 		}
-		lo.until = time.Now().Add(durations[idx])
-		log.Printf("lockout %s community %s level %d for %v", ip, cid[:8], lo.level, durations[idx])
+		lo.until = now.Add(durations[idx])
+		log.Printf("lockout %s community %s level %d for %v", ip, shortID(cid), lo.level, durations[idx])
 	}
 }
 

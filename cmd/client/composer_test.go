@@ -131,7 +131,7 @@ func TestBotReplyIsFormatted(t *testing.T) {
 	if !strings.Contains(homePage, ".tok-k") || !strings.Contains(homePage, ".tok-s") || !strings.Contains(homePage, ".tok-c") || !strings.Contains(homePage, "'tok-k'") {
 		t.Fatal("code colors need token classes")
 	}
-	if !strings.Contains(homePage, `class="text rich"`) || !strings.Contains(homePage, `.msg .text.rich { white-space: normal; }`) {
+	if !strings.Contains(homePage, `class="text rich"`) || !strings.Contains(homePage, ".msg .text.rich") || !strings.Contains(homePage, "white-space: normal;") {
 		t.Fatal("formatted replies need the rich text rules")
 	}
 	if !strings.Contains(homePage, "function isHeading") || !strings.Contains(homePage, "function isRule") || !strings.Contains(homePage, "function isEqualsLine") || !strings.Contains(homePage, "<hr>") {

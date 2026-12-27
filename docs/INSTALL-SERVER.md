@@ -5,7 +5,7 @@ Serveur de découverte, signaling, rôles, bot optionnel et blocklist. f2f signi
 ## Prérequis
 
 - Linux + systemd (recommandé)
-- Go 1.21+ pour compiler
+- Go 1.26.0+ pour compiler sur une machine de build (pas nécessaire sur l’hébergement mutualisé)
 - Optionnel : Ollama (bot LLM)
 
 ## Compilation
@@ -44,10 +44,12 @@ Principaux champs :
 - `mod_level` : `off` | `warn` | `censor` | `ban`
 - `filter_words` : masquage des grossièretés dans les chats. Absent ou `true` l’active. `false` le coupe, sauf si le modérateur d’une communauté le rallume
 - `blocklist` : fichier local (format PeerGuardian ou texte)
+- `allow_private` : `false` par défaut ; `true` autorise les ranges RFC1918 pour un LAN / air-gap
+- `allow_loopback` : `false` par défaut ; `true` autorise les sources IPv4 loopback (`127.0.0.0/8`) pour un test local direct, sans modifier `listen`, les autres bogons ou l'authentification du proxy
 - `auto_bluetack_level1` : `false` par défaut (air-gap friendly)
-- `blocklists` : URLs supplémentaires (optionnel)
+- `blocklists` : URLs HTTPS supplémentaires (optionnel) ; redirections refusées, taille bornée
 - `ip_whitelist` : plages CIDR IPv4/IPv6 autorisées uniquement ; vide ou absent désactive la restriction
-- `client_ports` : ports pair-à-pair que les clients peuvent annoncer. Vide ou absent : tous les ports. Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#ports-des-clients)
+- `client_ports` : ports pair-à-pair que les clients peuvent annoncer. Vide ou absent : tous les ports autorisés (1025–65535). Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#ports-des-clients)
 
 Les variables d’environnement (surchargent le fichier) :
 - `F2F_CONFIG` — chemin du fichier JSON
@@ -59,9 +61,14 @@ Les variables d’environnement (surchargent le fichier) :
 - `F2F_BLOCKLIST`
 - `F2F_IP_WHITELIST` — plages CIDR séparées par des virgules ; `none` désactive la whitelist
 - `F2F_AUTO_BLUETACK=1`
+- `F2F_ALLOW_LOOPBACK=true` — exception IPv4 loopback pour un test local direct
 - `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_EXPERT_MODEL`
 
 Aucune option en ligne de commande n’est nécessaire (sauf `-config`).
+
+## Une instance active par base
+
+Ne lancez pas deux processus `f2f-server` actifs avec le même fichier `db` (ni deux réplicas derrière un équilibreur). La présence, l’admission courante, les kick/ban en mémoire, les quotas et les limites de membres sont propres à un processus : SQLite ne les transforme pas en un système distribué. Utilisez une seule instance active et redémarrez-la pour changer sa configuration. Deux processus ne doivent pas non plus partager la même socket ou le même port.
 
 ## Service systemd (Linux)
 
@@ -139,7 +146,7 @@ En hébergement mutualisé, le binaire écoute une socket Unix ou `127.0.0.1`. L
 | `1337/tcp` | local | Non. L’interface n’écoute que `127.0.0.1`. |
 | port pair-à-pair | entrant et sortant, entre clients | Oui, sur chaque machine cliente et sur la box, dès que les pairs ne sont pas tous sur le même réseau local. |
 
-Sans `client_ports`, le client laisse le système choisir le port. Sur beaucoup de Linux, cette plage va de 32768 à 60999 ; ce n’est pas une limite de f2f. Pour n’ouvrir qu’une plage connue, fixe `client_ports` puis ouvre exactement ces ports TCP sur les machines clientes. Un client derrière une box a aussi besoin d’une redirection de son port pair-à-pair vers sa machine. Sans cette entrée, le chat peut passer par le relais ; le partage de fichiers, lui, demande le lien direct.
+Sans `client_ports`, le client laisse le système choisir un port supérieur à 1024. Sur beaucoup de Linux, cette plage va de 32768 à 60999 ; ce n’est pas une limite de f2f. Pour n’ouvrir qu’une plage connue, fixe `client_ports` puis ouvre exactement ces ports TCP sur les machines clientes. Un client derrière une box a aussi besoin d’une redirection de son port pair-à-pair vers sa machine. Sans cette entrée, le chat peut passer par le relais ; le partage de fichiers, lui, demande le lien direct.
 
 Le guide d’installation du client reprend ces règles côté machine cliente.
 
@@ -183,7 +190,7 @@ Si `REMOTE_ADDR` est déjà une adresse de visiteur, elle est utilisée telle qu
 
 Limites utiles pour les tests :
 
-- Derrière le proxy, `GET /v1/peer-events` répond tout de suite. Sur un serveur dédié, cette lecture reste ouverte jusqu’à 20 secondes. Une génération experte peut durer 8 minutes. `F2F_PROXY_TIMEOUT` vaut 8 minutes par défaut (au plus 10).
+- Derrière le proxy, `GET /v1/peer-events` répond tout de suite. Sur un serveur dédié, cette lecture reste ouverte jusqu’à 16 secondes. Une génération experte peut durer 8 minutes. `F2F_PROXY_TIMEOUT` vaut 8 minutes par défaut (au plus 10).
 - Le corps d’une requête est plafonné à 32 Mio (`F2F_MAX_BODY`, au plus 64 Mio).
 - Les réponses sont transmises par morceaux. Un hébergeur qui les met en mémoire tampon les délivre d’un bloc, ce qui suffit pour les tests.
 - `auto_bluetack_level1` est laissé à `false` : le téléchargement bloquerait l’ouverture de la socket. On peut l’activer ensuite.
@@ -194,10 +201,12 @@ cp examples/shared-hosting/wrapper_wsgi.py \
    examples/shared-hosting/f2f-hosted-server.json \
    examples/shared-hosting/f2f_cron.sh \
    "$HOME/f2f/"
-go build -ldflags="-s -w $(bash scripts/version-ldflags.sh)" -o "$HOME/f2f/f2f-server" ./cmd/server
+cp /chemin/vers/builds/linux-amd64/f2f-server "$HOME/f2f/f2f-server"
 chmod 711 "$HOME/f2f"
 chmod 700 "$HOME/f2f/f2f_cron.sh" "$HOME/f2f/f2f-server"
 ```
+
+Le binaire est précompilé sur une machine de build ou fourni par la CI ; Go n’est pas nécessaire sur l’hébergeur. Choisis la cible Linux correspondant à l’architecture du compte (voir [BUILD.md](BUILD.md)).
 
 L’hébergeur réécrit `passenger_wsgi.py`. Laisse sa copie : elle charge `wrapper_wsgi.py`. Le détail est dans [SHARED-HOSTING.md](SHARED-HOSTING.md).
 

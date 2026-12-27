@@ -21,7 +21,7 @@ const indexMissingGrace = 2 * time.Hour
 const indexMissingEvery = 8 * time.Hour
 
 // indexAskWindow is how long presence replies repeat one missing-index ask.
-// Heartbeats during these eight minutes carry the same ask. The client
+// Heartbeats during these 32 minutes carry the same ask. The client
 // answers it once, then waits indexMissingEvery.
 const indexAskWindow = 32 * time.Minute
 

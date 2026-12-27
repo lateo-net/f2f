@@ -1,8 +1,6 @@
 package main
 
 import (
-	"encoding/json"
-	"io"
 	"net/http"
 
 	"f2f/internal/client"
@@ -12,20 +10,24 @@ import (
 // A failed read leaves the previous choice in place. An empty override follows the server flag.
 func (c *Client) refreshWordFilters() {
 	c.mu.RLock()
-	ids := make([]string, 0, len(c.config.Communities))
-	for _, comm := range c.config.Communities {
-		if comm.ID != "" {
-			ids = append(ids, comm.ID)
-		}
-	}
+	comms := append([]CommunityConfig(nil), c.config.Communities...)
 	server := c.config.ServerURL
+	generation := c.configGeneration
 	c.mu.RUnlock()
-	for _, id := range ids {
-		view, err := client.GetWordFilter(server, id, c.identity)
+	for _, comm := range comms {
+		if comm.ID == "" {
+			continue
+		}
+		id := comm.ID
+		view, err := client.GetWordFilter(server, id, c.identity, comm.Secret)
 		if err != nil {
 			continue
 		}
 		c.mu.Lock()
+		if !c.communityRequestCurrentLocked(comm, server, generation) {
+			c.mu.Unlock()
+			continue
+		}
 		c.noteWordFilter(id, view.Override)
 		c.mu.Unlock()
 	}
@@ -56,17 +58,19 @@ func (c *Client) handleWordFilter(w http.ResponseWriter, r *http.Request) {
 		ID      string `json:"id"`
 		Enabled bool   `json:"enabled"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.ID == "" {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	if !c.hasCommunity(req.ID) {
+	if err := decodeJSON(r, 4096, &req); err != nil || req.ID == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	c.mu.RLock()
+	comm, joined := c.communityByID(req.ID)
 	server := c.config.ServerURL
+	generation := c.configGeneration
 	c.mu.RUnlock()
+	if !joined {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
 	if err := client.SetWordFilter(server, req.ID, req.Enabled, c.identity); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -76,6 +80,11 @@ func (c *Client) handleWordFilter(w http.ResponseWriter, r *http.Request) {
 		mode = "on"
 	}
 	c.mu.Lock()
+	if !c.communityRequestCurrentLocked(comm, server, generation) {
+		c.mu.Unlock()
+		http.Error(w, "community configuration changed", http.StatusConflict)
+		return
+	}
 	c.noteWordFilter(req.ID, mode)
 	c.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
