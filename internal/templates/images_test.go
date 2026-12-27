@@ -144,6 +144,7 @@ func TestExampleArchivesPassIngestion(t *testing.T) {
 		"../../examples/themes/tolkien.zip",
 		"../../examples/themes/army.zip",
 		"../../examples/themes/blade-runner.zip",
+		"../../examples/themes/waste.zip",
 	} {
 		raw, err := os.ReadFile(path)
 		if err != nil {
