@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	guides "f2f"
+	"f2f/internal/markdown"
 )
 
 // infoWait is how long one host reading may run.
@@ -78,30 +79,40 @@ func (s *Server) botInfo(cid, peerID, lower string) string {
 	}
 }
 
-// infoUsage lists the readings. Anything else, including extra words, stays here.
+// infoUsage lists the readings as a table. Anything else, including extra words, stays here.
 func infoUsage() string {
-	return "Commandes :\n/info api — endpoints principaux\n/info part — partitions\n/info mem — mémoire\n/info gpu — cartes graphiques\n/info load — charge et durée de fonctionnement\n/info temp — température du processeur\n/info llm — état et modèles configurés"
+	return markdown.Table([]string{"Commande", "Description"}, [][]string{
+		{"/info api", "Endpoints principaux"},
+		{"/info part", "Partitions"},
+		{"/info mem", "Mémoire"},
+		{"/info gpu", "Cartes graphiques"},
+		{"/info load", "Charge et durée de fonctionnement"},
+		{"/info temp", "Températures des capteurs"},
+		{"/info llm", "État et modèles configurés"},
+	})
 }
 
 // infoLoad reports the three load averages and how long the machine has been up.
 // A figure the operating system does not provide is said to be missing.
 func infoLoad() string {
-	var b strings.Builder
 	one, five, fifteen, cpus, ok := readLoadDetail()
+	rows := make([][]string, 0, 3)
 	if !ok {
-		b.WriteString("La charge n'est pas exposée sur ce système.")
+		rows = append(rows, []string{"Charge", "non exposée sur ce système"})
 	} else {
 		unit := "cœurs"
 		if cpus == 1 {
 			unit = "cœur"
 		}
-		fmt.Fprintf(&b, "Charge : %.1f, %.1f, %.1f (sur 1, 5 et 15 min, %d %s)", one, five, fifteen, cpus, unit)
+		rows = append(rows,
+			[]string{"Charge (1, 5 et 15 min)", fmt.Sprintf("%.1f, %.1f, %.1f", one, five, fifteen)},
+			[]string{"Processeurs", fmt.Sprintf("%d %s", cpus, unit)},
+		)
 	}
 	if up, ok := readUptime(); ok {
-		b.WriteByte('\n')
-		fmt.Fprintf(&b, "En service depuis %s", formatUptime(up))
+		rows = append(rows, []string{"En service depuis", formatUptime(up)})
 	}
-	return b.String()
+	return markdown.Table([]string{"Indicateur", "Valeur"}, rows)
 }
 
 // formatUptime writes a duration in days, hours, and minutes.
@@ -124,13 +135,13 @@ func formatUptime(d time.Duration) string {
 	}
 }
 
-// infoTemp lists the processor temperatures the kernel exposes.
+// infoTemp lists all temperature sensors exposed by the kernel.
 func infoTemp() string {
 	lines := readCPUTemps()
 	if len(lines) == 0 {
-		return "Aucune température de processeur n'est exposée."
+		return "Aucune température n'est exposée."
 	}
-	return clipInfo(strings.Join(lines, "\n"))
+	return clipInfo(markdown.Table([]string{"Capteur", "Température"}, temperatureRows(lines)))
 }
 
 // infoLLM reports the connector state and administrator-configured model tags.
@@ -159,38 +170,37 @@ func (s *Server) infoLLM() string {
 	}
 
 	expert := strings.TrimSpace(s.ollamaExpertModel)
-	expertLine := "Modèle expert : non configuré"
+	expertValue := "non configuré"
 	if expert != "" {
-		expertLine = "Modèle expert : " + infoModelTag(expert)
+		expertValue = infoModelTag(expert)
 		switch {
 		case expert == strings.TrimSpace(rawStandardModel):
-			expertLine += " (identique au standard, choix expert désactivé)"
+			expertValue += " (identique au standard, choix expert désactivé)"
 		case s.ollama == nil || !s.ollama.Enabled():
-			expertLine += " (endpoint LLM désactivé)"
+			expertValue += " (endpoint LLM désactivé)"
 		case s.ollamaExpert == nil || !s.ollamaExpert.Enabled():
-			expertLine += " (non activé)"
+			expertValue += " (non activé)"
 		case s.ollamaExpert.LastError() != "":
-			expertLine += " (modèle indisponible)"
+			expertValue += " (modèle indisponible)"
 		case s.ollamaExpert.Up():
-			expertLine += " (opérationnel)"
+			expertValue += " (opérationnel)"
 		default:
-			expertLine += " (disponibilité non vérifiée)"
+			expertValue += " (disponibilité non vérifiée)"
 		}
 	}
 
 	decision := strings.TrimSpace(s.ollamaDecisionModel)
-	decisionStatus := ""
-	if decision == "" {
-		decision = "non configuré (prévu)"
-	} else {
-		decision = infoModelTag(decision)
-		decisionStatus = " (prévu, inactif pour le moment)"
+	decisionValue := "non configuré (prévu)"
+	if decision != "" {
+		decisionValue = infoModelTag(decision) + " (prévu, inactif pour le moment)"
 	}
 
-	return "Service LLM : " + state +
-		"\nModèle standard : " + standardModel +
-		"\n" + expertLine +
-		"\nModèle décisionnel : " + decision + decisionStatus
+	return markdown.Table([]string{"Indicateur", "Valeur"}, [][]string{
+		{"Service LLM", state},
+		{"Modèle standard", standardModel},
+		{"Modèle expert", expertValue},
+		{"Modèle décisionnel", decisionValue},
+	})
 }
 
 // infoModelTag collapses line breaks and bounds an administrator-configured tag
@@ -236,7 +246,7 @@ func (s *Server) allowInfo(peer string) bool {
 	return true
 }
 
-// hostTable runs one fixed command and returns its text, clipped.
+// hostTable runs one fixed command and returns a clipped Markdown table.
 // A missing program or an empty failure does not include the raw error.
 func hostTable(name string, args ...string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), infoWait)
@@ -249,27 +259,13 @@ func hostTable(name string, args ...string) string {
 		}
 		return name + " n'a pas répondu."
 	}
-	return clipInfo(text)
+	return clipInfo(hostOutputTable(name, text))
 }
 
-// hostGPU reads one nvtop snapshot and keeps the device summary.
-// Process command lines are dropped: they can carry paths, tokens, and URLs.
+// hostGPU tries the available GPU tools, then falls back to kernel information.
+// Process command lines and raw tool errors are never included in the reply.
 func hostGPU() string {
-	ctx, cancel := context.WithTimeout(context.Background(), infoWait)
-	defer cancel()
-	out, err := runInfoCommand(ctx, "nvtop", "-s")
-	text := strings.TrimSpace(string(out))
-	if text == "" {
-		if errors.Is(err, exec.ErrNotFound) {
-			return "nvtop n'est pas installé sur le serveur."
-		}
-		return "nvtop n'a pas répondu."
-	}
-	summary, ok := formatGPUSnapshot([]byte(text))
-	if !ok {
-		return "nvtop n'a pas renvoyé de relevé."
-	}
-	return clipInfo(summary)
+	return gpuStatus()
 }
 
 // defaultRunInfoCommand runs name and keeps at most 24 KiB of its standard output.
@@ -356,27 +352,29 @@ func formatGPUSnapshot(raw []byte) (string, bool) {
 	if len(devices) == 0 {
 		return "Aucun GPU repéré.", true
 	}
-	var b strings.Builder
-	for i, d := range devices {
-		if i > 0 {
-			b.WriteByte('\n')
-		}
+	rows := make([][]string, 0, len(devices))
+	for _, d := range devices {
 		name := strings.TrimSpace(d.Name)
 		if name == "" {
 			name = "GPU"
 		}
 		if arch := strings.TrimSpace(d.Arch); arch != "" {
-			fmt.Fprintf(&b, "%s (%s)\n", name, arch)
-		} else {
-			b.WriteString(name + "\n")
+			name += " (" + arch + ")"
 		}
-		fmt.Fprintf(&b, "température %s, ventilateur %s, %s\n", blank(d.Temp), blank(d.Fan), blank(d.Power))
-		fmt.Fprintf(&b, "GPU %s, mémoire %s", blank(d.Util), gpuMemory(d.Used, d.Total, d.MemUtil))
-		if names := programNames(d.Procs); names != "" {
-			fmt.Fprintf(&b, "\nprocessus : %s", names)
-		}
+		rows = append(rows, []string{
+			name,
+			blank(d.Temp),
+			blank(d.Fan),
+			blank(d.Power),
+			blank(d.Util),
+			gpuMemory(d.Used, d.Total, d.MemUtil),
+			programNames(d.Procs),
+		})
 	}
-	return b.String(), true
+	return markdown.Table(
+		[]string{"Appareil", "Température", "Ventilateur", "Puissance", "GPU", "Mémoire", "Processus"},
+		rows,
+	), true
 }
 
 // blank replaces an empty tool field with a dash.

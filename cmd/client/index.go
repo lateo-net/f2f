@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"f2f/internal/client"
 	"f2f/internal/files"
 	"f2f/internal/index"
 )
@@ -568,6 +569,34 @@ func (c *Client) reindexIncrementalWithStop(stop func() bool) {
 // reindex rebuilds the local file index from the shared directories.
 // A pause keeps the previous index: the new scan is discarded until it finishes.
 func (c *Client) reindex() {
+	c.reindexWithPublish(false)
+}
+
+// reindexAndPublish rebuilds the index and then forces a publication of the
+// resulting snapshot. The forced send is important when only file contents or
+// metadata changed: the published name fingerprint can otherwise be unchanged.
+func (c *Client) reindexAndPublish() {
+	c.reindexWithPublish(true)
+}
+
+// startFullReindex schedules one complete pass without blocking the UI request.
+// The atomic reservation coalesces repeated clicks while a full pass is running
+// or waiting for the existing index pass lock.
+func (c *Client) startFullReindex() bool {
+	if !c.indexFullPending.CompareAndSwap(false, true) {
+		return false
+	}
+	go func() {
+		defer c.indexFullPending.Store(false)
+		c.reindexAndPublish()
+	}()
+	return true
+}
+
+// reindexWithPublish performs a full scan while holding indexPassMu. When
+// publish is true, publication happens before that lock is released so another
+// pass cannot replace the snapshot between the scan and the forced upload.
+func (c *Client) reindexWithPublish(publish bool) {
 	c.indexPassMu.Lock()
 	defer c.indexPassMu.Unlock()
 	if c.indexStop() {
@@ -590,6 +619,8 @@ func (c *Client) reindex() {
 		c.trigramIdx = make(map[string][]string)
 		c.mu.Unlock()
 		c.saveIndex()
+		// With no configured share there is no snapshot to publish. In
+		// particular, a concurrent share removal must not empty remote indexes.
 		return
 	}
 
@@ -699,12 +730,22 @@ func (c *Client) reindex() {
 	}
 	c.mu.Unlock()
 	c.saveIndex()
+	if publish {
+		c.pushIndexesFrom(true, "", nil)
+	}
 }
 
 // containsFold reports a case-insensitive substring.
 func containsFold(s, sub string) bool {
 	return strings.Contains(strings.ToLower(s), strings.ToLower(sub))
 }
+
+// indexPostGap is the minimum delay between two paced index POSTs to one server.
+// It is a variable so tests can shorten the schedule without waiting in real time.
+var indexPostGap = 31 * time.Second
+
+// maxIndexPostRetries bounds automatic retries after a 429 response.
+const maxIndexPostRetries = 3
 
 // pushIndexes uploads one encrypted index per joined community.
 // Presence is sent first: the server refuses an index from a peer it has not seen.
@@ -733,6 +774,21 @@ func (c *Client) pushIndexesAtStart() {
 func (c *Client) pushIndexesOnce(startup bool) {
 	c.sendAllPresence()
 	c.pushIndexesFrom(startup, "", nil)
+}
+
+// indexPushJob is one scheduled index POST and its configuration snapshot.
+// attempts counts automatic retries after 429 responses.
+type indexPushJob struct {
+	server     string
+	comm       CommunityConfig
+	comms      []CommunityConfig
+	generation uint64
+	sum        string
+	blob       []byte
+	seq        uint64
+	postLock   *sync.Mutex
+	attempts   int
+	notBefore  time.Time // earliest automatic retry, from Retry-After
 }
 
 // pushIndexesFrom uploads joined communities.
@@ -783,6 +839,7 @@ func (c *Client) pushIndexesFrom(force bool, only string, held map[string]bool) 
 		return
 	}
 	pushed := c.readIndexPush()
+	var jobs []indexPushJob
 	for _, comm := range comms {
 		if comm.ID == "" || (only != "" && comm.ID != only) {
 			continue
@@ -803,7 +860,96 @@ func (c *Client) pushIndexesFrom(force bool, only string, held map[string]bool) 
 			continue
 		}
 		seq, postLock := c.reserveIndexPost(comm.ID)
-		go c.postIndex(server, comm, comms, generation, sum, blob, seq, postLock)
+		jobs = append(jobs, indexPushJob{
+			server: server, comm: comm, comms: comms, generation: generation,
+			sum: sum, blob: blob, seq: seq, postLock: postLock,
+		})
+	}
+	if len(jobs) > 0 {
+		go c.runIndexPushBatch(jobs)
+	}
+}
+
+// runIndexPushBatch sends scheduled jobs sequentially. Batches can overlap, but
+// postIndexPaced serializes their HTTP requests and enforces the server gap.
+// A 429 job goes to the back of the batch with a bounded retry count.
+func (c *Client) runIndexPushBatch(jobs []indexPushJob) {
+	for i := 0; i < len(jobs); i++ {
+		job := jobs[i]
+		limited := false
+		var retryAfter time.Duration
+		c.postIndexPaced(job, &limited, &retryAfter)
+		if limited && job.attempts < maxIndexPostRetries {
+			if retryAfter > 0 {
+				job.notBefore = time.Now().Add(retryAfter)
+			} else {
+				job.notBefore = time.Time{}
+			}
+			job.attempts++
+			jobs = append(jobs, job)
+		}
+	}
+}
+
+// indexPostWait computes the delay before a job. Multiple-community sends and
+// retries are paced; an ordinary send for one community remains immediate.
+func indexPostWait(job indexPushJob, last, communityLast, now time.Time) time.Duration {
+	if len(job.comms) <= 1 && job.attempts == 0 {
+		return 0
+	}
+	wait := indexPostGap - now.Sub(last)
+	// Two gaps cover the server's per-community replacement interval as well.
+	if communityWait := 2*indexPostGap - now.Sub(communityLast); communityWait > wait {
+		wait = communityWait
+	}
+	if wait < 0 {
+		return 0
+	}
+	return wait
+}
+
+// postIndexPaced spaces requests when a client has several communities or when
+// a retry follows a 429. A single community keeps its ordinary immediate send.
+// The snapshot is rechecked after the wait, and the pace lock prevents another
+// batch from overtaking the request.
+func (c *Client) postIndexPaced(job indexPushJob, rateLimited *bool, retryAfter *time.Duration) {
+	c.indexPostPaceMu.Lock()
+	defer c.indexPostPaceMu.Unlock()
+	communityKey := indexPushKey(job.server, job.comm.ID)
+	waitJob := job
+	if c.indexPostLimited[communityKey] {
+		waitJob.attempts++
+	}
+	wait := indexPostWait(waitJob, c.indexPostLast[job.server], c.indexPostCommunityLast[communityKey], time.Now())
+	if until := time.Until(job.notBefore); until > wait {
+		wait = until
+	}
+	if wait > 0 {
+		time.Sleep(wait)
+	}
+	c.mu.RLock()
+	current := c.indexPostCurrentLocked(job.comm, job.comms, job.server, job.generation, job.seq)
+	c.mu.RUnlock()
+	if !current {
+		return
+	}
+	now := time.Now()
+	if c.indexPostLast == nil {
+		c.indexPostLast = make(map[string]time.Time)
+	}
+	if c.indexPostCommunityLast == nil {
+		c.indexPostCommunityLast = make(map[string]time.Time)
+	}
+	c.indexPostLast[job.server] = now
+	c.indexPostCommunityLast[indexPushKey(job.server, job.comm.ID)] = now
+	c.postIndexWithResult(job.server, job.comm, job.comms, job.generation, job.sum, job.blob, job.seq, job.postLock, rateLimited, retryAfter)
+	if rateLimited != nil && *rateLimited {
+		if c.indexPostLimited == nil {
+			c.indexPostLimited = make(map[string]bool)
+		}
+		c.indexPostLimited[communityKey] = true
+	} else {
+		delete(c.indexPostLimited, communityKey)
 	}
 }
 
@@ -812,6 +958,12 @@ func (c *Client) pushIndexesFrom(force bool, only string, held map[string]bool) 
 // request cannot overwrite a newer snapshot or record its receipt. The status
 // line is logged without the blob, so a refusal does not reveal file names.
 func (c *Client) postIndex(server string, comm CommunityConfig, comms []CommunityConfig, generation uint64, sum string, blob []byte, seq uint64, postLock *sync.Mutex) {
+	c.postIndexWithResult(server, comm, comms, generation, sum, blob, seq, postLock, nil, nil)
+}
+
+// postIndexWithResult is postIndex with an optional notification when the
+// server answers 429. Other callers keep the original postIndex entry point.
+func (c *Client) postIndexWithResult(server string, comm CommunityConfig, comms []CommunityConfig, generation uint64, sum string, blob []byte, seq uint64, postLock *sync.Mutex, rateLimited *bool, retryAfter *time.Duration) {
 	if postLock == nil {
 		return
 	}
@@ -867,6 +1019,15 @@ func (c *Client) postIndex(server string, comm CommunityConfig, comms []Communit
 		log.Printf("index push response close: %v", closeErr)
 	}
 	if resp.StatusCode != http.StatusNoContent {
+		c.noteServerHTTPStatus(resp.StatusCode)
+		if resp.StatusCode == http.StatusTooManyRequests && rateLimited != nil {
+			*rateLimited = true
+		}
+		if resp.StatusCode == http.StatusTooManyRequests && retryAfter != nil {
+			if delay, present := client.RetryAfterDuration(resp.Header, time.Now()); present {
+				*retryAfter = delay
+			}
+		}
 		detail := responseSummary(responseBody)
 		if readErr != nil {
 			detail = strings.TrimSpace(detail + " (response body read failed: " + readErr.Error() + ")")
@@ -900,4 +1061,38 @@ func (c *Client) handleIndexPause(w http.ResponseWriter, r *http.Request) {
 	}
 	c.setIndexPaused(pauseReq.Pause)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleReindex starts a confirmed, asynchronous full reindex. The short
+// response tokens let the browser translate failures without exposing local
+// paths or index contents in the response body.
+func (c *Client) handleReindex(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Confirm bool `json:"confirm"`
+	}
+	if err := decodeJSON(r, 256, &req); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if !req.Confirm {
+		http.Error(w, "confirm", http.StatusBadRequest)
+		return
+	}
+	if c.indexPaused.Load() {
+		http.Error(w, "paused", http.StatusConflict)
+		return
+	}
+	if len(c.sharedDirsForIndex()) == 0 {
+		http.Error(w, "no-shares", http.StatusBadRequest)
+		return
+	}
+	if !c.startFullReindex() {
+		http.Error(w, "busy", http.StatusConflict)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
 }

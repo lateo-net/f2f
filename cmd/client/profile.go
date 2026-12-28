@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
 
 	"f2f/internal/client"
 	"f2f/internal/imageutil"
@@ -20,9 +21,10 @@ import (
 // peerProfile is the display name and picture last received for one member.
 // Seen orders eviction. The picture is a small JPEG or PNG data URL.
 type peerProfile struct {
-	Name   string `json:"name,omitempty"`
-	Avatar string `json:"avatar,omitempty"`
-	Seen   int64  `json:"seen,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Avatar      string `json:"avatar,omitempty"`
+	Description string `json:"description,omitempty"`
+	Seen        int64  `json:"seen,omitempty"`
 }
 
 // profileGap is the shortest pause between two profile updates from one peer.
@@ -34,11 +36,37 @@ const profileGap = 30 * time.Second
 const profileBookCap = 128
 
 // maxProfilePayload is the largest PROFILE body accepted before decoding.
-// A real profile picture is at most imageutil.AvatarBytes once reduced.
+// It leaves room for a reduced picture and a bounded description.
 const maxProfilePayload = 64 << 10
+
+// maxProfileDescriptionRunes bounds the description shared in a PROFILE frame.
+// It stays small enough for older clients with the same payload ceiling.
+const maxProfileDescriptionRunes = 512
 
 // avatarDataMax is the largest data URL stored for a profile picture.
 const avatarDataMax = 48 << 10
+
+// cleanProfileDescription normalizes and validates a profile description.
+// Newlines and tabs are allowed for a readable bio; other control characters
+// are refused. The limit is expressed in runes, not bytes.
+func cleanProfileDescription(s string) (string, bool) {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = strings.TrimSpace(s)
+	runes := []rune(s)
+	if len(runes) > maxProfileDescriptionRunes {
+		return "", false
+	}
+	for _, r := range runes {
+		if r == '\n' || r == '\t' {
+			continue
+		}
+		if unicode.IsControl(r) {
+			return "", false
+		}
+	}
+	return s, true
+}
 
 // loadProfiles restores names and pictures from the last run.
 // A missing file means this client has not received a profile yet.
@@ -71,7 +99,13 @@ func (c *Client) loadProfiles() {
 			if !avatarFits(p.Avatar) {
 				p.Avatar = ""
 			}
-			if name == "" && p.Avatar == "" {
+			description, descriptionOK := cleanProfileDescription(p.Description)
+			if !descriptionOK {
+				p.Description = ""
+			} else {
+				p.Description = description
+			}
+			if name == "" && p.Avatar == "" && p.Description == "" {
 				continue
 			}
 			p.Name = name
@@ -122,21 +156,22 @@ func (c *Client) notePresenceProfile(peerID, communityID, name string) bool {
 	}
 	prev := profiles[peerID]
 	prev.Seen = time.Now().Unix()
-	if prev.Name == clean && (clean != "" || prev.Avatar != "") {
+	hasOther := prev.Avatar != "" || prev.Description != ""
+	if prev.Name == clean && (clean != "" || hasOther) {
 		profiles[peerID] = prev
 		return false
 	}
-	if clean == "" && prev.Avatar == "" {
+	if clean == "" && !hasOther {
 		delete(profiles, peerID)
 		if len(profiles) == 0 {
 			delete(c.profiles, communityID)
 		}
-		if prev.Name != "" {
+		if prev.Name != "" || prev.Description != "" {
 			// Removing the last visible value must invalidate the page's cached
 			// profile revision just like an insertion or update does.
 			c.profileRev++
 		}
-		return prev.Name != ""
+		return prev.Name != "" || prev.Description != ""
 	}
 	prev.Name = clean
 	profiles[peerID] = prev
@@ -250,8 +285,9 @@ func (c *Client) handleProfileForSession(from, communityID string, payload []byt
 		return
 	}
 	var wire struct {
-		Name   string `json:"name"`
-		Avatar string `json:"avatar"`
+		Name        string  `json:"name"`
+		Avatar      string  `json:"avatar"`
+		Description *string `json:"description"`
 	}
 	if json.Unmarshal(payload, &wire) != nil {
 		return
@@ -269,6 +305,15 @@ func (c *Client) handleProfileForSession(from, communityID string, payload []byt
 			avatarOK = true
 		}
 	}
+	description := ""
+	descriptionSet := wire.Description != nil
+	if descriptionSet {
+		var descriptionOK bool
+		description, descriptionOK = cleanProfileDescription(*wire.Description)
+		if !descriptionOK {
+			return
+		}
+	}
 	c.mu.Lock()
 	// Admission may have changed while the picture was decoded. Recheck it in
 	// the same critical section that stores the new profile.
@@ -276,7 +321,7 @@ func (c *Client) handleProfileForSession(from, communityID string, payload []byt
 		c.mu.Unlock()
 		return
 	}
-	changed := c.storeProfileLocked(from, communityID, name, avatar, avatarOK)
+	changed := c.storeProfileLocked(from, communityID, name, avatar, description, avatarOK, descriptionSet)
 	c.mu.Unlock()
 	if changed {
 		log.Printf("profile from %s [%s]", shortID(from), shortID(communityID))
@@ -286,8 +331,9 @@ func (c *Client) handleProfileForSession(from, communityID string, payload []byt
 
 // storeProfileLocked applies one accepted profile in one community.
 // The caller holds c.mu and has rechecked admission. avatarOK is false when
-// the picture was refused.
-func (c *Client) storeProfileLocked(from, communityID, name, avatar string, avatarOK bool) bool {
+// the picture was refused. descriptionSet is false for older payloads that do
+// not contain a description, so their existing description is preserved.
+func (c *Client) storeProfileLocked(from, communityID, name, avatar, description string, avatarOK, descriptionSet bool) bool {
 	if c.profiles == nil {
 		c.profiles = map[string]map[string]peerProfile{}
 	}
@@ -303,11 +349,14 @@ func (c *Client) storeProfileLocked(from, communityID, name, avatar string, avat
 	if avatarOK {
 		next.Avatar = avatar
 	}
-	if next.Name == prev.Name && next.Avatar == prev.Avatar {
+	if descriptionSet {
+		next.Description = description
+	}
+	if next.Name == prev.Name && next.Avatar == prev.Avatar && next.Description == prev.Description {
 		profiles[from] = next
 		return false
 	}
-	if next.Name == "" && next.Avatar == "" {
+	if next.Name == "" && next.Avatar == "" && next.Description == "" {
 		delete(profiles, from)
 		if len(profiles) == 0 {
 			delete(c.profiles, communityID)
@@ -446,6 +495,7 @@ func (c *Client) profilePayload() ([]byte, string, error) {
 	c.mu.RLock()
 	name, _ := protocol.CleanNickname(c.config.Nickname)
 	avatar := c.config.Avatar
+	description := c.config.Description
 	c.mu.RUnlock()
 	if avatar != "" && !avatarFits(avatar) {
 		shrunk, err := shrinkAvatar(avatar)
@@ -461,9 +511,10 @@ func (c *Client) profilePayload() ([]byte, string, error) {
 		avatar = shrunk
 	}
 	body, err := json.Marshal(struct {
-		Name   string `json:"name,omitempty"`
-		Avatar string `json:"avatar,omitempty"`
-	}{Name: name, Avatar: avatar})
+		Name        string  `json:"name,omitempty"`
+		Avatar      string  `json:"avatar,omitempty"`
+		Description *string `json:"description,omitempty"`
+	}{Name: name, Avatar: avatar, Description: &description})
 	if err != nil {
 		return nil, "", err
 	}
@@ -486,7 +537,7 @@ func (c *Client) profilesForUI() map[string]map[string]map[string]string {
 			if avatarFits(p.Avatar) {
 				avatar = p.Avatar
 			}
-			if p.Name == "" && avatar == "" {
+			if p.Name == "" && avatar == "" && p.Description == "" {
 				continue
 			}
 			item := map[string]string{}
@@ -495,6 +546,9 @@ func (c *Client) profilesForUI() map[string]map[string]map[string]string {
 			}
 			if avatar != "" {
 				item["avatar"] = avatar
+			}
+			if p.Description != "" {
+				item["description"] = p.Description
 			}
 			if out[communityID] == nil {
 				out[communityID] = map[string]map[string]string{}

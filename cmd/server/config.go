@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strconv"
 	"strings"
 
 	"f2f/internal/bot"
@@ -23,6 +24,8 @@ type Config struct {
 	IndexTTLHours       int      `json:"index_ttl_hours"`
 	MaxClients          int      `json:"max_clients"` // clients, and therefore indexes, allowed in one community
 	AllowCreate         bool     `json:"allow_create"`
+	CommunityItems      bool     `json:"community_items"`
+	SilenceMinutes      int      `json:"silence_minutes"`
 	ReviewReported      bool     `json:"review_reported"`
 	FilterWords         bool     `json:"filter_words"`    // chat word lists; preset true, so only an explicit false turns them off
 	AllowPrivate        bool     `json:"allow_private"`   // false by default; RFC1918 ranges require explicit opt-in
@@ -47,6 +50,8 @@ func loadConfig(path string) Config {
 		MaxClients:     defaultMaxClients,
 		ModPrompt:      "Refuse only explicit sex, violence, threats, and hate. Everything else is allowed, including announcements and jokes.",
 		AllowPrivate:   false, // RFC1918 ranges are blocked unless explicitly enabled
+		CommunityItems: true,  // polls and the idea box are enabled unless the admin disables them
+		SilenceMinutes: 30,    // kick and silence share this duration unless the admin changes it
 		AutoBluetackL1: false, // off by default (air-gap friendly)
 		Terms:          defaultTerms,
 		FilterWords:    true, // omitted key stays on; "filter_words": false is the off switch
@@ -71,13 +76,44 @@ func loadConfig(path string) Config {
 	return cfg
 }
 
+// applyCommunityItemsEnv applies the optional F2F_COMMUNITY_ITEMS override.
+// It accepts the boolean forms supported by strconv.ParseBool and leaves the
+// JSON/default value untouched when the variable is absent.
+func applyCommunityItemsEnv(cfg *Config) error {
+	value, ok := os.LookupEnv("F2F_COMMUNITY_ITEMS")
+	if !ok {
+		return nil
+	}
+	enabled, err := strconv.ParseBool(value)
+	if err != nil {
+		return fmt.Errorf("invalid F2F_COMMUNITY_ITEMS %q: %w", value, err)
+	}
+	cfg.CommunityItems = enabled
+	return nil
+}
+
+// applySilenceEnv applies the optional F2F_SILENCE_MINUTES override. The
+// duration must be positive; kick and silence both use this single setting.
+func applySilenceEnv(cfg *Config) error {
+	value, ok := os.LookupEnv("F2F_SILENCE_MINUTES")
+	if !ok {
+		return nil
+	}
+	minutes, err := strconv.Atoi(value)
+	if err != nil || minutes <= 0 {
+		return fmt.Errorf("invalid F2F_SILENCE_MINUTES %q: expected a positive number of minutes", value)
+	}
+	cfg.SilenceMinutes = minutes
+	return nil
+}
+
 // configBanner is the rule that opens and closes the startup configuration block.
 // The two lines have the same width so the block stays visible among the other logs.
 const configBanner = "================ configuration ================"
 
 // logStartupConfig prints the settings that change how this process behaves,
 // between two rules so the block is not mixed with the other startup lines.
-// The Ollama endpoint, including whether it answers, is part of that block.
+// The compatible Ollama endpoint, including whether it answers, is part of that block.
 // The moderation prompt and the terms text are left out. Each extra blocklist URL is already logged when it loads.
 // termsTooLong is true when the configured text exceeded the cap and was dropped.
 // It returns true when the configured model is ready.
@@ -113,13 +149,13 @@ func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, 
 	if cfg.AutoBluetackL1 {
 		level1 = "on"
 	}
-	// off evaluates nothing. Any other level asks Ollama when an endpoint is
-	// configured, and otherwise matches a short keyword list.
+	// off evaluates nothing. Any other level asks the compatible Ollama endpoint
+	// when one is configured, and otherwise matches a short keyword list.
 	moderation := "text moderation " + mod
 	if mod != "off" {
 		via := "keywords"
 		if c != nil && c.Enabled() {
-			via = "ollama"
+			via = "endpoint compatible Ollama"
 		}
 		moderation += " via " + via
 	}
@@ -139,6 +175,12 @@ func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, 
 	log.Printf("[config] metrics %s.metrics", cfg.DB)
 	log.Printf("[config] %s", moderation)
 	log.Printf("[config] community creation %s", create)
+	communityItems := "enabled"
+	if !cfg.CommunityItems {
+		communityItems = "disabled"
+	}
+	log.Printf("[config] community items %s", communityItems)
+	log.Printf("[config] silence duration %d min", cfg.SilenceMinutes)
 	log.Printf("[config] reported-wall review %s", review)
 	words := "off"
 	if cfg.FilterWords {

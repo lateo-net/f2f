@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,6 +17,7 @@ import (
 	guides "f2f"
 	"f2f/internal/bot"
 	"f2f/internal/i18n"
+	"f2f/internal/markdown"
 	"f2f/internal/version"
 )
 
@@ -508,21 +510,20 @@ func (s *Server) keepBotReply(cid, peerID, reply string, epoch uint64) bool {
 	return true
 }
 
-// botStatus groups server resources, creator-only RAM detail, Ollama, and service health.
-// Paths and raw errors stay out: they would map the machine.
+// botStatus groups server resources, SMART health, creator-only RAM and SMART
+// details, the inference connector, and service health in one Markdown table.
+// Paths, device names, serial numbers, and raw errors stay out: they would map the machine.
 func (s *Server) botStatus(cid, peerID string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Serveur OK | %s\n", version.Current())
-	b.WriteString(s.botResourceUsage())
-	b.WriteByte('\n')
-	if s.isCreator(cid, peerID) {
-		b.WriteString(s.botIndexMemory())
-		b.WriteByte('\n')
+	rows := [][]string{{"Serveur", "OK — " + version.Current()}}
+	rows = append(rows, statusRows(s.botResourceUsage())...)
+	creator := s.isCreator(cid, peerID)
+	if creator {
+		rows = append(rows, statusRows(s.botIndexMemory())...)
 	}
-	b.WriteString(s.ollamaStatus())
-	b.WriteByte('\n')
-	b.WriteString(s.botServiceLine())
-	return b.String()
+	rows = append(rows, statusRows(s.smartStatus(creator))...)
+	rows = append(rows, statusRows(s.ollamaStatus())...)
+	rows = append(rows, statusRows(s.botServiceLine())...)
+	return markdown.Table([]string{"Indicateur", "Valeur"}, rows)
 }
 
 // capacityLevel is ok, warn, or crit for remaining RAM or disk space.
@@ -689,8 +690,9 @@ func (s *Server) botIndexMemory() string {
 	return b.String()
 }
 
-// botPeers lists who is online. Each line adds the version that peer announced.
-// An empty claim is shown as unknown. The text is not a proof of the binary.
+// botPeers lists who is online in a Markdown table. Each row adds the version
+// that peer announced. An empty version is shown as unknown; the list is not a
+// proof of the binary.
 func (s *Server) botPeers(cid string) string {
 	s.mu.RLock()
 	c, ok := s.communities[cid]
@@ -701,13 +703,10 @@ func (s *Server) botPeers(cid string) string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	now := time.Now().Unix()
-	var b strings.Builder
+	var rows [][]string
 	for id, p := range c.peers {
-		if !peerPresenceCurrent(p, now) {
+		if p == nil || !peerPresenceCurrent(p, now) {
 			continue
-		}
-		if b.Len() == 0 {
-			b.WriteString("Pairs en ligne :\n")
 		}
 		ver := p.Version
 		if ver == "" {
@@ -717,16 +716,30 @@ func (s *Server) botPeers(cid string) string {
 		if len(short) > 8 {
 			short = short[:8]
 		}
-		if p.Name != "" {
-			fmt.Fprintf(&b, "- %s (%s) @ %s (vu il y a %ds) version %s\n", p.Name, short, p.Endpoint, now-p.LastSeen, ver)
-		} else {
-			fmt.Fprintf(&b, "- %s @ %s (vu il y a %ds) version %s\n", short, p.Endpoint, now-p.LastSeen, ver)
+		name := p.Name
+		if name == "" {
+			name = "—"
 		}
+		rows = append(rows, []string{
+			name,
+			short,
+			p.Endpoint,
+			fmt.Sprintf("il y a %ds", now-p.LastSeen),
+			ver,
+		})
 	}
-	if b.Len() == 0 {
+	if len(rows) == 0 {
 		return "Aucun pair en ligne pour le moment."
 	}
-	return b.String()
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i][0] == rows[j][0] {
+			return rows[i][1] < rows[j][1]
+		}
+		return rows[i][0] < rows[j][0]
+	})
+	return "Pairs en ligne :\n\n" + markdown.Table(
+		[]string{"Pseudonyme", "Identifiant", "Endpoint", "Dernière vue", "Version"}, rows,
+	)
 }
 
 // botDiag describes this peer's presence and how fresh the other heartbeats are.
@@ -750,26 +763,31 @@ func (s *Server) botDiag(cid, peerID string) string {
 		}
 		fresh++
 	}
+	endpoint, lastSeen := "", int64(0)
+	if exists && p != nil {
+		endpoint, lastSeen = p.Endpoint, p.LastSeen
+	} else {
+		exists = false
+	}
 	c.mu.RUnlock()
 	if !exists {
 		return "Diagnostic : tu n'apparais pas dans la liste des pairs. Le heartbeat fonctionne-t-il ? Vérifie l'URL du serveur et le secret de communauté."
 	}
-	age := now - p.LastSeen
-	if p.LastSeen <= 0 {
+	age := now - lastSeen
+	if lastSeen <= 0 {
 		age = -1
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "Diagnostic : tu es enregistré (%s).\n", p.Endpoint)
+	rows := [][]string{{"Présence", fmt.Sprintf("Tu es enregistré (%s)", endpoint)}}
 	if age < 0 {
-		b.WriteString("Ton dernier signal : instant inconnu.\n")
+		rows = append(rows, []string{"Dernier signal", "instant inconnu"})
 	} else {
-		fmt.Fprintf(&b, "Ton dernier signal : il y a %d s.\n", age)
+		rows = append(rows, []string{"Dernier signal", fmt.Sprintf("il y a %d s", age)})
 		if age > diagStaleSeconds {
-			b.WriteString("Ce signal est en retard par rapport au rythme habituel (environ 4 s).\n")
+			rows = append(rows, []string{"Avertissement", "Ce signal est en retard par rapport au rythme habituel (environ 4 s)"})
 		}
 	}
-	fmt.Fprintf(&b, "Présences : %d récente(s), %d en retard (plus de %d s).", fresh, late, diagStaleSeconds)
-	return b.String()
+	rows = append(rows, []string{"Présences", fmt.Sprintf("%d récente(s), %d en retard (plus de %d s)", fresh, late, diagStaleSeconds)})
+	return "Diagnostic\n\n" + markdown.Table([]string{"Indicateur", "Valeur"}, rows)
 }
 
 // diagStaleSeconds is how long a heartbeat may sit before /diag calls it late.
@@ -793,7 +811,7 @@ func (s *Server) callOllamaStream(ctx context.Context, cid, peerID, msg string, 
 	return s.askAssistant(ctx, cid, peerID, msg, hist, profile, onChunk)
 }
 
-// askAssistant fits the prompt to the window Ollama loaded, then generates one reply.
+// askAssistant fits the prompt to the window loaded by the compatible endpoint, then generates one reply.
 // The notice for a reduced context is stored apart from the model text, so the next
 // turn does not treat that warning as something the model said.
 func (s *Server) askAssistant(ctx context.Context, cid, peerID, msg string, hist []string, profile string, onChunk func(string) error) (string, error) {

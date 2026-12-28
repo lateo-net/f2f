@@ -286,6 +286,11 @@ func (c *Client) logStartupConfig() {
 	log.Printf("[config] language %s", lang)
 	log.Printf("[config] template %s", template)
 	log.Printf("[config] nickname %s", nick)
+	description := "none"
+	if cfg.Description != "" {
+		description = "set"
+	}
+	log.Printf("[config] description %s", description)
 	log.Printf("[config] avatar %s", avatar)
 	log.Printf("[config] communities %d", len(comms))
 	for _, comm := range comms {

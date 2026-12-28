@@ -3,6 +3,8 @@
 Client f2f (friend to friend, d’ami à ami), multi-communautés.  
 Tourne en arrière-plan, UI web sur localhost.
 
+> **Pages liées :** [index de la documentation](../README.md) · [guide utilisateur](USER-GUIDE.md) · [installation du serveur](INSTALL-SERVER.md) · [build](BUILD.md)
+
 ## Prérequis
 
 - Go 1.26.0+ pour compiler
@@ -121,7 +123,7 @@ Le schéma complet, avec les ports du serveur, est dans [Installation du serveur
   - Multi-sources parallèle
   - Score de pairs (préférence aux pairs rapides)
   - Bascule automatique de source
-- Assistant bot (si le serveur a Ollama, sinon mode basique)
+- Assistant bot (si le serveur a un endpoint compatible Ollama, sinon mode basique)
 - Modération (modérateur : kick / ban)
 - Invitation (bouton → presse-papier)
 - Mode relay avec avertissement (fichiers désactivés)

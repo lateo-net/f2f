@@ -34,21 +34,26 @@ func TestBotInfoStaysWithTheModerator(t *testing.T) {
 	}
 
 	prev := runInfoCommand
-	t.Cleanup(func() { runInfoCommand = prev })
+	prevKernel := kernelGPUStatusFunc
+	kernelGPUStatusFunc = func() string { return "" }
+	t.Cleanup(func() {
+		runInfoCommand = prev
+		kernelGPUStatusFunc = prevKernel
+	})
 	runInfoCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		if name == "free" && len(args) == 1 && args[0] == "-h" {
 			return []byte("Mem: 1Gi 2Gi\n"), nil
 		}
 		return nil, exec.ErrNotFound
 	}
-	if got := s.botInfo("cid", "alice", "/info mem"); !strings.Contains(got, "Mem: 1Gi 2Gi") {
+	if got := s.botInfo("cid", "alice", "/info mem"); !strings.Contains(got, "| Indicateur | Valeur |") || !strings.Contains(got, "Mem: 1Gi 2Gi") {
 		t.Fatalf("mem: %q", got)
 	}
 	if got := s.botInfo("cid", "alice", "/info mem"); got != "Réessaie dans un instant." {
 		t.Fatalf("repeat: %q", got)
 	}
 	s.infoNext = nil
-	if got := s.botInfo("cid", "alice", "/info gpu"); !strings.Contains(got, "nvtop n'est pas installé") {
+	if got := s.botInfo("cid", "alice", "/info gpu"); !strings.Contains(got, "Aucun GPU repéré ou information GPU système disponible") {
 		t.Fatalf("gpu: %q", got)
 	}
 }
@@ -62,15 +67,15 @@ func TestBotInfoLoadTempAndOllama(t *testing.T) {
 	})
 	readLoadDetail = func() (float64, float64, float64, int, bool) { return 0.4, 0.5, 0.6, 8, true }
 	readUptime = func() (time.Duration, bool) { return 26*time.Hour + 5*time.Minute, true }
-	readCPUTemps = func() []string { return []string{"Tctl : 49 °C"} }
+	readCPUTemps = func() []string { return []string{"Tctl : 49 °C", "nvidia — GPU : 61 °C"} }
 
 	s := &Server{communities: map[string]*Community{"cid": {creator: "alice"}}}
 	got := s.botInfo("cid", "alice", "/info load")
-	if !strings.Contains(got, "Charge : 0.4, 0.5, 0.6") || !strings.Contains(got, "8 cœurs") || !strings.Contains(got, "En service depuis 1 j 2 h 5 min") {
+	if !strings.Contains(got, "| Indicateur | Valeur |") || !strings.Contains(got, "Charge (1, 5 et 15 min)") || !strings.Contains(got, "0.4, 0.5, 0.6") || !strings.Contains(got, "8 cœurs") || !strings.Contains(got, "En service depuis") || !strings.Contains(got, "1 j 2 h 5 min") {
 		t.Fatalf("load: %q", got)
 	}
 	s.infoNext = nil
-	if got = s.botInfo("cid", "alice", "/info temp"); got != "Tctl : 49 °C" {
+	if got = s.botInfo("cid", "alice", "/info temp"); !strings.Contains(got, "| Capteur | Température |") || !strings.Contains(got, "Tctl") || !strings.Contains(got, "49 °C") || !strings.Contains(got, "nvidia — GPU") || !strings.Contains(got, "61 °C") {
 		t.Fatalf("temp: %q", got)
 	}
 	readCPUTemps = func() []string { return nil }
@@ -81,7 +86,7 @@ func TestBotInfoLoadTempAndOllama(t *testing.T) {
 
 	s.infoNext = nil
 	s.ollama = bot.New("", "hidden")
-	if got = s.botInfo("cid", "alice", "/info llm"); !strings.Contains(got, "Service LLM : désactivé") || !strings.Contains(got, "Modèle standard : hidden") {
+	if got = s.botInfo("cid", "alice", "/info llm"); !strings.Contains(got, "| Service LLM | désactivé |") || !strings.Contains(got, "| Modèle standard | hidden |") {
 		t.Fatalf("off: %q", got)
 	}
 	s.infoNext = nil
@@ -89,7 +94,7 @@ func TestBotInfoLoadTempAndOllama(t *testing.T) {
 	down.NoteFailure("dial secret-host.example")
 	s.ollama = down
 	got = s.botInfo("cid", "alice", "/info llm")
-	if !strings.Contains(got, "Service LLM : en échec") || !strings.Contains(got, "Modèle standard : ministral") || strings.Contains(got, "secret-host") {
+	if !strings.Contains(got, "| Service LLM | en échec |") || !strings.Contains(got, "| Modèle standard | ministral |") || strings.Contains(got, "secret-host") {
 		t.Fatalf("down: %q", got)
 	}
 
@@ -105,7 +110,7 @@ func TestBotInfoLoadTempAndOllama(t *testing.T) {
 	s.infoNext = nil
 	s.ollama = up
 	got = s.botInfo("cid", "alice", "/info llm")
-	if !strings.Contains(got, "Service LLM : opérationnel") || !strings.Contains(got, "Modèle standard : ministral") || strings.Contains(got, srv.URL) {
+	if !strings.Contains(got, "| Service LLM | opérationnel |") || !strings.Contains(got, "| Modèle standard | ministral |") || strings.Contains(got, srv.URL) {
 		t.Fatalf("up: %q", got)
 	}
 }

@@ -59,7 +59,7 @@ func (s *Server) allowIndex(ip string) bool {
 
 // allowIndexPost limits how often one address may upload an index.
 // The check happens before the body is read, so a loop cannot keep sending
-// a large blob. A burst still covers the communities pushed at startup.
+// a large blob. A small burst leaves headroom for legacy clients and independent senders.
 func (s *Server) allowIndexPost(ip string) bool {
 	return s.allowLimiter(&s.indexPostLimiter, ip, rate.Every(indexPostInterval), indexPostBurst)
 }
@@ -524,7 +524,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 // indexPostInterval is the steady gap between index uploads from one address.
-// indexPostBurst lets a client send one index per community at startup.
+// indexPostBurst provides headroom for legacy clients and independent senders.
 const (
 	indexPostInterval = 30 * time.Second
 	indexPostBurst    = 4

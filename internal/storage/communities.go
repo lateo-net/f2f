@@ -3,6 +3,9 @@ package storage
 import (
 	"database/sql"
 	"errors"
+	"fmt"
+
+	"f2f/internal/protocol"
 )
 
 // ErrCommunityNotFound distinguishes an unknown community from an approved one
@@ -236,4 +239,85 @@ func (s *Store) LoadBans(cid string) (map[string]bool, error) {
 		return nil, err
 	}
 	return m, nil
+}
+
+// CommunityInfo is the public metadata shown by the admin `ls` command.
+// It deliberately contains no community secret or public key material.
+type CommunityInfo struct {
+	ID        string `json:"id"`
+	Creator   string `json:"creator,omitempty"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+// ListCommunities returns persisted community metadata in stable order.
+func (s *Store) ListCommunities() ([]CommunityInfo, error) {
+	rows, err := s.db.Query(`SELECT id, creator, created_at FROM communities ORDER BY created_at, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]CommunityInfo, 0)
+	for rows.Next() {
+		var row CommunityInfo
+		var creator sql.NullString
+		var created sql.NullInt64
+		if err := rows.Scan(&row.ID, &creator, &created); err != nil {
+			return nil, err
+		}
+		row.Creator = creator.String
+		row.CreatedAt = created.Int64
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// DeleteCommunity removes one community and all community-scoped rows in one
+// immediate transaction. The caller is responsible for checking active peers
+// and for coordinating the in-memory server state; this method only performs
+// the durable deletion.
+func (s *Store) DeleteCommunity(cid string) error {
+	if !protocol.ValidCommunityID(cid) {
+		return fmt.Errorf("invalid community id")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var found int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM communities WHERE id = ?`, cid).Scan(&found); err != nil {
+		return err
+	}
+	if found == 0 {
+		return ErrCommunityNotFound
+	}
+	// Child rows are deleted before the community row itself. Table names are
+	// fixed identifiers, never request input.
+	tables := []string{
+		"bans",
+		"file_indexes",
+		"walls",
+		"wall_records",
+		"wall_bans",
+		"hooks",
+		"hook_events",
+		"community_items",
+		"community_item_reports",
+		"community_item_responses",
+	}
+	for _, table := range tables {
+		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE community_id = ?`, cid); err != nil {
+			return err
+		}
+	}
+	// Settings keys embed the community ID in a few features. The ID is a
+	// fixed-length hexadecimal value, so this cannot match another community.
+	if _, err := tx.Exec(`DELETE FROM settings WHERE key LIKE '%' || ? || '%'`, cid); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM communities WHERE id = ?`, cid); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

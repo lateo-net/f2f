@@ -1,60 +1,29 @@
-# f2f
-
-[Français](README-FR.md) · [English](README-EN.md) · [Screenshots](docs/SCREENSHOTS.md)
+# f2f — index de la documentation
 
 ![f2f](docs/f2f_alt.png)
 
-Secure friend-to-friend (f2f) application.\
-Centralized discovery, encrypted P2P, multi-community isolation.
+> Ce fichier est un index. Les versions localisées de la présentation du projet sont disponibles en [français](README-FR.md) et en [anglais](README-EN.md).
 
-Designed to be simple to deploy and usable on both the Internet and air-gapped networks.
+## Guides
 
+- [Guide utilisateur](docs/USER-GUIDE.md) — utilisation, communautés, chat et fichiers.
+- [Community items : sondages et boîte à idées](docs/COMMUNITY-ITEMS.md) — création, vote, archives et confidentialité.
+- [Installation du client](docs/INSTALL-CLIENT.md) — compilation, lancement et configuration du client.
+- [Installation du serveur](docs/INSTALL-SERVER.md) — déploiement du serveur sur UNIX/Linux.
+- [Guide administrateur](docs/ADMIN-GUIDE.md) — configuration, administration et sécurité.
+- [Guide du modérateur](docs/MODERATOR-GUIDE.md) — modération d’une communauté.
 
-## Features
+## Référence et exploitation
 
-- Background client + localhost web UI (port 1337)
-- Live chat, permanent wall, private messages
-- File search and resumable multi-source downloads
-- Strict community isolation (CommunityID = SHA-256(name ‖ secret))
-- Optional Ollama bot for assistance and moderation (**experimental**)
-- IP blocklist and optional administrator-configured IPv4/IPv6 CIDR whitelist
-- i18n (French default, English)
-- UI templates (global, sanitized)
+- [Protocole f2f](docs/PROTOCOL.md) — endpoints, authentification et chiffrement.
+- [Hébergement mutualisé](docs/SHARED-HOSTING.md) — Passenger et wrapper WSGI.
+- [Templates d’interface](docs/TEMPLATE-GUIDE.md) — création et ingestion des templates.
+- [Webhooks de forge](docs/WEBHOOKS.md) — notifications GitHub et Forgejo.
+- [Build et intégration continue](docs/BUILD.md) — cibles et artifacts.
+- [Captures d’écran](docs/SCREENSHOTS.md) — interface et configuration.
+- [TODO](docs/TODO.md) — travaux terminés et à faire.
 
-## Quick start
+## Liens utiles
 
-```bash
-# Server
-go run ./cmd/server -config examples/self-hosted/f2f-server.json
-
-# Client
-go run ./cmd/client -daemon
-# UI: http://127.0.0.1:1337
-# Communities and shares: ~/.config/f2f/f2f-config.json
-```
-
-## Documentation
-
-| File | Content |
-| --- | --- |
-| docs/PROTOCOL.md | Protocol and endpoints |
-| docs/INSTALL-SERVER.md | Server installation |
-| docs/SHARED-HOSTING.md | Shared hosting (Passenger) and setup pitfalls |
-| docs/INSTALL-CLIENT.md | Client installation |
-| docs/ADMIN-GUIDE.md | Administrator guide |
-| docs/USER-GUIDE.md | User guide |
-| docs/MODERATOR-GUIDE.md | Community moderator guide |
-| docs/WEBHOOKS.md | GitHub and Forgejo wall notices |
-| docs/TEMPLATE-GUIDE.md | UI templates |
-| docs/BUILD.md | Build and CI |
-| docs/TODO.md | Roadmap |
-
-## Status
-
-Core features are ready for lab testing. The Ollama assistant is experimental and optional. UI templates are optional.\
-Distributed backup is inactive; it does not copy data.\
-Git update is experimental. Automatic checking is off by default, and the update button stays disabled.
-
-## License
-
-[YOLO](LICENSE) — do whatever you want.
+- [Licence](LICENSE)
+- [Configuration du serveur (exemples)](docs/ADMIN-GUIDE.md#configuration)

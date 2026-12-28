@@ -14,7 +14,7 @@ Born from nostalgia and inspired by [WASTE](https://waste.sourceforge.net/), but
 - Private chat, group chat, wall, and file sharing
 - Strict isolation between communities
 - IP blocklist and administrator-configured IPv4/IPv6 CIDR whitelist
-- Ollama assistant (**experimental**) and UI templates
+- Assistant using an Ollama-compatible endpoint (**experimental**) and UI templates
 
 ## Quick start
 
@@ -28,6 +28,8 @@ go run ./cmd/client -daemon
 # Communities and shares: ~/.config/f2f/f2f-config.json
 ```
 
+> The server is intended for UNIX/Linux-type systems (including Linux and FreeBSD), not Windows. A Windows `f2f-server.exe` build only proves that it compiles; Windows server support is not a project goal, and the server binary is never tested.
+
 ## Maturity
 
 The core (presence, chat, wall, files, moderation, blocklist, i18n) is considered **ready for a first lab deployment**.
@@ -36,7 +38,7 @@ The **distributed backup** feature is **experimental**: it can declare offers an
 
 **Git update** is **experimental**. The button stays disabled. A checkbox, off by default, can only compare the declared repository with the local copy.
 
-The **Ollama** integration (bot) is **experimental** and optional. UI templates are optional.
+The integration with a **local or remote Ollama-compatible endpoint** (bot) is **experimental** and optional. UI templates are optional.
 
 Before real production use:
 
@@ -47,20 +49,14 @@ Before real production use:
 
 ## Documentation
 
-| File | Content |
-| --- | --- |
-| `docs/PROTOCOL.md` | Protocol, isolation, encryption, endpoints |
-| `docs/INSTALL-SERVER.md` | Server installation + systemd |
-| `docs/SHARED-HOSTING.md` | Shared hosting (Passenger) and setup pitfalls |
-| `docs/INSTALL-CLIENT.md` | Client installation (all OS) |
-| `docs/ADMIN-GUIDE.md` | Admin guide (config, moderation, reverse proxy) |
-| `docs/USER-GUIDE.md` | User guide (secrets, invitations, best practices) |
-| `docs/MODERATOR-GUIDE.md` | Community moderator guide |
-| `docs/WEBHOOKS.md` | Wall notices from GitHub or Forgejo |
-| `docs/TEMPLATE-GUIDE.md` | UI template creation (global, sanitized) |
-| `docs/BUILD.md` | Build and CI |
-| `docs/TODO.md` | Roadmap |
-| `examples/self-hosted/f2f-server.json` | Server config example |
+The [documentation index](README.md) contains all the guides. The main pages are:
+
+- [User guide](docs/USER-GUIDE.md)
+- [Client installation](docs/INSTALL-CLIENT.md)
+- [Server installation](docs/INSTALL-SERVER.md)
+- [Administrator guide](docs/ADMIN-GUIDE.md)
+- [Build and CI](docs/BUILD.md)
+- [TODO](docs/TODO.md)
 
 ## Principles
 

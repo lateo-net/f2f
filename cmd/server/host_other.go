@@ -24,7 +24,7 @@ func detectUptime() (time.Duration, bool) {
 	return 0, false
 }
 
-// detectCPUTemps has no portable source on this OS.
+// detectCPUTemps has no portable temperature source on this OS.
 func detectCPUTemps() []string {
 	return nil
 }

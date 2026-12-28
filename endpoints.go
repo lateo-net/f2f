@@ -2,6 +2,8 @@ package guides
 
 import (
 	"strings"
+
+	"f2f/internal/markdown"
 )
 
 // Endpoint is one row of the main protocol table.
@@ -85,19 +87,13 @@ func InfoAPIReply(message string) string {
 	if len(rows) == 0 {
 		return "La liste des endpoints principaux est indisponible."
 	}
-	var b strings.Builder
-	b.WriteString("Endpoints principaux de f2f :")
+	tableRows := make([][]string, 0, len(rows))
 	for _, row := range rows {
-		b.WriteByte('\n')
-		b.WriteString(row.Method)
-		b.WriteByte(' ')
-		b.WriteString(row.Path)
-		if row.Role != "" {
-			b.WriteString(" — ")
-			b.WriteString(row.Role)
-		}
+		tableRows = append(tableRows, []string{row.Method, row.Path, row.Role})
 	}
-	return b.String()
+	return "Endpoints principaux de f2f :\n\n" + markdown.Table(
+		[]string{"Méthode", "Chemin", "Fonction"}, tableRows,
+	)
 }
 
 // InfoAPICommand reports /info api and any extra words after it.

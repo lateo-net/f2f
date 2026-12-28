@@ -33,7 +33,7 @@ func TestIndexLevelWarnsBeforeFull(t *testing.T) {
 }
 
 // resetBotResourceCachesForTest prevents one status test from reusing another
-// test's five-second resource and Ollama snapshots.
+// test's resource, Ollama, or SMART snapshots.
 func resetBotResourceCachesForTest() {
 	resourceStatusCache.mu.Lock()
 	resourceStatusCache.value = ""
@@ -43,6 +43,10 @@ func resetBotResourceCachesForTest() {
 	ollamaStatusCache.value = ""
 	ollamaStatusCache.updated = time.Time{}
 	ollamaStatusCache.mu.Unlock()
+	smartStatusCache.mu.Lock()
+	smartStatusCache.value = smartSnapshot{}
+	smartStatusCache.updated = time.Time{}
+	smartStatusCache.mu.Unlock()
 }
 
 // TestBotMemorySuggestsPersistWhenHigh checks the reminder shown to the creator
@@ -82,7 +86,7 @@ func TestBotMemoryReservedToCreator(t *testing.T) {
 		},
 	}
 	status := s.handleBotMessage("cid", "alice", "/status", "")
-	if !strings.Contains(status, "Serveur OK") || !strings.Contains(status, "Mémoire vive") {
+	if !strings.Contains(status, "| Serveur | OK —") || !strings.Contains(status, "Mémoire vive") {
 		t.Fatalf("creator status: %q", status)
 	}
 	if member := s.handleBotMessage("cid", "bob", "/status", ""); strings.Contains(member, "Mémoire vive") {
@@ -133,7 +137,7 @@ func TestBotStatusReportsHostPressure(t *testing.T) {
 		blockFails: 1,
 	}
 	got := s.handleBotMessage("cid", "bob", "/status", "")
-	for _, want := range []string{"Charge moyenne : crit (4.0 sur 2 cœurs)", "Disque : crit (98 %)", "Ollama : en échec", "base de données", "listes de blocage"} {
+	for _, want := range []string{"Charge moyenne | crit (4.0 sur 2 cœurs)", "Disque | crit (98 %)", "Endpoint compatible Ollama | en échec", "base de données", "listes de blocage"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in %q", want, got)
 		}
@@ -164,7 +168,7 @@ func TestBotStatusReportsHostPressure(t *testing.T) {
 	}
 	resetBotResourceCachesForTest()
 	creator := quiet.handleBotMessage("cid", "alice", "/status", "")
-	if !strings.Contains(creator, "Charge moyenne : ok") || !strings.Contains(creator, "Disque : ok") || !strings.Contains(creator, "Mémoire vive disponible") || strings.Contains(creator, "restants") {
+	if !strings.Contains(creator, "Charge moyenne | ok") || !strings.Contains(creator, "Disque | ok") || !strings.Contains(creator, "Mémoire vive disponible") || strings.Contains(creator, "restants") {
 		t.Fatalf("quiet host: %q", creator)
 	}
 	readLoad = func() (float64, int, bool) { return 3.5, 2, true }
@@ -173,24 +177,24 @@ func TestBotStatusReportsHostPressure(t *testing.T) {
 	readTotalRAM = func() int64 { return 16 << 30 }
 	resetBotResourceCachesForTest()
 	warned := quiet.handleBotMessage("cid", "alice", "/status", "")
-	if !strings.Contains(warned, "Charge moyenne : warn") || !strings.Contains(warned, "Disque : warn") || !strings.Contains(warned, "Mémoire vive disponible") || strings.Contains(warned, "restants") {
+	if !strings.Contains(warned, "Charge moyenne | warn") || !strings.Contains(warned, "Disque | warn") || !strings.Contains(warned, "Mémoire vive disponible") || strings.Contains(warned, "restants") {
 		t.Fatalf("warn should stay coarse, got %q", warned)
 	}
-	if !strings.Contains(creator, "Services : aucun échec.") || !strings.Contains(creator, "Mémoire vive") {
+	if !strings.Contains(creator, "Services | aucun échec.") || !strings.Contains(creator, "Mémoire vive") {
 		t.Fatalf("creator status: %q", creator)
 	}
-	if !strings.HasPrefix(creator, "Serveur OK | "+version.Current()+"\n") {
-		t.Fatalf("version line: %q", creator)
+	if !strings.Contains(creator, "| Indicateur | Valeur |") || !strings.Contains(creator, "| Serveur | OK — "+version.Current()) {
+		t.Fatalf("version row: %q", creator)
 	}
 	memAt, svcAt := strings.Index(creator, "Mémoire vive"), strings.Index(creator, "Services")
 	if memAt < 0 || svcAt < 0 || memAt > svcAt {
 		t.Fatalf("memory should precede services: %q", creator)
 	}
-	if strings.Contains(strings.Split(creator, "\n")[0], "Ollama") || !strings.Contains(creator, "\nOllama : désactivé\n") {
+	if strings.Contains(strings.Split(creator, "\n")[0], "Ollama") || !strings.Contains(creator, "\n| Endpoint compatible Ollama | désactivé |") {
 		t.Fatalf("ollama should be its own line: %q", creator)
 	}
 	resetBotResourceCachesForTest()
-	if member := quiet.handleBotMessage("cid", "bob", "/status", ""); !strings.Contains(member, "Charge moyenne : warn") || strings.Contains(member, "Mémoire vive") {
+	if member := quiet.handleBotMessage("cid", "bob", "/status", ""); !strings.Contains(member, "Charge moyenne | warn") || strings.Contains(member, "Mémoire vive") {
 		t.Fatalf("member status: %q", member)
 	}
 }
@@ -283,7 +287,7 @@ func TestBotDiagReportsFreshness(t *testing.T) {
 		},
 	}
 	got := s.botDiag("cid", "alicealice")
-	if !strings.Contains(got, "10.0.0.2:9") || !strings.Contains(got, "il y a 2 s") {
+	if !strings.Contains(got, "| Indicateur | Valeur |") || !strings.Contains(got, "10.0.0.2:9") || !strings.Contains(got, "il y a 2 s") {
 		t.Fatalf("self: %q", got)
 	}
 	if !strings.Contains(got, "1 récente(s), 1 en retard") {
@@ -706,7 +710,7 @@ func TestOllamaStartupLog(t *testing.T) {
 	buf.Reset()
 	logStartupConfig(Config{Listen: ":9", DB: "d"}, "warn", 1, bot.New(okSrv.URL, "gemma4:e4b"), true)
 	got := buf.String()
-	modAt := strings.Index(got, "[config] text moderation warn via ollama")
+	modAt := strings.Index(got, "[config] text moderation warn via endpoint compatible Ollama")
 	okAt := strings.Index(got, "[config] ollama ok (")
 	endAt := strings.LastIndex(got, strings.Repeat("=", len(configBanner)))
 	if modAt < 0 || okAt < modAt || endAt < okAt {

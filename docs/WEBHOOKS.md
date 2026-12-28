@@ -2,6 +2,8 @@
 
 GitHub et Forgejo peuvent publier une ligne sur le mur d’une communauté. Le secret de la communauté ne part pas dans le workflow. Seul le modérateur active l’adresse.
 
+> **Pages liées :** [index de la documentation](../README.md) · [guide administrateur](ADMIN-GUIDE.md) · [guide du modérateur](MODERATOR-GUIDE.md) · [protocole](PROTOCOL.md)
+
 ## Activer l’adresse
 
 1. Ouvre **Paramètres**, dans la liste des communautés dont tu es le modérateur.

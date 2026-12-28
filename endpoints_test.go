@@ -18,8 +18,8 @@ func TestMainEndpointsReadsTheProtocolTable(t *testing.T) {
 			t.Fatalf("list missing %q in %q", want, got)
 		}
 	}
-	if strings.Contains(got, "Méthode") {
-		t.Fatal("the table header should stay out of the reply")
+	if !strings.Contains(got, "| Méthode | Chemin | Fonction |") || !strings.Contains(got, "| --- | --- | --- |") {
+		t.Fatal("the endpoints should be returned as a Markdown table")
 	}
 }
 

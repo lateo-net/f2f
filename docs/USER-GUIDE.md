@@ -2,6 +2,8 @@
 
 Bienvenue dans f2f. Ce nom signifie friend to friend (d’ami à ami). C’est une application sécurisée et simple pour échanger avec des personnes que tu connais.
 
+> **Pages liées :** [index de la documentation](../README.md) · [community items](COMMUNITY-ITEMS.md) · [installation du client](INSTALL-CLIENT.md) · [guide administrateur](ADMIN-GUIDE.md) · [protocole](PROTOCOL.md)
+
 ## Principes importants
 
 - **Le secret de communauté est la clé de tout.**  
@@ -113,6 +115,8 @@ Dans **Paramètres**, parcours les dossiers avec la liste et le bouton **Dossier
 
 Le client conserve l’index local dans `f2f-index.json`, à côté de la configuration. Toutes les seize minutes, il compare les noms, les tailles et les dates des fichiers déjà indexés, sans les relire. Une indexation incrémentale ne part que si quelque chose a changé, et jamais pendant qu’une autre indexation est déjà en cours. **Pause** suspend le parcours ; **Reprendre** le relance. Le choix est conservé après redémarrage. Une erreur de parcours ou de validation ne remplace pas l’index précédent par un résultat partiel. Une pause pendant une passe conserve aussi cet index, le marque comme incomplet et bloque sa publication jusqu’à une passe réussie. Si deux dossiers partagés contiennent le même chemin relatif, la passe est refusée plutôt que de choisir silencieusement l’un des fichiers. Les liens symboliques sont exclus ; sur Linux et FreeBSD, les fichiers ayant plusieurs liens physiques sont également refusés. Si la racine configurée est remplacée pendant une passe, celle-ci échoue et l’index précédent est conservé.
 
+Le bouton **Réindexer complètement** de la section **Répertoires partagés** demande une confirmation, puis relit et hache tous les fichiers au lieu de comparer leurs métadonnées. À la réussite de la passe, il force le renvoi des index chiffrés, même si les noms sont inchangés. La demande est asynchrone et le bouton est désactivé pendant son exécution ; une deuxième demande est refusée. Sans répertoire partagé, ou si l’indexation est en pause, la demande est refusée. Si la passe est interrompue ou en erreur, l’index précédent reste en place et n’est pas publié.
+
 L’index part une fois à chaque démarrage du client, même si les noms publiés sont déjà connus : le serveur peut avoir perdu sa copie. Un ajout de dossier ou l’arrêt d’un partage le renvoie seulement quand ces noms ont changé. Le serveur peut aussi le redemander pendant que le client reste ouvert : dans les 8 dernières heures avant l’échéance de la copie (128 h par défaut), au plus un envoi toutes les 8 minutes, et si ce client n’a encore rien déposé, une fois après environ 2 heures puis au plus une fois toutes les 8 heures. Ces demandes sont étalées pour ne pas partir toutes en même temps, et elles se taisent quand la mémoire des index est pleine. Si le serveur a encore la copie au démarrage et que l’index local est celui du dernier envoi accepté, le gros envoi est sauté. Un index plus récent part quand même : la copie du serveur peut dater d’avant ce changement. Le mur et les signaux ne sont relus que lorsqu’ils ont changé. Un blob identique ne fait que renouveler la date côté serveur. Il est chiffré : le serveur ne voit pas les noms de fichiers ni la requête de recherche.
 
 Les résultats distinguent trois listes : les fichiers de cet ordinateur, ceux proposés tout de suite par les membres connectés, et ceux vus récemment dans les index déposés sur le serveur. Le texte cherché n’est pas envoyé au serveur : le client télécharge ces index chiffrés et les lit chez lui. Un fichier de la troisième liste propose un téléchargement si le membre qui l’a publié est en ligne. **Mettre en file** l’ajoute aux réceptions même s’il est absent : le transfert attend une place libre et que ce membre soit de nouveau joignable en direct. **Tout mettre en file** fait de même pour toute la liste. Un membre seulement joignable par le relais ne peut pas envoyer le fichier. Les résultats identiques proposés en direct sont regroupés et indiquent le nombre de sources ayant répondu. Le client peut répartir un téléchargement entre huit sources directes au plus ; ce nombre ne garantit pas qu’elles resteront disponibles.
@@ -135,19 +139,23 @@ Les commandes du bot `/peers`, `/status` et `/diag` affichent les pairs en ligne
 
 Dans **Paramètres**, tu peux choisir un pseudonyme de 32 caractères au plus. Il est signé et partagé avec les autres membres ; un champ vide affiche ton identifiant court. Le mur garde ce nom dans le message chiffré : les autres le voient même si tu n'es plus en ligne. Une image de profil JPEG ou PNG est réduite (96 pixels, 32 Ko au plus) puis envoyée aux membres connectés, en direct ou par le relais chiffré. Tant qu'ils ne l'ont pas reçue, ils voient des initiales. Un clic sur un participant ouvre son chat privé.
 
+Le champ **Description** dans **Paramètres > Avatar** accepte 512 caractères au plus. Il est enregistré localement et inclus dans le profil partagé avec les autres membres, puis affiché dans leurs cartes de participant. Les anciens profils sans ce champ conservent leur description existante lors d’une mise à jour.
+
 ### Chat room
 
 Le salon échange des messages entre les membres de la communauté. Les clients se connectent automatiquement lorsque les pairs sont présents. Les participants apparaissent à gauche et les messages à droite. Le cadre occupe la hauteur disponible sous le titre et les onglets ; la colonne des messages défile indépendamment. L’arrivée, le départ et le changement de pseudonyme actualisent la liste.
 
 ### Chat privé et assistant
 
-Le chat privé permet d’échanger avec un membre ou avec le bot. Son cadre occupe la hauteur disponible sous le titre et les onglets ; la colonne des messages défile indépendamment. Si le serveur utilise Ollama, le badge **LLM** indique si le modèle est prêt. Une question libre reçoit une réponse générale ; pour les questions sur f2f, l’assistant s’appuie sur les guides compilés dans le serveur. La réponse apparaît progressivement et le champ de saisie reste désactivé jusqu’à la fin. Il n’invente pas les commandes absentes de ces guides.
+Le chat privé permet d’échanger avec un membre ou avec le bot. Son cadre occupe la hauteur disponible sous le titre et les onglets ; la colonne des messages défile indépendamment. Si le serveur utilise un endpoint compatible Ollama, local ou distant, le badge **LLM** indique si le modèle est prêt. Une question libre reçoit une réponse générale ; pour les questions sur f2f, l’assistant s’appuie sur les guides compilés dans le serveur. La réponse apparaît progressivement et le champ de saisie reste désactivé jusqu’à la fin. Il n’invente pas les commandes absentes de ces guides.
 
 Si l’administrateur a défini un `ollama_expert_model`, le switch placé dans la case du bot à côté du badge LLM bascule entre les profils **Standard** et **Expert**. Le libellé à côté du switch indique le profil actif, qui s’applique aux questions libres suivantes dans ce chat. Le modèle expert ne sert qu’à ces questions ; les commandes et la modération utilisent le modèle standard. Le premier appel expert peut durer plusieurs minutes. Le modèle décisionnel indiqué dans la configuration est réservé à un usage futur et n’est pas chargé.
 
-`/help` affiche les commandes dans la langue de l’interface. Une saisie commençant par `/` propose les commandes ; Entrée ou Tab complète la suggestion sélectionnée. `/info api` affiche les endpoints principaux du protocole. `/clear` vide la conversation locale avec le bot et son contexte récent côté serveur. Les autres chats et le mur ne sont pas concernés. Si la conversation ne tient plus dans le contexte du modèle, l’assistant envoie moins d’historique ou un passage plus court, et le dit dans le chat.
+`/help` affiche les commandes dans la langue de l’interface, sous forme de tableau Markdown. Une saisie commençant par `/` propose les commandes ; Entrée ou Tab complète la suggestion sélectionnée. `/info api` affiche les endpoints principaux du protocole. `/peers` présente les pairs en ligne dans un tableau Markdown. `/clear` vide la conversation locale avec le bot et son contexte récent côté serveur. Les autres chats et le mur ne sont pas concernés. Si la conversation ne tient plus dans le contexte du modèle, l’assistant envoie moins d’historique ou un passage plus court, et le dit dans le chat.
 
-Tout membre peut utiliser `/mute <cible>` et `/unmute <cible>` pour couper ou rétablir un pair sur son propre client. La cible peut être un préfixe d’au moins huit caractères de l’identifiant, ou son pseudonyme exact s’il est unique dans la communauté ouverte. Les commandes `/silence`, `/kick`, `/ban`, `/unban` et `/transfer` sont réservées au modérateur et s’appliquent à cette communauté. Voir le [Guide du modérateur](MODERATOR-GUIDE.md).
+Les réponses `/status`, `/diag` et les lectures `/info` sont présentées sous forme de tableaux Markdown. `/info temp` liste les capteurs de température exposés par le noyau — processeur, cartes graphiques et autres capteurs — lorsqu'ils sont disponibles.
+
+Tout membre peut utiliser `/mute <cible>` et `/unmute <cible>` pour couper ou rétablir un pair sur son propre client. La cible peut être un préfixe d’au moins huit caractères de l’identifiant, ou son pseudonyme exact s’il est unique dans la communauté ouverte. Les commandes `/silence`, `/kick`, `/ban`, `/unban` et `/abdicate` sont réservées au modérateur et s’appliquent à cette communauté. Voir le [Guide du modérateur](MODERATOR-GUIDE.md).
 
 ### Remise des messages et historique
 
@@ -159,7 +167,7 @@ Dans **Paramètres**, **Conserver les messages en attente sur disque (chiffrés)
 
 ### Rédiger un message
 
-Entrée envoie le message ; Maj+Entrée ajoute une ligne. La barre d’outils permet de mettre en forme le texte et d’en afficher un aperçu. Gras, italique, souligné, barré, code, citations, listes, liens HTTPS, spoilers et tableaux sont pris en charge. Le bouton **Copier** copie le texte ; les blocs de code ont aussi **Copier le code**.
+Entrée ajoute une ligne, comme dans les formulaires des sondages et des idées ; utilise le bouton **Envoyer** pour publier le message. La barre d’outils permet de mettre en forme le texte et d’en afficher un aperçu. Gras, italique, souligné, barré, code, citations, listes, liens HTTPS, spoilers et tableaux sont pris en charge. Le bouton **Copier** copie le texte ; les blocs de code ont aussi **Copier le code**.
 
 Le bouton **☺** insère un emoji. Les codes `:nom:` et les raccourcis `:)`, `:(`, `:D`, `;)` et `<3` sont également reconnus.
 

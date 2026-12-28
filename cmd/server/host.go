@@ -25,7 +25,8 @@ var readLoadDetail = detectLoadDetail
 // Tests replace it; the process uses detectUptime.
 var readUptime = detectUptime
 
-// readCPUTemps is one line per exposed processor temperature.
+// readCPUTemps is one line per exposed temperature sensor. The historical
+// name is kept for tests and existing callers; non-CPU sensors are included.
 // An empty slice means the system did not provide one.
 // Tests replace it; the process uses detectCPUTemps.
 var readCPUTemps = detectCPUTemps

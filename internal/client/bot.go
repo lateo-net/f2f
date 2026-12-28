@@ -64,6 +64,16 @@ func DropBotMemory(serverURL, communityID, language string, id *protocol.PeerIde
 		if err == nil {
 			return nil
 		}
+		if try == 0 {
+			if status, ok := HTTPStatus(err); ok && status == http.StatusTooManyRequests {
+				if delay, present := HTTPRetryAfter(err); present {
+					if delay <= 0 {
+						delay = 500 * time.Millisecond
+					}
+					time.Sleep(delay)
+				}
+			}
+		}
 	}
 	return err
 }
@@ -113,7 +123,7 @@ func postBot(serverURL, communityID, message, language, profile string, id *prot
 		return "", fmt.Errorf("bot reply too large")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("bot error: %s %s", resp.Status, respBody)
+		return "", newHTTPStatusErrorFromResponse(resp, fmt.Errorf("bot error: %s %s", resp.Status, respBody))
 	}
 	var out struct {
 		Reply string `json:"reply"`
@@ -166,7 +176,7 @@ func postBotStream(parent context.Context, serverURL, communityID, message, lang
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", fmt.Errorf("bot error: %s %s", resp.Status, msg)
+		return "", newHTTPStatusErrorFromResponse(resp, fmt.Errorf("bot error: %s %s", resp.Status, msg))
 	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 4096), 1<<20)

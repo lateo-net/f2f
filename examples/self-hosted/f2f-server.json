@@ -10,10 +10,13 @@
   "index_ttl_hours": 128,
   "max_clients": 32,
   "allow_create": true,
+  "community_items": true,
+  "silence_minutes": 30,
   "terms": "====================\n\nf2f permet de créer, en toute sécurité, des communautés d'intérêt partagé.\n\nTu peux appartenir à plusieurs communautés simultanément.\n\nFonctionnalités : annonces, discussions privées, discussions de groupe, partage de fichiers.\n\nTout est chiffré avec un secret de communauté, seuls les membres de ladite communauté peuvent en consulter le contenu. Même le serveur ne peut rien lire.\n\nReste professionnel, responsable, respectueux et tolérant.\n\nAccepter signifie que tu as lu et compris ce texte.",
   "review_reported": false,
   "filter_words": true,
   "allow_private": true,
+  "allow_loopback": false,
   "persist_indexes": false,
   "blocklist": "/etc/f2f/blocklist.txt",
   "auto_bluetack_level1": false,
@@ -21,5 +24,6 @@
     "https://list.iblocklist.com/?list=ydxerpxkpcfqjaybcssw&fileformat=p2p&archiveformat=gz"
   ],
   "ip_whitelist": [],
-  "client_ports": []
+  "client_ports": [],
+  "proxy_token": ""
 }

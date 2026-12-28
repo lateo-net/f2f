@@ -37,7 +37,7 @@ func botCommand(msg string) bool {
 		if t == "/claim" || strings.HasPrefix(t, "/claim ") || t == "/info" || strings.HasPrefix(t, "/info ") {
 			return true
 		}
-		for _, action := range []string{"mute", "unmute", "silence", "kick", "ban", "unban", "transfer"} {
+		for _, action := range []string{"mute", "unmute", "silence", "kick", "ban", "unban", "abdicate"} {
 			if t == "/"+action || strings.HasPrefix(t, "/"+action+" ") {
 				return true
 			}

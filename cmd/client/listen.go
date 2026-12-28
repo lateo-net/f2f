@@ -8,7 +8,6 @@ import (
 	"io"
 	"log"
 	"net"
-	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -224,28 +223,22 @@ func (c *Client) noteClientPorts(pairs [][]int) {
 // The wait matches the later /v1/info probe, so a slow public reply still
 // supplies the ranges.
 func (c *Client) fetchClientPorts() {
+	c.serverConfigMu.Lock()
+	defer c.serverConfigMu.Unlock()
 	c.mu.RLock()
 	raw := strings.TrimRight(c.config.ServerURL, "/")
+	configGeneration := c.configGeneration
+	themeGeneration := c.themeGeneration
 	c.mu.RUnlock()
-	ctx, cancel := context.WithTimeout(context.Background(), serverHTTPTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw+"/v1/info", nil)
-	if err != nil {
-		return
-	}
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	result, err := c.getServerInfo(raw, configGeneration, themeGeneration)
+	if err != nil || result.statusCode < 200 || result.statusCode >= 300 {
 		return
 	}
 	var info struct {
 		ClientPorts    [][]int `json:"client_ports"`
 		PeerEventsHold bool    `json:"peer_events_hold"`
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&info) != nil {
+	if json.Unmarshal(result.body, &info) != nil {
 		return
 	}
 	c.noteClientPorts(info.ClientPorts)

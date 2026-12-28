@@ -94,6 +94,8 @@ func (s *Server) admissionErrorLocked(c *Community, peerID string, now int64) (s
 	switch {
 	case banned:
 		return "banned", http.StatusForbidden
+	case peerSilencedLocked(c, peerID, now):
+		return "peer is silenced", http.StatusForbidden
 	case !known && full:
 		return "community is full", http.StatusTooManyRequests
 	case !current:

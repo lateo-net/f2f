@@ -10,7 +10,10 @@
   "index_ttl_hours": 128,
   "max_clients": 32,
   "allow_create": true,
+  "community_items": true,
+  "silence_minutes": 30,
   "allow_private": false,
+  "allow_loopback": false,
   "persist_indexes": false,
   "review_reported": false,
   "filter_words": true,
@@ -19,5 +22,6 @@
   "auto_bluetack_level1": false,
   "blocklists": [],
   "ip_whitelist": [],
-  "client_ports": []
+  "client_ports": [],
+  "proxy_token": ""
 }

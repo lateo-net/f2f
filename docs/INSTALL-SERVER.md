@@ -2,11 +2,16 @@
 
 Serveur de découverte, signaling, rôles, bot optionnel et blocklist. f2f signifie friend to friend (d’ami à ami).
 
+> **Plateformes du serveur :** le serveur est prévu pour fonctionner sur les systèmes de type UNIX/Linux (Linux et FreeBSD notamment), pas sur Windows. La possibilité de compiler `f2f-server.exe` pour Windows ne signifie pas que ce binaire fonctionne : le support du serveur sous Windows n’est pas un objectif du projet et son binaire n’est jamais testé. Cette restriction concerne uniquement le serveur ; le client Windows est documenté séparément.
+
+> **Pages liées :** [index de la documentation](../README.md) · [installation du client](INSTALL-CLIENT.md) · [guide administrateur](ADMIN-GUIDE.md) · [protocole](PROTOCOL.md)
+
 ## Prérequis
 
 - Linux + systemd (recommandé)
 - Go 1.26.0+ pour compiler sur une machine de build (pas nécessaire sur l’hébergement mutualisé)
-- Optionnel : Ollama (bot LLM)
+- Optionnel : endpoint compatible Ollama (bot LLM), local ou distant
+- Optionnel : `smartctl` pour les informations SMART de `/status`
 
 ## Compilation
 
@@ -37,9 +42,9 @@ sudo nano /etc/f2f/server.json
 Principaux champs :
 - `listen` : adresse d’écoute (défaut `:8080`). `unix:/chemin/f2f.sock` ouvre une socket privée, utilisée par l’hébergement mutualisé
 - `db` : chemin SQLite. `listen`, `db` et `blocklist` acceptent `$VAR` et `~`
-- `ollama_url` : vide = bot sans génération LLM
-- `ollama_model` : nom du modèle connu d’Ollama. Sans cette clé, le serveur prend `ministral-3:3b`. En production, l’administrateur peut choisir `gemma4:e4b` ou un modèle plus grand (jusqu’à environ 20 milliards de paramètres). Ollama alloue la fenêtre de contexte au chargement ; pour l’élargir, règle `OLLAMA_CONTEXT_LENGTH` ou le paramètre du modèle dans Ollama.
-- `ollama_expert_model` : tag de modèle présent dans Ollama, défini par l’administrateur et sélectionnable par un membre dans le chat privé du bot. Vide ou identique à `ollama_model`, le choix expert est désactivé.
+- `ollama_url` : vide = bot sans génération LLM. L’URL peut pointer vers une machine locale ou distante (proxy, load-balancer ou service LLM tel qu’Olla), joignable depuis f2f-server
+- `ollama_model` : nom du modèle connu de l’endpoint compatible Ollama. Sans cette clé, le serveur prend `ministral-3:3b`. En production, l’administrateur peut choisir `gemma4:e4b` ou un modèle plus grand (jusqu’à environ 20 milliards de paramètres). L’endpoint compatible Ollama alloue la fenêtre de contexte au chargement ; pour l’élargir, utilise les paramètres de cet endpoint (par exemple `OLLAMA_CONTEXT_LENGTH` lorsqu’il est pris en charge).
+- `ollama_expert_model` : tag de modèle présent dans l’endpoint compatible Ollama, défini par l’administrateur et sélectionnable par un membre dans le chat privé du bot. Vide ou identique à `ollama_model`, le choix expert est désactivé.
 - `ollama_decision_model` : tag réservé à un futur modèle décisionnel. Il est affiché par `/info llm`, mais n’est pas encore chargé ni utilisé.
 - `mod_level` : `off` | `warn` | `censor` | `ban`
 - `filter_words` : masquage des grossièretés dans les chats. Absent ou `true` l’active. `false` le coupe, sauf si le modérateur d’une communauté le rallume
@@ -50,6 +55,8 @@ Principaux champs :
 - `blocklists` : URLs HTTPS supplémentaires (optionnel) ; redirections refusées, taille bornée
 - `ip_whitelist` : plages CIDR IPv4/IPv6 autorisées uniquement ; vide ou absent désactive la restriction
 - `client_ports` : ports pair-à-pair que les clients peuvent annoncer. Vide ou absent : tous les ports autorisés (1025–65535). Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#ports-des-clients)
+
+L’endpoint compatible Ollama n’a pas besoin d’être sur la même machine que f2f-server : il peut être un proxy, un load-balancer ou un service LLM distant. Le serveur appelle l’URL configurée ; les compteurs, la file et les informations GPU proviennent de cet endpoint, pas nécessairement de la machine f2f.
 
 Les variables d’environnement (surchargent le fichier) :
 - `F2F_CONFIG` — chemin du fichier JSON

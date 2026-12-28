@@ -196,5 +196,37 @@ class WrapperRequestTests(unittest.TestCase):
         self.assertEqual(headers["Content-Type"], "text/plain")
 
 
+    def test_reload_marker_blocks_backend_transition(self):
+        """An admin reload prevents wrapper-driven start and stop races."""
+        with tempfile.TemporaryDirectory() as directory:
+            st = make_settings(directory)
+            st.db = os.path.join(directory, "f2f.db")
+            marker = st.db + ".reload"
+            with open(marker, "w", encoding="utf-8") as handle:
+                handle.write("reload\n")
+            with mock.patch.multiple(
+                wrapper,
+                ensure_token=mock.DEFAULT,
+                read_listen=mock.DEFAULT,
+                describe_backend=mock.DEFAULT,
+                can_connect=mock.DEFAULT,
+                token_accepted=mock.DEFAULT,
+                stop_server=mock.DEFAULT,
+                spawn_server=mock.DEFAULT,
+                log_line=mock.DEFAULT,
+            ) as mocks:
+                with self.assertRaises(wrapper.ProxyError):
+                    wrapper.ensure_server(restart_on_token_failure=True, st=st)
+                mocks["spawn_server"].assert_not_called()
+                mocks["stop_server"].assert_not_called()
+            with self.assertRaises(wrapper.ProxyError):
+                wrapper.spawn_server(st)
+            with mock.patch.object(wrapper, "pids_for", return_value=[123]), mock.patch.object(
+                wrapper.os, "kill"
+            ) as kill:
+                wrapper.stop_server(st)
+                kill.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

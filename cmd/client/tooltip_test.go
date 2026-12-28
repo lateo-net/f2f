@@ -26,7 +26,7 @@ func TestTooltipsStayReadable(t *testing.T) {
 		t.Fatal("native title still duplicates the tooltip")
 	}
 	for _, lang := range []string{"fr_FR", "en_US"} {
-		for _, key := range []string{"image_help", "shared_help", "wall_compose_help", "download_help"} {
+		for _, key := range []string{"image_help", "shared_help", "reindex_help", "wall_compose_help", "download_help"} {
 			if !strings.Contains(i18n.T(lang, key), "\n") {
 				t.Fatalf("%s %s has no line break", lang, key)
 			}
