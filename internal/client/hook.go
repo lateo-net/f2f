@@ -48,7 +48,7 @@ func HookAction(serverURL, communityID, action string, id *protocol.PeerIdentity
 		return HookResult{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	resp, err := rejoinHTTPClient(15 * time.Second).Do(req)
 	if err != nil {
 		return HookResult{}, err
 	}

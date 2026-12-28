@@ -16,12 +16,33 @@ import (
 
 const maxHandshakeLineBytes = 16 * 1024
 
-func tuneTCP(conn net.Conn) {
-	if tc, ok := conn.(*net.TCPConn); ok {
-		tc.SetNoDelay(true)
-		tc.SetReadBuffer(1 << 20)  // 1 MiB
-		tc.SetWriteBuffer(1 << 20) // 1 MiB
+// tcpKeepAliveIdle is how long a quiet peer link waits before the first probe.
+const tcpKeepAliveIdle = 8 * time.Second
+
+// tcpKeepAliveInterval is the gap between unanswered keepalive probes.
+const tcpKeepAliveInterval = 8 * time.Second
+
+// tcpKeepAliveCount is how many unanswered probes close a silent link.
+// Four probes after the idle wait detect a dead path in about 40 seconds.
+const tcpKeepAliveCount = 4
+
+// TuneTCP prepares a peer socket for interactive traffic and dead-link detection.
+// Keepalive probes start after a short idle period so a silently dropped path
+// fails the session instead of waiting for the operating-system default.
+func TuneTCP(conn net.Conn) {
+	tc, ok := conn.(*net.TCPConn)
+	if !ok {
+		return
 	}
+	_ = tc.SetNoDelay(true)
+	_ = tc.SetReadBuffer(1 << 20)  // 1 MiB
+	_ = tc.SetWriteBuffer(1 << 20) // 1 MiB
+	_ = tc.SetKeepAliveConfig(net.KeepAliveConfig{
+		Enable:   true,
+		Idle:     tcpKeepAliveIdle,
+		Interval: tcpKeepAliveInterval,
+		Count:    tcpKeepAliveCount,
+	})
 }
 
 // readBoundedLine reads one line without reading beyond its newline.
@@ -70,7 +91,7 @@ func DialPeer(endpoint, communitySecret string, id *protocol.PeerIdentity, commu
 	if err != nil {
 		return nil, err
 	}
-	tuneTCP(conn)
+	TuneTCP(conn)
 	// Bound both the initial write and the handshake response. The nonce exchange
 	// applies its own deadline before the secure session starts.
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {

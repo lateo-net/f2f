@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"time"
 
+	"f2f/internal/client"
 	"f2f/internal/files"
 	"f2f/internal/protocol"
 	"f2f/internal/session"
@@ -39,6 +40,7 @@ func NewClient() (*Client, error) {
 		peerMiss:                   make(map[string]map[string]int),
 		peerListOK:                 make(map[string]bool),
 		dialRetryAt:                make(map[string]time.Time),
+		directClosedAt:             make(map[string]time.Time),
 		profiles:                   make(map[string]map[string]peerProfile),
 		profileAt:                  make(map[string]map[string]time.Time),
 		profileSent:                make(map[string]map[string]string),
@@ -128,6 +130,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	client.SetRejoin(c.rejoinCommunity)
 
 	if err := c.loadConfig(); err != nil && !os.IsNotExist(err) {
 		log.Printf("load config: %v", err)

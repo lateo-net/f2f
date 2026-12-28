@@ -530,7 +530,8 @@ func recoverP2P(where string) {
 	}
 }
 
-// acceptLoop accepts incoming peer connections.
+// acceptLoop accepts incoming peer connections and tunes each socket for
+// interactive traffic and dead-link detection.
 func (c *Client) acceptLoop(ln net.Listener) {
 	defer recoverP2P("accept loop")
 	for {
@@ -545,11 +546,7 @@ func (c *Client) acceptLoop(ln net.Listener) {
 			}
 			return
 		}
-		if tc, ok := conn.(*net.TCPConn); ok {
-			tc.SetNoDelay(true)
-			tc.SetReadBuffer(1 << 20)
-			tc.SetWriteBuffer(1 << 20)
-		}
+		client.TuneTCP(conn)
 		go c.handleIncoming(conn)
 	}
 }
@@ -654,7 +651,13 @@ func (c *Client) messageLoop(sec *session.SecureConn, remotePeer, communityID st
 		}
 		c.mu.Unlock()
 		c.downloadWriteMu.Unlock()
-		log.Printf("connection to %s closed, will retry via refresh", shortID(remotePeer))
+		log.Printf("connection to %s closed", shortID(remotePeer))
+		if removed {
+			// Only the loop that owned the link may open a new one.
+			// A leave, kick, or replacement already dropped the session, so
+			// those paths leave removed false and do not start a new dial.
+			c.reconnectClosedPeer(remotePeer, communityID)
+		}
 		c.promoteDownloads()
 		c.promoteUploads()
 	}()

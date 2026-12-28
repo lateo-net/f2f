@@ -20,7 +20,8 @@ const maxFileIndexBody = 64 << 20
 // fileIndexClient does not follow redirects. The signed query must stay on
 // the server the user configured.
 var fileIndexClient = &http.Client{
-	Timeout: 30 * time.Second,
+	Timeout:   30 * time.Second,
+	Transport: WrapRejoinTransport(http.DefaultTransport),
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse
 	},

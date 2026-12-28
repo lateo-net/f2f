@@ -51,7 +51,7 @@ func SetWordFilter(serverURL, communityID string, enabled bool, id *protocol.Pee
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: serverHTTPTimeout}).Do(req)
+	resp, err := rejoinHTTPClient(serverHTTPTimeout).Do(req)
 	if err != nil {
 		return err
 	}
@@ -85,7 +85,7 @@ func GetWordFilter(serverURL, communityID string, id *protocol.PeerIdentity, com
 	if err != nil {
 		return out, err
 	}
-	resp, err := (&http.Client{Timeout: serverHTTPTimeout}).Do(req)
+	resp, err := rejoinHTTPClient(serverHTTPTimeout).Do(req)
 	if err != nil {
 		return out, err
 	}

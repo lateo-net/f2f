@@ -35,7 +35,7 @@ const serverHTTPTimeout = 16 * time.Second
 // httpClient is used for all server calls. Timeout avoids hanging the UI.
 var httpClient = &http.Client{
 	Timeout:   32 * time.Second,
-	Transport: client.WrapCommunityTransport(http.DefaultTransport),
+	Transport: client.WrapServerTransport(http.DefaultTransport),
 }
 
 // maxBotStreamPreview bounds repeated cumulative snapshots sent to the browser.
@@ -114,6 +114,7 @@ type Client struct {
 	peerMiss         map[string]map[string]int       // community -> peer -> consecutive server lists that omitted the peer
 	peerListOK       map[string]bool                 // community -> last full peer list was accepted
 	dialRetryAt      map[string]time.Time            // community|peer -> next automatic direct dial
+	directClosedAt   map[string]time.Time            // community|peer -> last owned direct session close
 	knownPeersSaveMu sync.Mutex
 	profiles         map[string]map[string]peerProfile // community -> peer -> name and picture
 	profileAt        map[string]map[string]time.Time   // community -> peer -> last profile accepted

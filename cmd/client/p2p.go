@@ -179,7 +179,7 @@ func updatePeerEventCursor(since map[string]int64, cid string, page client.PeerE
 // stretch of events reloads the full list. A down server pauses two seconds.
 // The heartbeat still reloads the peer list.
 func (c *Client) peerEventLoop() {
-	hc := &http.Client{Timeout: 30 * time.Second}
+	hc := &http.Client{Timeout: 30 * time.Second, Transport: client.WrapRejoinTransport(http.DefaultTransport)}
 	since := map[string]int64{}
 	var sinceGeneration uint64
 	var sinceServer string
@@ -502,6 +502,38 @@ func dialEndpointsForPeer(peer PeerView) []string {
 		}
 	}
 	return endpoints
+}
+
+// reconnectClosedPeer starts a new direct dial when an owned session ended and
+// the last server list still admits that peer. A stale list waits for refresh.
+// A second close within heartbeatInterval keeps the normal dial backoff, so a
+// peer that accepts and drops cannot cause a tight reconnect loop.
+func (c *Client) reconnectClosedPeer(peerID, communityID string) {
+	if peerID == "" || communityID == "" {
+		return
+	}
+	key := communityID + "|" + peerID
+	now := time.Now()
+	c.mu.Lock()
+	if c.directClosedAt == nil {
+		c.directClosedAt = make(map[string]time.Time)
+	}
+	previous := c.directClosedAt[key]
+	c.directClosedAt[key] = now
+	rapid := !previous.IsZero() && now.Sub(previous) < heartbeatInterval
+	if rapid {
+		if c.dialRetryAt == nil {
+			c.dialRetryAt = make(map[string]time.Time)
+		}
+		c.dialRetryAt[key] = now.Add(heartbeatInterval)
+	}
+	fresh := c.peerListOK[communityID]
+	admitted := c.peerAdmittedLocked(peerID, communityID)
+	c.mu.Unlock()
+	if rapid || !fresh || !admitted {
+		return
+	}
+	c.autoConnectCommunity(communityID)
 }
 
 // autoConnectCommunity starts one outgoing connection for each newly online peer.

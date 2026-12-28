@@ -37,6 +37,7 @@ func TestForgetCommunityDropsRestrictedShare(t *testing.T) {
 	}
 	c.peerListOK["id-famille"] = true
 	c.dialRetryAt["id-famille|aaaaaaaaaaaaaaaa"] = time.Now().Add(time.Hour)
+	c.directClosedAt["id-famille|aaaaaaaaaaaaaaaa"] = time.Now()
 	c.wall["id-famille"] = []ChatMsg{{Text: "bonjour"}}
 	c.chat["id-famille"] = []ChatMsg{{Text: "salon"}}
 	c.creatorOf["id-famille"] = true
@@ -75,6 +76,11 @@ func TestForgetCommunityDropsRestrictedShare(t *testing.T) {
 	for key := range c.dialRetryAt {
 		if strings.HasPrefix(key, "id-famille|") {
 			t.Fatal("retry state of the left community should be dropped")
+		}
+	}
+	for key := range c.directClosedAt {
+		if strings.HasPrefix(key, "id-famille|") {
+			t.Fatal("close state of the left community should be dropped")
 		}
 	}
 	if _, ok := c.wall["id-famille"]; ok {

@@ -110,7 +110,7 @@ func postBot(serverURL, communityID, message, language, profile string, id *prot
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: timeout}).Do(req)
+	resp, err := rejoinHTTPClient(timeout).Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -169,7 +169,7 @@ func postBotStream(parent context.Context, serverURL, communityID, message, lang
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/x-ndjson")
-	resp, err := (&http.Client{Timeout: timeout}).Do(req)
+	resp, err := rejoinHTTPClient(timeout).Do(req)
 	if err != nil {
 		return "", err
 	}

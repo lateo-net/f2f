@@ -110,7 +110,7 @@ const serverHTTPTimeout = 16 * time.Second
 // httpClient is a shared client with reasonable timeouts.
 var httpClient = &http.Client{
 	Timeout: 16 * time.Second,
-	Transport: WrapCommunityTransport(&http.Transport{
+	Transport: WrapServerTransport(&http.Transport{
 		MaxIdleConns:        10,
 		IdleConnTimeout:     30 * time.Second,
 		TLSHandshakeTimeout: 5 * time.Second,
@@ -119,7 +119,10 @@ var httpClient = &http.Client{
 
 // peerEventClient waits for the server's 20-second peer-event poll.
 // The shared short client would cut that wait short.
-var peerEventClient = &http.Client{Timeout: 30 * time.Second}
+var peerEventClient = &http.Client{
+	Timeout:   30 * time.Second,
+	Transport: WrapRejoinTransport(http.DefaultTransport),
+}
 
 // replayRequestBody restores a request body before a retry when GetBody is
 // available. A body that cannot be replayed is returned to the caller instead

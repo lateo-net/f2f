@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"f2f/filters"
+	f2fclient "f2f/internal/client"
 	"f2f/internal/i18n"
 	"f2f/internal/imageutil"
 	"f2f/internal/protocol"
@@ -203,8 +204,8 @@ func (c *Client) askWallReview(server, communityID, prose, purpose string) (stri
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: wallReviewTimeout}
-	resp, err := client.Do(req)
+	hc := &http.Client{Timeout: wallReviewTimeout, Transport: f2fclient.WrapRejoinTransport(http.DefaultTransport)}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return "", err
 	}

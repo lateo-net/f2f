@@ -120,6 +120,9 @@ func (c *Client) probeServer() {
 			log.Printf("%s: GET /v1/info status=%s (%s): %s", ev, probeStatus, latency.Round(time.Millisecond), detail)
 		}
 	}
+	if ok && wasChecked && !wasOK {
+		go c.rejoinAfterServerReturn()
+	}
 }
 
 // noteServerHTTPStatus records an HTTP error without declaring the server unreachable.

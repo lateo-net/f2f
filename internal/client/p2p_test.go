@@ -69,6 +69,14 @@ func TestDialPeerAuthenticatesResponder(t *testing.T) {
 	}
 }
 
+// TestTuneTCPIgnoresNonTCP checks that a non-TCP connection is left unchanged.
+func TestTuneTCPIgnoresNonTCP(t *testing.T) {
+	left, right := net.Pipe()
+	defer left.Close()
+	defer right.Close()
+	TuneTCP(left)
+}
+
 // TestReadBoundedLineRejectsLongLine checks the handshake memory bound.
 func TestReadBoundedLineRejectsLongLine(t *testing.T) {
 	left, right := net.Pipe()
