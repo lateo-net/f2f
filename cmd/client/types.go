@@ -108,6 +108,10 @@ type Client struct {
 	invalidShares    map[string]bool
 	peers            map[string][]PeerView
 	knownPeers       map[string]map[string]KnownPeer // community -> peer -> endpoint hints, never an admission list
+	lanPeers         map[string]lanHint              // peer -> local reachability hint, never an admission list
+	lanRates         map[string]lanSourceRate        // discovery source -> recent datagram count
+	lanMu            sync.Mutex                      // protects lanRates separately from c.mu
+	peerMiss         map[string]map[string]int       // community -> peer -> consecutive server lists that omitted the peer
 	peerListOK       map[string]bool                 // community -> last full peer list was accepted
 	dialRetryAt      map[string]time.Time            // community|peer -> next automatic direct dial
 	knownPeersSaveMu sync.Mutex

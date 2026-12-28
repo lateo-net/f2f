@@ -14,7 +14,7 @@ Bienvenue dans f2f. Ce nom signifie friend to friend (d’ami à ami). C’est u
 ## Premiers pas
 
 1. Ouvre l’URL affichée dans les logs ou enregistrée dans `f2f-ui.url` (dans le dossier de configuration). Elle contient un jeton d’accès : ne la partage pas.
-2. N’utilise pas le port P2P pour ouvrir l’interface. Il est distinct du port web et apparaît séparément dans les logs. Si l’administrateur a fixé des plages de ports, le client écoute dans ces plages. Un port déjà enregistré est conservé tant qu’il y appartient.
+2. N’utilise pas le port P2P pour ouvrir l’interface. Il est distinct du port web et apparaît séparément dans les logs. Si l’administrateur a fixé des plages de ports, le client écoute dans ces plages. Un port déjà enregistré est conservé tant qu’il y appartient. Sur le même réseau local, deux clients se cherchent aussi directement et essaient d’abord l’IPv4. Cette recherche locale ne remplace pas le serveur : une nouvelle connexion directe demande toujours que le serveur reconnaisse le pair.
 3. L’interface contient les onglets **Mur**, **Chat privé**, **Chat room**, **Transferts**, **Paramètres** et **Documentation**. Choisis ta langue dans **Paramètres**. Le signe f2f reste à côté du titre avec **Light**, **Dark** et chaque thème envoyé.
 
 Le bandeau indique si le serveur répond. Sans serveur, la découverte des membres, la création de communautés et les publications sur le mur sont indisponibles. Si l’administrateur a configuré des conditions d’utilisation, le client demande de les accepter à la première ouverture, puis après chaque changement du texte.

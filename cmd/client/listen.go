@@ -154,7 +154,7 @@ func (c *Client) listenAndSwapLocked(addr string) error {
 			return fmt.Errorf("client port %d is not allowed", port)
 		}
 	}
-	ln, err := net.Listen("tcp", addr)
+	ln, err := listenPeerTCP(addr)
 	if err != nil {
 		return err
 	}
@@ -261,8 +261,34 @@ func (c *Client) holdsPeerEvents() bool {
 	return c.peerEventsHold
 }
 
+// listenPeerTCP binds the peer port. A wildcard IPv4 address is opened as a
+// dual-stack socket when IPv6 is available, so one listener accepts both
+// families. If that bind fails, the original IPv4 address is kept.
+func listenPeerTCP(addr string) (net.Listener, error) {
+	dual, fallback := dualStackListenAddr(addr)
+	ln, err := net.Listen("tcp", dual)
+	if err == nil || !fallback {
+		return ln, err
+	}
+	return net.Listen("tcp", addr)
+}
+
+// dualStackListenAddr rewrites an IPv4 wildcard listener to [::].
+// The boolean is true when the caller should fall back to the original address.
+func dualStackListenAddr(addr string) (string, bool) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr, false
+	}
+	if host == "" || host == "0.0.0.0" {
+		return net.JoinHostPort("::", port), true
+	}
+	return addr, false
+}
+
 // advertisedListenAddr replaces a wildcard listener host with a usable local
-// address of the same IP family.
+// address. Dual-stack listeners prefer a private IPv4 address, so a LAN that
+// blocks IPv6 can still open the direct connection.
 func advertisedListenAddr(addr string) string {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
@@ -271,8 +297,19 @@ func advertisedListenAddr(addr string) string {
 	return advertisedListenAddrFrom(addr, addrs)
 }
 
+// lanListenEndpoints returns the local addresses announced on the LAN, IPv4
+// first. The list is capped so one announcement stays small.
+func lanListenEndpoints(addr string) []string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	return lanListenEndpointsFrom(addr, addrs, ipv6ZoneForCandidate)
+}
+
 // advertisedListenAddrFrom replaces a wildcard listener host with a local
-// address of the same IP family, using the host's interface zone resolver.
+// address, using the host's interface zone resolver. A dual-stack listener
+// prefers IPv4 so a local network that ignores IPv6 can still connect.
 func advertisedListenAddrFrom(addr string, addrs []net.Addr) string {
 	return advertisedListenAddrFromWithZone(addr, addrs, ipv6ZoneForCandidate)
 }
@@ -280,35 +317,81 @@ func advertisedListenAddrFrom(addr string, addrs []net.Addr) string {
 // ipv6ZoneResolver resolves the zone needed by a link-local IPv6 address.
 type ipv6ZoneResolver func(netip.Addr) (string, bool)
 
-// advertisedListenAddrFromWithZone selects an address of the listener's IP
-// family. An empty host is a dual-stack wildcard. Interface discovery and zone
+// advertisedListenAddrFromWithZone selects a local address for the listener.
+// An IPv4 wildcard stays in IPv4. An empty host or [::] is dual-stack and
+// prefers a private IPv4 address, then IPv6. Interface discovery and zone
 // resolution are separate so selection can be tested deterministically.
 func advertisedListenAddrFromWithZone(addr string, addrs []net.Addr, zoneFor ipv6ZoneResolver) string {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return addr
 	}
-	familyKnown := host != ""
-	want6 := false
-	if familyKnown {
-		ip, err := netip.ParseAddr(host)
-		if err != nil {
-			return addr
-		}
-		ip = ip.Unmap()
-		if !ip.IsUnspecified() {
-			return addr
-		}
-		want6 = ip.Is6()
+	family, ok := listenFamily(host)
+	if !ok {
+		return addr
 	}
-	var fallback string
+	if family == listenSpecific {
+		return addr
+	}
+	best := ""
+	bestRank := 100
+	for _, candidate := range rankedLocalAddrs(addrs, family, zoneFor) {
+		if candidate.rank < bestRank {
+			bestRank = candidate.rank
+			best = net.JoinHostPort(candidate.ip.String(), port)
+		}
+	}
+	if best != "" {
+		return best
+	}
+	return addr
+}
+
+// listenSpecific means the configured host is already a concrete address.
+const (
+	listenSpecific = iota
+	listenIPv4
+	listenDual
+)
+
+// listenFamily classifies a listener host. A concrete address is left unchanged.
+// 0.0.0.0 stays IPv4-only only when the dual-stack bind itself failed and the
+// saved address is still the IPv4 wildcard. [::] and an empty host are dual-stack.
+func listenFamily(host string) (int, bool) {
+	if host == "" {
+		return listenDual, true
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return 0, false
+	}
+	ip = ip.Unmap()
+	if !ip.IsUnspecified() {
+		return listenSpecific, true
+	}
+	if ip.Is4() {
+		return listenIPv4, true
+	}
+	return listenDual, true
+}
+
+// localAddr is one interface address and its LAN preference rank.
+// A lower rank is preferred: private IPv4, then unique-local IPv6, then the rest.
+type localAddr struct {
+	ip   netip.Addr
+	rank int
+}
+
+// rankedLocalAddrs lists usable interface addresses for one listener family.
+func rankedLocalAddrs(addrs []net.Addr, family int, zoneFor ipv6ZoneResolver) []localAddr {
+	var out []localAddr
 	for _, candidate := range addrs {
 		candidateIP, ok := ipFromNetAddr(candidate)
 		if !ok {
 			continue
 		}
 		candidateIP = candidateIP.Unmap().WithZone("")
-		if familyKnown && candidateIP.Is6() != want6 {
+		if family == listenIPv4 && candidateIP.Is6() {
 			continue
 		}
 		if candidateIP.IsLoopback() || candidateIP.IsUnspecified() || candidateIP.IsMulticast() {
@@ -324,18 +407,82 @@ func advertisedListenAddrFromWithZone(addr string, addrs []net.Addr, zoneFor ipv
 			}
 			candidateIP = candidateIP.WithZone(zone)
 		}
-		candidateAddr := net.JoinHostPort(candidateIP.String(), port)
-		if candidateIP.IsPrivate() {
-			return candidateAddr
+		out = append(out, localAddr{ip: candidateIP, rank: localAddrRank(candidateIP)})
+	}
+	return out
+}
+
+// localAddrRank orders LAN addresses. Private IPv4 comes first so a dual-stack
+// client remains reachable on an IPv4-only local network.
+func localAddrRank(ip netip.Addr) int {
+	ip = ip.WithZone("")
+	switch {
+	case ip.Is4() && ip.IsPrivate():
+		return 0
+	case ip.Is6() && ip.IsPrivate():
+		return 1
+	case ip.Is4():
+		return 2
+	case ip.Is6() && !ip.IsLinkLocalUnicast():
+		return 3
+	default:
+		return 4
+	}
+}
+
+// lanListenEndpointsFrom builds the capped LAN announcement list, IPv4 first.
+// A concrete listen address is announced alone. An IPv4-only listener omits IPv6.
+func lanListenEndpointsFrom(addr string, addrs []net.Addr, zoneFor ipv6ZoneResolver) []string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil
+	}
+	family, ok := listenFamily(host)
+	if !ok {
+		return nil
+	}
+	if family == listenSpecific {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() {
+			return nil
 		}
-		if fallback == "" {
-			fallback = candidateAddr
+		return []string{net.JoinHostPort(ip.Unmap().WithZone("").String(), port)}
+	}
+	rankFamily := listenDual
+	if family == listenIPv4 {
+		rankFamily = listenIPv4
+	}
+	ranked := rankedLocalAddrs(addrs, rankFamily, zoneFor)
+	// Link-local addresses carry a zone that the other machine cannot use.
+	// The receiver dials the packet source instead.
+	filtered := ranked[:0]
+	for _, candidate := range ranked {
+		if candidate.ip.IsLinkLocalUnicast() {
+			continue
+		}
+		filtered = append(filtered, candidate)
+	}
+	for i := 0; i < len(filtered); i++ {
+		for j := i + 1; j < len(filtered); j++ {
+			if filtered[j].rank < filtered[i].rank {
+				filtered[i], filtered[j] = filtered[j], filtered[i]
+			}
 		}
 	}
-	if fallback != "" {
-		return fallback
+	out := make([]string, 0, lanMaxAddrs)
+	seen := map[string]bool{}
+	for _, candidate := range filtered {
+		endpoint := net.JoinHostPort(candidate.ip.WithZone("").String(), port)
+		if seen[endpoint] {
+			continue
+		}
+		seen[endpoint] = true
+		out = append(out, endpoint)
+		if len(out) == lanMaxAddrs {
+			break
+		}
 	}
-	return addr
+	return out
 }
 
 // ipFromNetAddr converts the IP address forms returned by the net package.

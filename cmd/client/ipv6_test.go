@@ -23,7 +23,7 @@ func TestAdvertisedListenAddrFromSelectsSameFamily(t *testing.T) {
 		want string
 	}{
 		{name: "ipv4 wildcard", addr: "0.0.0.0:40000", want: "192.168.1.20:40000"},
-		{name: "ipv6 wildcard", addr: "[::]:40000", want: "[fd00::20]:40000"},
+		{name: "ipv6 wildcard", addr: "[::]:40000", want: "192.168.1.20:40000"},
 		{name: "ipv6 specific", addr: "[2001:db8::30]:40000", want: "[2001:db8::30]:40000"},
 		{name: "ipv6 zone", addr: "[fe80::1%lo]:40000", want: "[fe80::1%lo]:40000"},
 	}
@@ -50,8 +50,8 @@ func TestAdvertisedListenAddrFromFiltersUnsupportedCandidates(t *testing.T) {
 		ipNetForTest("192.168.1.20"),
 	}
 	noZone := func(netip.Addr) (string, bool) { return "", false }
-	if got, want := advertisedListenAddrFromWithZone("[::]:40000", addrs, noZone), "[::]:40000"; got != want {
-		t.Fatalf("got %q, want original wildcard %q", got, want)
+	if got, want := advertisedListenAddrFromWithZone("[::]:40000", addrs, noZone), "192.168.1.20:40000"; got != want {
+		t.Fatalf("got %q, want IPv4 LAN address %q", got, want)
 	}
 	if got, want := advertisedListenAddrFrom("0.0.0.0:40000", addrs), "192.168.1.20:40000"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
@@ -71,6 +71,13 @@ func TestAdvertisedListenAddrFromEmptyHost(t *testing.T) {
 		addrs := []net.Addr{ipNetForTest("fd00::20")}
 		noZone := func(netip.Addr) (string, bool) { return "", false }
 		if got, want := advertisedListenAddrFromWithZone(":40000", addrs, noZone), "[fd00::20]:40000"; got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+	t.Run("ipv4 first", func(t *testing.T) {
+		addrs := []net.Addr{ipNetForTest("fd00::20"), ipNetForTest("192.168.1.20")}
+		noZone := func(netip.Addr) (string, bool) { return "", false }
+		if got, want := advertisedListenAddrFromWithZone(":40000", addrs, noZone), "192.168.1.20:40000"; got != want {
 			t.Fatalf("got %q, want %q", got, want)
 		}
 	})

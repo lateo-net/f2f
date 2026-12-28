@@ -124,7 +124,9 @@ Les commandes `/status`, `/peers`, `/diag`, `/clear`, `/claim` et les commandes 
 2. Clé de session = `HKDF(community_secret, nonces)`
 3. Messages chiffrés en AES-256-GCM
 
-Le serveur ne participe pas au chiffrement P2P. Le cache local `known-peers.enc` ne contient que des indices chiffrés d’endpoints : il ne dispense pas d’une admission fraîche et ne permet aucune reconnexion hors ligne. Les sessions P2P déjà établies peuvent continuer pendant une panne du serveur, mais toute nouvelle session directe exige une liste fraîche et la présence courante du pair.
+Le serveur ne participe pas au chiffrement P2P. Le cache local `known-peers.enc` ne contient que des indices chiffrés d’endpoints : il ne dispense pas d’une admission fraîche et ne permet aucune reconnexion hors ligne. Les sessions P2P déjà établies peuvent continuer pendant une panne du serveur, mais toute nouvelle session directe exige une liste fraîche et la présence courante du pair. Une liste réussie qui omet une seule fois un pair encore connecté ne ferme pas cette session ; la seconde omission consécutive la ferme. Un événement de départ, d’exclusion ou de bannissement la ferme dès sa réception.
+
+Les clients peuvent aussi s’annoncer sur le réseau local, en UDP multicast sur le port 37888 (`239.255.70.70` et `ff02::f2f0`). L’annonce est signée par la clé du pair et ne porte ni secret ni identifiant de communauté. Elle sert seulement d’indice d’adresse, avec l’IPv4 avant l’IPv6. Elle n’inscrit pas le pair et ne remplace pas la liste du serveur. Une source qui n’appartient pas au réseau local est ignorée, et une source qui ne correspond pas à une adresse signée n’est pas composée, sauf adresse link-local.
 
 Les messages CHAT et PM sont envoyés avec un identifiant aléatoire de livraison. Le destinataire les déduplique pendant une heure et accuse réception ; sans accusé, l’expéditeur les renvoie sur le lien direct ou par relais. Un message, et son accusé, ne partent sur un lien direct que si ce lien a été ouvert pour la même communauté. Sinon ils passent par le relais chiffré de cette communauté. Le destinataire range le message dans la communauté de la session. Chaque client conserve au plus 1 024 livraisons en attente et 8 Mio, avec expiration après une heure. Si le cache de déduplication est saturé, une nouvelle livraison est refusée sans accusé plutôt que d’évincer une entrée encore valide. Le relais transporte les enveloppes chiffrées avec le secret de communauté. L’option locale persist_chat_outbox (désactivée par défaut) chiffre la file sur disque avec AES-GCM et une clé dérivée de la clé privée d’identité. Elle restaure les messages à remettre après un redémarrage, pas l’historique des conversations.
 
@@ -204,7 +206,7 @@ Si la connexion directe entre pairs échoue :
 - **Le partage de fichiers est désactivé**.
 - L’UI affiche un avertissement.
 
-Une adresse d’écoute wildcard (`0.0.0.0`, `[::]` ou hôte vide) est remplacée dans la présence par une adresse d’interface locale de la même famille IP (IPv4 ou IPv6), car une adresse wildcard ne peut pas servir de destination TCP. Les adresses IPv6 link-local sont annoncées avec leur zone d’interface.
+Une adresse d’écoute wildcard (`0.0.0.0`, `[::]` ou hôte vide) est remplacée dans la présence par une adresse d’interface locale, car une adresse wildcard ne peut pas servir de destination TCP. `0.0.0.0` reste en IPv4 seulement si l’écoute des deux familles a échoué. Sinon, comme `[::]` et l’hôte vide, le client préfère une adresse IPv4 privée, puis une autre adresse IPv4, puis IPv6. Les adresses IPv6 link-local sont annoncées avec leur zone d’interface. Sur le réseau local, la connexion directe essaie d’abord les indices IPv4.
 
 ## Téléchargement multi-sources
 

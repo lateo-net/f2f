@@ -301,7 +301,7 @@ func (c *Client) pollCommunityForConfig(comm CommunityConfig, server string, gen
 			if admitted {
 				for _, peer := range c.peers[comm.ID] {
 					if peer.PeerID == from {
-						if known := dialEndpointsForPeer(peer); len(known) > 0 {
+						if known := c.peerDialEndpointsLocked(peer); len(known) > 0 {
 							endpoints = known
 						}
 						break

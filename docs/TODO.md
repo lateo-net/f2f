@@ -127,7 +127,7 @@ Légende :
 
 - [ ] **UI client après redémarrage** : détecter un redémarrage du client f2f et forcer un rafraîchissement complet de l’interface, afin de prendre automatiquement en compte les éventuelles modifications de l’interface.
 - [~] Interface déconnectée du client : les échecs répétés de `/state` affichent désormais un bandeau explicite dans une page déjà ouverte, distinct d'un serveur distant injoignable. Une page jamais chargée alors que le client est déjà arrêté reste à traiter par un mécanisme externe à ce serveur local.
-- [~] Support IPv6 complet dans les connexions P2P : la sélection des endpoints, les listeners IPv6 et les zones link-local sont implémentés ; reste à valider les cas sans adresse utilisable et l’intégration de bout en bout.
+- [~] Support IPv6 complet dans les connexions P2P : l’écoute mixte, la priorité IPv4 sur le réseau local, les zones link-local et une découverte locale signée sont implémentés ; reste à valider les cas sans adresse utilisable et l’intégration de bout en bout.
 - [?] **RAG sur bibliothèque(s) de documents locaux (client)** : évaluer une recherche augmentée par récupération sur les documents locaux du client, avec indexation incrémentale, permissions par communauté et absence de fuite du contenu vers le serveur ou le LLM.
 - [?] Packaging (deb, Homebrew, Windows installer, pkg FreeBSD)
 

@@ -465,6 +465,7 @@ func (c *Client) forgetCommunity(id, name string) {
 	delete(c.networkIdxAt, id)
 	delete(c.peers, id)
 	delete(c.knownPeers, id)
+	delete(c.peerMiss, id)
 	delete(c.peerListOK, id)
 	delete(c.chat, id)
 	delete(c.relayMode, id)

@@ -26,3 +26,15 @@ func TestDialEndpointsForPeerPrefersPrivateAndDeduplicates(t *testing.T) {
 		t.Fatalf("empty peer produced endpoints: %v", got)
 	}
 }
+
+// TestDualStackListenAddrRewritesIPv4Wildcard checks the mixed listener bind.
+func TestDualStackListenAddrRewritesIPv4Wildcard(t *testing.T) {
+	got, fallback := dualStackListenAddr("0.0.0.0:40000")
+	if got != "[::]:40000" || !fallback {
+		t.Fatalf("got %q fallback %v", got, fallback)
+	}
+	got, fallback = dualStackListenAddr("192.168.1.20:40000")
+	if got != "192.168.1.20:40000" || fallback {
+		t.Fatalf("specific address changed: %q fallback %v", got, fallback)
+	}
+}

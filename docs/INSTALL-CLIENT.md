@@ -84,6 +84,7 @@ Le navigateur ne parle qu’au client, sur la machine locale. Le client parle au
 | `1337/tcp` | cette machine | Reste local. Ne l’ouvre pas sur le réseau et ne le redirige pas sur la box. |
 | port du serveur | sortie vers le serveur | Autorise la sortie TCP vers l’adresse du serveur : `443` avec un proxy TLS, `8080` si le serveur est joint directement. |
 | port pair-à-pair | cette machine | Autorise l’entrée et la sortie TCP. Les autres membres s’y connectent pour le chat direct et les fichiers. |
+| `37888/udp` | réseau local | Autorise l’entrée et la sortie UDP sur le réseau local seulement. Les clients s’y annoncent pour trouver l’adresse IPv4 ou IPv6 d’un pair voisin. Ne redirige pas ce port sur la box. |
 
 Le port pair-à-pair apparaît dans les logs, ligne `P2P listener`, et dans le bloc `[config]`. Sans plage publiée par le serveur, le système choisit un port supérieur à 1024. Si l’administrateur a fixé `client_ports`, le client écoute dans ces plages : ouvre alors ces ports, pas toute la plage éphémère du système. Les ports inférieurs ou égaux à 1024 sont refusés, même sans plage configurée.
 
@@ -98,7 +99,8 @@ sudo firewall-cmd --reload
 ```
 
 - Sous Windows, autorise `f2f-client` en entrée sur le réseau utilisé. Le port `1337` n’a pas besoin de cette autorisation.
-- Deux clients sur le même réseau local se joignent en général sans redirection, si le pare-feu de chaque machine accepte le port pair-à-pair. Le client essaie d’abord l’endpoint privé, puis `public_endpoint` s’il est configuré.
+- Deux clients sur le même réseau local se joignent en général sans redirection, si le pare-feu de chaque machine accepte le port pair-à-pair TCP et le port `37888/udp`. Une adresse d’écoute générique (`0.0.0.0` ou `[::]`) ouvre les deux familles lorsque IPv6 est disponible, et reste en IPv4 si IPv6 est indisponible. Sur le réseau local, le client essaie d’abord une adresse IPv4, puis IPv6, puis `public_endpoint` s’il est configuré. Un réseau local strictement IPv4 reste donc utilisable.
+- L’annonce locale est signée par la clé du pair. Elle ne contient ni le secret ni l’identifiant de communauté, et elle n’autorise pas à elle seule une nouvelle connexion. L’admission reste la liste fraîche du serveur. Une source hors du réseau local est ignorée.
 - Le serveur conserve séparément l’endpoint privé signé, l’endpoint public signé lorsqu’il existe, et l’IP source observée (l’IP publique lorsque le serveur est exposé sur Internet). Deux machines derrière le même NAT peuvent donc avoir la même IP publique sans être confondues ; le serveur ne déduit pas leur port P2P public de la connexion HTTP.
 - Pour utiliser le fallback public, renseigne `public_endpoint` avec l’adresse et le port réellement redirigés par la box. Sans cette information, le serveur ne peut pas deviner le port public.
 - Si le lien direct reste impossible, le chat et le mur passent par le serveur. Le partage de fichiers reste coupé tant que ce lien manque.
@@ -107,7 +109,7 @@ sudo firewall-cmd --reload
 
 Le client conserve `known-peers.enc`, un cache local chiffré d’indices d’endpoints. Ce fichier ne constitue jamais une liste d’admission : au démarrage, il ne permet pas à lui seul d’ouvrir une connexion. Toute nouvelle session directe, automatique ou manuelle, exige une liste de pairs fraîche reçue du serveur et la présence courante du pair. Les indices chiffrés ne sont utilisés que comme repli après cette admission.
 
-Pendant une panne du serveur, les sessions P2P déjà établies peuvent continuer. Le client ne les ferme pas simplement parce qu’une actualisation ou une sonde a échoué ; il bloque en revanche les nouvelles sessions jusqu’à une liste fraîche. Après un échec de connexion, une nouvelle tentative automatique respecte un délai de backoff de 8 secondes.
+Pendant une panne du serveur, les sessions P2P déjà établies peuvent continuer. Le client ne les ferme pas simplement parce qu’une actualisation ou une sonde a échoué ; il bloque en revanche les nouvelles sessions jusqu’à une liste fraîche. Si une liste réussie omet une seule fois un pair encore connecté, la session directe reste ouverte. La liste suivante, ou un événement de départ, d’exclusion ou de bannissement, la ferme. Après un échec de connexion, une nouvelle tentative automatique respecte un délai de backoff de 8 secondes.
 
 Le schéma complet, avec les ports du serveur, est dans [Installation du serveur](INSTALL-SERVER.md#réseau-et-pare-feu).
 
@@ -134,7 +136,7 @@ Dans `f2f-config.json` :
 - `server_url`
 - `communities` (nom + secret)
 - `shared_dirs`
-- `listen_addr` (écoute pair-à-pair ; le client peut le remplacer par un port des plages publiées par le serveur). Pour IPv6, utilisez `[::]:0` ou une adresse IPv6 spécifique ; le défaut `0.0.0.0:0` reste IPv4 pour compatibilité
+- `listen_addr` (écoute pair-à-pair ; le client peut le remplacer par un port des plages publiées par le serveur). Le défaut `0.0.0.0:0` ouvre aussi IPv6 lorsque cette famille est disponible, et l’adresse annoncée sur le réseau local préfère IPv4. Une adresse précise reste limitée à cette adresse. `[::]:0` demande explicitement les deux familles
 - `public_endpoint` (facultatif ; `hôte public:port` lorsque la box redirige ce port vers la machine)
 
 Les indices de pairs sont stockés séparément dans `known-peers.enc`, chiffrés localement et jamais utilisés comme liste d’admission.

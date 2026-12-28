@@ -34,6 +34,9 @@ func NewClient() (*Client, error) {
 		},
 		peers:                      make(map[string][]PeerView),
 		knownPeers:                 make(map[string]map[string]KnownPeer),
+		lanPeers:                   make(map[string]lanHint),
+		lanRates:                   make(map[string]lanSourceRate),
+		peerMiss:                   make(map[string]map[string]int),
 		peerListOK:                 make(map[string]bool),
 		dialRetryAt:                make(map[string]time.Time),
 		profiles:                   make(map[string]map[string]peerProfile),
@@ -252,6 +255,7 @@ func main() {
 	go c.heartbeatLoop()
 	go c.signalLoop()
 	go c.peerEventLoop()
+	go c.lanDiscoveryLoop()
 	go c.communityItemInitialRefresh()
 	go c.watchSharedDirs()
 	if c.loadIndex() {

@@ -294,6 +294,9 @@ func (c *Client) applyPeerEventsForConfig(comm CommunityConfig, server string, g
 			if c.removeKnownPeerLocked(cid, ev.PeerID) {
 				knownChanged = true
 			}
+			if misses := c.peerMiss[cid]; misses != nil {
+				delete(misses, ev.PeerID)
+			}
 			continue
 		}
 		c.clearRelayModeLocked(ev.PeerID, cid)
@@ -383,6 +386,9 @@ func (c *Client) refreshPeers() {
 		}
 		// Known endpoints are hints only. The fresh server list above is what
 		// authorizes attaching them and opening a new direct connection.
+		// One successful list may omit a peer during a short server gap. The
+		// previous view is kept for that single miss so a live LAN session stays up.
+		views = c.retainRecentPeersLocked(comm.ID, views)
 		for i := range views {
 			views[i].KnownEndpoints = c.knownEndpointsLocked(comm.ID, views[i].PeerID)
 		}
@@ -398,8 +404,8 @@ func (c *Client) refreshPeers() {
 				profileChanged = true
 			}
 		}
-		// A full server list is authoritative: a direct session for a peer
-		// absent from this community must not survive the refresh.
+		// A peer still absent after the grace miss is no longer a member.
+		// A leave, kick, or ban arrives as an offline event and closes at once.
 		for id := range c.conns {
 			if c.linkCommunity[id] == comm.ID && !present[id] {
 				if sec := c.revokeDirectConnLocked(id, comm.ID); sec != nil {
@@ -423,6 +429,53 @@ func (c *Client) refreshPeers() {
 	}
 	c.resumePending()
 	c.reassignStalled()
+}
+
+// peerListMissLimit is how many consecutive successful server lists may omit a
+// peer before the direct session is closed. The first omission can be a short
+// gap on the discovery server; a leave, kick, or ban still closes immediately.
+const peerListMissLimit = 2
+
+// retainRecentPeersLocked keeps a peer missing from one successful list when a
+// direct session for that community is still open. The caller holds c.mu.
+func (c *Client) retainRecentPeersLocked(communityID string, views []PeerView) []PeerView {
+	if c.peerMiss == nil {
+		c.peerMiss = make(map[string]map[string]int)
+	}
+	present := make(map[string]bool, len(views))
+	for _, view := range views {
+		present[view.PeerID] = true
+	}
+	misses := c.peerMiss[communityID]
+	if misses == nil {
+		misses = make(map[string]int)
+		c.peerMiss[communityID] = misses
+	}
+	for id := range misses {
+		if present[id] {
+			delete(misses, id)
+		}
+	}
+	for _, previous := range c.peers[communityID] {
+		if previous.PeerID == "" || present[previous.PeerID] {
+			continue
+		}
+		if c.conns[previous.PeerID] == nil || c.linkCommunity[previous.PeerID] != communityID {
+			delete(misses, previous.PeerID)
+			continue
+		}
+		misses[previous.PeerID]++
+		if misses[previous.PeerID] < peerListMissLimit {
+			views = append(views, previous)
+			present[previous.PeerID] = true
+			continue
+		}
+		delete(misses, previous.PeerID)
+	}
+	if len(misses) == 0 {
+		delete(c.peerMiss, communityID)
+	}
+	return views
 }
 
 // dialEndpointsForPeer returns fresh private/public endpoints first, followed by
@@ -468,7 +521,7 @@ func (c *Client) autoConnectCommunity(cid string) {
 	}
 	for _, peer := range peers {
 		// A stable ID ordering makes exactly one endpoint initiate each connection.
-		endpoints := dialEndpointsForPeer(peer)
+		endpoints := c.peerDialEndpoints(peer)
 		if peer.PeerID == "" || c.identity.ID > peer.PeerID || len(endpoints) == 0 {
 			continue
 		}
@@ -630,7 +683,7 @@ func (c *Client) connectTargetLocked(community, peer string) (connectTarget, boo
 	if !ok || comm.Secret == "" {
 		return connectTarget{}, false
 	}
-	return connectTarget{communityID: cid, peerID: chosen.PeerID, endpoints: dialEndpointsForPeer(chosen), secret: comm.Secret, community: comm}, true
+	return connectTarget{communityID: cid, peerID: chosen.PeerID, endpoints: c.peerDialEndpointsLocked(chosen), secret: comm.Secret, community: comm}, true
 }
 
 // handleConnectUI opens a peer link from the local page.

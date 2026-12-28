@@ -141,7 +141,7 @@ Elle ne restreint pas `listen` et ne doit pas être utilisée pour exposer un se
 
 ### Ports des clients
 
-Par défaut, chaque client choisit son port pair-à-pair. `listen_addr` vaut `0.0.0.0:0` et le système attribue un port libre supérieur à 1024. L’administrateur peut limiter ces ports :
+Par défaut, chaque client choisit son port pair-à-pair. `listen_addr` vaut `0.0.0.0:0` et le système attribue un port libre supérieur à 1024. Cette écoute accepte aussi IPv6 lorsque la famille est disponible ; l’adresse annoncée sur le réseau local préfère IPv4. L’administrateur peut limiter ces ports :
 
 ```json
 "client_ports": ["40000-40100", "41000"]
