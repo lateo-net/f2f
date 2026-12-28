@@ -88,9 +88,11 @@ func (s *Server) ollamaStatus() string {
 }
 
 // readOllamaStatus builds the connector state and optional remote GPU-allocation detail.
+// The endpoint may be a remote proxy or load-balancer: its GPU figures are
+// reported by that service, not measured on the f2f host.
 func (s *Server) readOllamaStatus() string {
 	if s.ollama == nil || !s.ollama.Enabled() {
-		return "Ollama : désactivé"
+		return "Endpoint compatible Ollama : désactivé"
 	}
 	state := "disponible"
 	if s.ollama.LastError() != "" {
@@ -98,7 +100,7 @@ func (s *Server) readOllamaStatus() string {
 	} else if !s.ollama.Up() {
 		state = "en attente de vérification"
 	}
-	lines := []string{"Ollama : " + state, "Modèle standard : " + s.ollama.Model}
+	lines := []string{"Endpoint compatible Ollama : " + state, "Modèle standard : " + s.ollama.Model}
 	if s.ollamaExpert != nil && s.ollamaExpert.Enabled() {
 		lines = append(lines, "Modèle expert : "+s.ollamaExpert.Model)
 	}
@@ -120,7 +122,7 @@ func (s *Server) readOllamaStatus() string {
 			case used == 0:
 				detail = fmt.Sprintf("aucune allocation VRAM déclarée (%d modèle(s))", models)
 			default:
-				detail = fmt.Sprintf("%s alloués à %d modèle(s), selon Ollama", formatRAM(used), models)
+				detail = fmt.Sprintf("%s alloués à %d modèle(s), selon l'endpoint compatible Ollama", formatRAM(used), models)
 			}
 		}
 		lines = append(lines, "Mémoire GPU des modèles : "+detail)

@@ -106,7 +106,7 @@ func SendPresence(serverURL, communityID, endpoint, publicEndpoint, name string,
 		return PresenceReply{}, ErrCommunityMigration
 	}
 	if resp.StatusCode != http.StatusNoContent {
-		return PresenceReply{}, fmt.Errorf("presence failed: %s", resp.Status)
+		return PresenceReply{}, newHTTPStatusErrorFromResponse(resp, fmt.Errorf("presence failed: %s", resp.Status))
 	}
 	var out PresenceReply
 	out.Version = strings.TrimSpace(resp.Header.Get(version.Header))

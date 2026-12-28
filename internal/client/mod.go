@@ -36,7 +36,7 @@ func Moderate(serverURL, communityID, action, target string, id *protocol.PeerId
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("mod failed: %s", resp.Status)
+		return newHTTPStatusErrorFromResponse(resp, fmt.Errorf("mod failed: %s", resp.Status))
 	}
 	return nil
 }
@@ -78,7 +78,7 @@ func postSigned(url, communityID, payload string, id *protocol.PeerIdentity) err
 		if text == "" {
 			text = resp.Status
 		}
-		return fmt.Errorf("%s", text)
+		return newHTTPStatusErrorFromResponse(resp, fmt.Errorf("%s", text))
 	}
 	return nil
 }
@@ -108,7 +108,7 @@ func GetRole(serverURL, communityID string, id *protocol.PeerIdentity, community
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("role failed: %s", resp.Status)
+		return "", newHTTPStatusErrorFromResponse(resp, fmt.Errorf("role failed: %s", resp.Status))
 	}
 	var out struct {
 		Role string `json:"role"`

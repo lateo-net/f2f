@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"f2f/internal/client"
 	"f2f/internal/files"
 	"f2f/internal/protocol"
 	"f2f/internal/session"
@@ -32,7 +33,10 @@ type SharedDir struct {
 const serverHTTPTimeout = 16 * time.Second
 
 // httpClient is used for all server calls. Timeout avoids hanging the UI.
-var httpClient = &http.Client{Timeout: 32 * time.Second}
+var httpClient = &http.Client{
+	Timeout:   32 * time.Second,
+	Transport: client.WrapCommunityTransport(http.DefaultTransport),
+}
 
 // maxBotStreamPreview bounds repeated cumulative snapshots sent to the browser.
 const maxBotStreamPreview = 16 << 10
@@ -68,6 +72,7 @@ type Config struct {
 	Language          string            `json:"language"`
 	TemplateID        string            `json:"template_id"`
 	Nickname          string            `json:"nickname,omitempty"`
+	Description       string            `json:"description,omitempty"`
 	IndexPaused       bool              `json:"index_paused,omitempty"`
 	GitRemote         string            `json:"git_remote,omitempty"`
 	GitBranch         string            `json:"git_branch,omitempty"`
@@ -146,92 +151,105 @@ type Client struct {
 	downloadPathSalt string
 	// downloadPathSeq gives each single-source partial file a distinct local
 	// name. Multi-source rows share their generated group identifier instead.
-	downloadPathSeq  uint64
-	searchResults    map[string][]SearchHit
-	networkIdx       map[string][]networkFile // community id -> names from the server index
-	networkIdxAt     map[string]time.Time
-	chatOutbox       []ChatDelivery
-	seenDeliveries   map[string]time.Time
-	outboxSaveMu     sync.Mutex
-	indexPushMu      sync.Mutex             // serializes the record of what was last uploaded
-	indexPostLocks   map[string]*sync.Mutex // one in-flight POST per community
-	indexPostSeq     map[string]uint64      // newest scheduled POST for each community
-	indexRefreshAt   map[string]time.Time   // server/generation/community|kind -> last requested upload
-	wallAnnounced    map[string]string      // community -> wall revision last seen on presence
-	wallSynced       map[string]string      // community -> revision of the last successful download
-	sawWallRev       bool                   // presence carried a wall revision
-	signalWait       map[string]bool        // community -> server has a signal queued
-	signalBusy       map[string]bool        // community -> a signal read is already running
-	sawSignalHint    bool                   // presence carried the signal flag
-	searchStatus     string
-	searchQuery      string
-	searchKind       string
-	searchGeneration uint64 // invalidates local and asynchronous results from an older search
+	downloadPathSeq        uint64
+	searchResults          map[string][]SearchHit
+	networkIdx             map[string][]networkFile // community id -> names from the server index
+	networkIdxAt           map[string]time.Time
+	chatOutbox             []ChatDelivery
+	seenDeliveries         map[string]time.Time
+	outboxSaveMu           sync.Mutex
+	indexPushMu            sync.Mutex             // serializes the record of what was last uploaded
+	indexPostLocks         map[string]*sync.Mutex // one in-flight POST per community
+	indexPostSeq           map[string]uint64      // newest scheduled POST for each community
+	indexPostPaceMu        sync.Mutex             // serializes index POSTs and spaces them across communities
+	indexPostLast          map[string]time.Time   // last POST start per server, guarded by indexPostPaceMu
+	indexPostCommunityLast map[string]time.Time   // last POST per server/community, guarded by indexPostPaceMu
+	indexPostLimited       map[string]bool        // communities waiting for a paced retry after 429
+	indexRefreshAt         map[string]time.Time   // server/generation/community|kind -> last requested upload
+	wallAnnounced          map[string]string      // community -> wall revision last seen on presence
+	wallSynced             map[string]string      // community -> revision of the last successful download
+	sawWallRev             bool                   // presence carried a wall revision
+	signalWait             map[string]bool        // community -> server has a signal queued
+	signalBusy             map[string]bool        // community -> a signal read is already running
+	sawSignalHint          bool                   // presence carried the signal flag
+	searchStatus           string
+	searchQuery            string
+	searchKind             string
+	searchGeneration       uint64 // invalidates local and asynchronous results from an older search
 	// searchPeerGeneration records which UI generation asked each direct peer
 	// for results. A late response from an older request is not accepted.
-	searchPeerGeneration map[string]uint64
-	searchUntil          time.Time
-	searchSeen           map[string]time.Time
-	lastUISearch         time.Time
-	lastGitUpdate        time.Time
-	lastGitCheck         time.Time
-	gitCheckNote         string
-	gitCheckStatus       string
-	gitInstallAt         time.Time
-	gitInstallRetry      bool
-	gitAutoWake          chan struct{}
-	peerScores           map[string]int64
-	rateGlobal           *rate.Limiter
-	rateGlobalBps        int64 // byte rate of rateGlobal; rebuilt when the cap changes
-	ratePerPeer          map[string]*rate.Limiter
-	ln                   net.Listener
-	listenMu             sync.Mutex          // serializes the peer listener bind and a later rebind
-	clientPorts          protocol.PortRanges // empty: the server has not restricted peer ports
-	peerEventsHold       bool                // server keeps GET /v1/peer-events open; false until /v1/info says so
-	pm                   map[string][]ChatMsg
-	serverOK             bool
-	serverDetail         string
-	serverChecked        time.Time
-	serverLink           string // server address of the last /v1/info probe, for the link log
-	serverLatency        time.Duration
-	reviewReported       bool
-	ollamaOn             bool // server has an Ollama-compatible endpoint configured
-	ollamaUp             bool // that endpoint has answered
-	ollamaExpert         bool // server administrator configured an optional expert profile
-	moderator            bool
-	creatorOf            map[string]bool
-	modPolicy            map[string]communityPolicy
-	wallModOnly          map[string]bool     // community -> members cannot publish
-	wallBanned           map[string]bool     // community -> this client cannot publish
-	wallBannedPeers      map[string][]string // community -> peers whose posting privilege is revoked
-	wallAuthor           map[string]string   // community -> moderator peer id
-	filterWords          bool                // server default for chat word lists; true until /v1/info says otherwise
-	wordFilter           map[string]string   // community -> explicit "on" or "off"; absent follows filterWords
-	hookOn               map[string]bool     // last pull: the server still has a workflow address
-	hookPulling          atomic.Bool
-	indexMemory          string
-	indexMemoryPct       int
+	searchPeerGeneration   map[string]uint64
+	searchUntil            time.Time
+	searchSeen             map[string]time.Time
+	lastUISearch           time.Time
+	lastGitUpdate          time.Time
+	lastGitCheck           time.Time
+	gitCheckNote           string
+	gitCheckStatus         string
+	gitInstallAt           time.Time
+	gitInstallRetry        bool
+	gitAutoWake            chan struct{}
+	peerScores             map[string]int64
+	rateGlobal             *rate.Limiter
+	rateGlobalBps          int64 // byte rate of rateGlobal; rebuilt when the cap changes
+	ratePerPeer            map[string]*rate.Limiter
+	ln                     net.Listener
+	listenMu               sync.Mutex          // serializes the peer listener bind and a later rebind
+	clientPorts            protocol.PortRanges // empty: the server has not restricted peer ports
+	peerEventsHold         bool                // server keeps GET /v1/peer-events open; false until /v1/info says so
+	pm                     map[string][]ChatMsg
+	serverOK               bool
+	serverHTTPStatus       int // last HTTP error status, distinct from a network failure
+	serverInfoMu           sync.Mutex
+	serverInfoKey          serverInfoCacheKey
+	serverInfoAt           time.Time
+	serverInfoCached       serverInfoResult
+	serverInfoErr          error
+	serverInfoValid        bool
+	communityItemsDisabled bool
+	serverDetail           string
+	serverChecked          time.Time
+	serverLink             string // server address of the last /v1/info probe, for the link log
+	serverLatency          time.Duration
+	reviewReported         bool
+	ollamaOn               bool // server has an Ollama-compatible endpoint configured
+	ollamaUp               bool // that endpoint has answered
+	ollamaExpert           bool // server administrator configured an optional expert profile
+	moderator              bool
+	creatorOf              map[string]bool
+	modPolicy              map[string]communityPolicy
+	wallModOnly            map[string]bool     // community -> members cannot publish
+	wallBanned             map[string]bool     // community -> this client cannot publish
+	wallBannedPeers        map[string][]string // community -> peers whose posting privilege is revoked
+	wallAuthor             map[string]string   // community -> moderator peer id
+	filterWords            bool                // server default for chat word lists; true until /v1/info says otherwise
+	wordFilter             map[string]string   // community -> explicit "on" or "off"; absent follows filterWords
+	hookOn                 map[string]bool     // last pull: the server still has a workflow address
+	hookPulling            atomic.Bool
+	indexMemory            string
+	indexMemoryPct         int
 	// indexIncomplete is true when the current in-memory index is not known to
 	// be a complete, validated snapshot. Publication fails closed until a full
 	// or incremental pass completes successfully.
-	indexIncomplete bool
-	indexPassMu     sync.Mutex // serializes full and incremental index passes
-	indexJobs       int
-	indexStarted    time.Time
-	indexPaused     atomic.Bool
-	wallLoading     map[string]bool
-	wallRev         map[string]uint64   // local edits since the process started
-	wallAck         map[string]uint64   // revision last confirmed by a server exchange
-	wallUp          map[string]bool     // last finished exchange succeeded
-	wallSeen        map[string]bool     // an exchange has finished at least once
-	wallPushN       map[string]int      // uploads still in flight
-	wallSentRev     map[string]uint64   // revision of the last accepted upload
-	wallSentSum     map[string][32]byte // ciphertext hash of that upload
-	wallHasOlder    map[string]bool     // community -> messages exist before the ones shown
-	wallSum         map[string][32]byte // last downloaded tip hash, so an unchanged wall stays quiet
-	wallTip         map[string]string   // community -> chain tip the next append must name
-	wallQueue       map[string][]wallJob
-	wallReports     map[string][]wallReport // community -> newest reports first; local only
+	indexIncomplete  bool
+	indexPassMu      sync.Mutex // serializes full and incremental index passes
+	indexJobs        int
+	indexStarted     time.Time
+	indexPaused      atomic.Bool
+	indexFullPending atomic.Bool // one requested full pass is running or waiting
+	wallLoading      map[string]bool
+	wallRev          map[string]uint64   // local edits since the process started
+	wallAck          map[string]uint64   // revision last confirmed by a server exchange
+	wallUp           map[string]bool     // last finished exchange succeeded
+	wallSeen         map[string]bool     // an exchange has finished at least once
+	wallPushN        map[string]int      // uploads still in flight
+	wallSentRev      map[string]uint64   // revision of the last accepted upload
+	wallSentSum      map[string][32]byte // ciphertext hash of that upload
+	wallHasOlder     map[string]bool     // community -> messages exist before the ones shown
+	wallSum          map[string][32]byte // last downloaded tip hash, so an unchanged wall stays quiet
+	wallTip          map[string]string   // community -> chain tip the next append must name
+	wallQueue        map[string][]wallJob
+	wallReports      map[string][]wallReport // community -> newest reports first; local only
 	// Community items are decrypted only in this client. The server returns
 	// ciphertext and metadata; archives have a separate loaded flag so a normal
 	// refresh never fetches them.

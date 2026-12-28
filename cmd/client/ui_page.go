@@ -28,7 +28,7 @@ h1 { margin-bottom: .2rem; }
 .topbar-user:not(:has(button:not([hidden]))),
 .topbar-admin:not(:has(button:not([hidden]))) { display: none; }
 .topbar-admin:has(button:not([hidden])) { margin-right: .75rem; }
-#terms-open, #reports-open { flex: none; margin: 0; }
+#terms-open, #reports-open, #docs-link { flex: none; margin: 0; }
 #terms-box, #reports-box { position: fixed; inset: 0; z-index: 90; background: rgba(28, 28, 28, .45); display: flex; align-items: center; justify-content: center; padding: 1rem; }
 .terms-card { background: #fff; color: #1c1c1c; width: min(100%, 40rem); max-height: min(80vh, 36rem); overflow: auto; border-radius: 10px; padding: 1rem 1.1rem; box-sizing: border-box; }
 /* The report list scrolls. The cross stays in the header, so closing does not
@@ -85,9 +85,6 @@ button.info { position: relative; width: 1.25rem; height: 1.25rem; padding: 0; m
 nav.tabs { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .35rem; }
 nav.tabs button { background: #e6e8ec; color: #1c1c1c; border: 1px solid #d0d4dc; border-radius: 999px; padding: .45rem .9rem; cursor: pointer; }
 nav.tabs button[aria-selected="true"] { background: #0b57d0; color: white; border-color: #0b57d0; }
-/* Documentation is a quiet link, not an application tab. */
-.docs-link { position: fixed; right: 1rem; bottom: 1rem; z-index: 20; color: #555; font-size: .8rem; text-decoration: none; opacity: .75; }
-.docs-link:hover, .docs-link:focus { text-decoration: underline; opacity: 1; }
 section.card { background: white; border: 1px solid #e1e4ea; border-radius: 10px; padding: 1rem 1.1rem; margin: 0 0 .9rem; }
 label { display: block; margin: .35rem 0; }
 .template-choice { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem; }
@@ -214,6 +211,8 @@ button.copy-code { position: absolute; top: .3rem; right: .3rem; }
 .poll-options { width: 100%; min-height: 4.5rem; resize: vertical; font: inherit; box-sizing: border-box; }
 .community-composer .composer { border-top: 0; padding: 0; }
 .idea-title-input { width: 100%; box-sizing: border-box; }
+#description { width: 100%; box-sizing: border-box; resize: vertical; }
+.profile-description { display: block; white-space: pre-wrap; word-break: break-word; }
 .poll-title { margin: .15rem 0 .6rem; font-size: 1.15rem; line-height: 1.3; }
 .poll-options-list { list-style: none; padding: 0; margin: .35rem 0 .55rem; display: grid; gap: .35rem; }
 .poll-options-list .poll-option { display: block; width: 100%; text-align: left; }
@@ -321,6 +320,7 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
 <div class="topbar-admin"></div>
 <div class="topbar-user">
 <button type="button" class="ghost" id="reports-open" hidden data-t="reports_open" data-tip-key="reports_help"></button>
+<button type="button" class="ghost" id="docs-link" data-t="tab_docs"></button>
 <button type="button" class="ghost" id="terms-open" hidden data-t="terms_open" data-tip-key="terms_help"></button>
 </div>
 </div>
@@ -472,6 +472,11 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
         <button type="button" class="info" data-tip-key="share_folder_help">i</button>
       </div>
       <p id="share-status" class="help"></p>
+      <div class="row">
+        <button type="button" class="ghost" id="reindex-all" data-t="reindex_all"></button>
+        <button type="button" class="info" data-tip-key="reindex_help">i</button>
+      </div>
+      <p id="reindex-status" class="help"></p>
       <ul id="shared-list" class="plain"></ul>
     </div>
   </details>
@@ -499,6 +504,11 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
       <form id="form-nick" class="row">
         <label><span data-t="nickname"></span> <button type="button" class="info" data-tip-key="nickname_help">i</button></label>
         <input id="nick" name="nick" maxlength="32" data-ph="nickname_placeholder" style="width:min(100%,240px)">
+        <button data-t="save"></button>
+      </form>
+      <form id="form-description" class="row">
+        <label><span data-t="description"></span> <button type="button" class="info" data-tip-key="description_help">i</button></label>
+        <textarea id="description" name="description" rows="3" maxlength="512" data-ph="description_placeholder"></textarea>
         <button data-t="save"></button>
       </form>
       <form id="form-avatar" class="row">
@@ -598,45 +608,51 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
 </section>
 
 <section id="panel-wall" class="panel" hidden>
-  <section class="card">
-    <h2><span data-t="tab_wall"></span> <span id="wall-sync" class="wall-sync" role="img" hidden></span> <button type="button" class="info" data-tip-key="wall_help">i</button> <button type="button" class="info" id="wall-compose-help" data-tip-key="wall_compose_help">i</button></h2>
+  <section class="card wall-content">
+    <h2><span data-t="tab_wall"></span> <span id="wall-sync" class="wall-sync" role="img" hidden></span> <button type="button" class="info" data-tip-key="wall_help">i</button></h2>
     <p id="wall-empty" class="help" hidden></p>
     <p id="wall-locked" class="help" hidden></p>
     <p id="wall-loading" class="banner wait" hidden></p>
     <div class="msgs" id="wall-messages"></div>
-    <form class="composer wall-composer" id="form-wall" autocomplete="off">
-      <div class="fmtbar" id="wall-fmt">
-        <button type="button" class="ghost" data-fmt="bold" data-tip-key="fmt_bold"><strong>B</strong></button>
-        <button type="button" class="ghost" data-fmt="italic" data-tip-key="fmt_italic"><em>I</em></button>
-        <button type="button" class="ghost" data-fmt="underline" data-tip-key="fmt_underline"><u>U</u></button>
-        <button type="button" class="ghost" data-fmt="strike" data-tip-key="fmt_strike"><s>S</s></button>
-        <button type="button" class="ghost" data-fmt="code" data-tip-key="fmt_code">&lt;&gt;</button>
-        <button type="button" class="ghost" data-fmt="codeblock" data-tip-key="fmt_codeblock">{ }</button>
-        <button type="button" class="ghost" data-fmt="quote" data-tip-key="fmt_quote">«»</button>
-        <button type="button" class="ghost" data-fmt="list" data-tip-key="fmt_list">•</button>
-        <button type="button" class="ghost" data-fmt="table" data-tip-key="fmt_table">▦</button>
-        <button type="button" class="ghost" data-fmt="link" data-tip-key="fmt_link">URL</button>
-        <button type="button" class="ghost" data-fmt="spoiler" data-tip-key="fmt_spoiler">██</button>
-        <button type="button" class="ghost emoji-open" data-emoji-for="wall" data-tip-key="emoji_help">☺</button>
-      </div>
-      <textarea class="composer-text" rows="5" autocomplete="off" data-ph="message_placeholder"></textarea>
-      <div id="wall-preview" class="preview" hidden></div>
-      <div class="attach">
-        <img id="wall-image-preview" class="msg-img" alt="" hidden>
-        <span id="wall-image-note" class="meta"></span>
-        <button type="button" class="ghost" id="wall-image-clear" data-t="remove_image" hidden></button>
-      </div>
-      <div class="row">
-        <button type="button" class="ghost" id="wall-image" data-t="add_image"></button>
-        <button type="button" class="info" data-tip-key="image_help">i</button>
-        <button data-t="send"></button>
-        <span class="meta" data-t="wall_enter_hint"></span>
-      </div>
-      <p class="bot-wait" id="wall-wait" hidden><span class="spin"></span><span data-t="wall_reviewing"></span></p>
-    </form>
-    <input type="file" id="wall-file" accept="image/jpeg,image/png" hidden>
     <button type="button" class="ghost" id="wall-older" data-t="older" hidden></button>
   </section>
+  <details id="wall-composer-section" class="dropdown community-composer" open>
+    <summary data-t="wall_composer_title"></summary>
+    <div class="dropdown-body">
+      <form class="composer wall-composer" id="form-wall" autocomplete="off">
+        <div class="fmtbar" id="wall-fmt">
+          <button type="button" class="ghost" data-fmt="bold" data-tip-key="fmt_bold"><strong>B</strong></button>
+          <button type="button" class="ghost" data-fmt="italic" data-tip-key="fmt_italic"><em>I</em></button>
+          <button type="button" class="ghost" data-fmt="underline" data-tip-key="fmt_underline"><u>U</u></button>
+          <button type="button" class="ghost" data-fmt="strike" data-tip-key="fmt_strike"><s>S</s></button>
+          <button type="button" class="ghost" data-fmt="code" data-tip-key="fmt_code">&lt;&gt;</button>
+          <button type="button" class="ghost" data-fmt="codeblock" data-tip-key="fmt_codeblock">{ }</button>
+          <button type="button" class="ghost" data-fmt="quote" data-tip-key="fmt_quote">«»</button>
+          <button type="button" class="ghost" data-fmt="list" data-tip-key="fmt_list">•</button>
+          <button type="button" class="ghost" data-fmt="table" data-tip-key="fmt_table">▦</button>
+          <button type="button" class="ghost" data-fmt="link" data-tip-key="fmt_link">URL</button>
+          <button type="button" class="ghost" data-fmt="spoiler" data-tip-key="fmt_spoiler">██</button>
+          <button type="button" class="ghost emoji-open" data-emoji-for="wall" data-tip-key="emoji_help">☺</button>
+        </div>
+        <textarea class="composer-text" rows="5" autocomplete="off" data-ph="message_placeholder"></textarea>
+        <div id="wall-preview" class="preview" hidden></div>
+        <div class="attach">
+          <img id="wall-image-preview" class="msg-img" alt="" hidden>
+          <span id="wall-image-note" class="meta"></span>
+          <button type="button" class="ghost" id="wall-image-clear" data-t="remove_image" hidden></button>
+        </div>
+        <div class="row">
+          <button type="button" class="ghost" id="wall-image" data-t="add_image"></button>
+          <button type="button" class="info" id="wall-compose-help" data-tip-key="wall_compose_help">i</button>
+          <button type="button" class="info" data-tip-key="image_help">i</button>
+          <button data-t="send"></button>
+          <span class="meta" data-t="wall_enter_hint"></span>
+        </div>
+        <p class="bot-wait" id="wall-wait" hidden><span class="spin"></span><span data-t="wall_reviewing"></span></p>
+      </form>
+      <input type="file" id="wall-file" accept="image/jpeg,image/png" hidden>
+    </div>
+  </details>
 </section>
 
 <section id="panel-polls" class="panel" hidden>
@@ -736,8 +752,6 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
     <article id="docs-body" class="doc"></article>
   </section>
 </section>
-
-<a id="docs-link" class="docs-link" href="#docs" data-t="tab_docs"></a>
 
 <div id="emoji-pop" hidden></div>
 <div id="cmd-pop" hidden></div>
@@ -930,7 +944,13 @@ function currentCommunity() {
   var sel = document.getElementById('ctx-community');
   return sel ? sel.value : '';
 }
+function communityItemsEnabled() {
+  return !state || state.community_items_enabled !== false;
+}
 function showTab(name) {
+  if ((name === 'polls' || name === 'ideas') && !communityItemsEnabled()) {
+    name = 'wall';
+  }
   tab = name;
   location.hash = name;
   tabs.forEach(function (id) {
@@ -948,7 +968,7 @@ function showTab(name) {
   fitChatPanels();
   if (name === 'settings' && !browsePath) loadBrowse('');
   if (name === 'docs') loadDocs();
-  if ((name === 'polls' || name === 'ideas') && currentCommunity()) {
+  if ((name === 'polls' || name === 'ideas') && currentCommunity() && communityItemsEnabled()) {
     postJSON('/community-items-refresh', {community: currentCommunity()}).then(function () { tick(); }).catch(function (e) { notice(e.message); });
   }
 }
@@ -1031,7 +1051,16 @@ function paintBanner() {
   var label = T.checking_server;
   var tip = '';
   var cls = 'banner wait';
-  if (state && state.server_checked) {
+  var httpStatus = state ? Number(state.server_http_status) || 0 : 0;
+  if (httpStatus === 429) {
+    cls = 'banner wait';
+    label = T.server_rate_limited || label;
+    tip = T.server_rate_limited_help || '';
+  } else if (httpStatus) {
+    cls = 'banner bad';
+    label = String(T.server_http_error || 'Server HTTP error').replace('{status}', String(httpStatus));
+    tip = String(T.server_http_error_help || '').replace('{status}', String(httpStatus));
+  } else if (state && state.server_checked) {
     if (state.server_ok) {
       cls = 'banner ok';
       label = T.server_ok;
@@ -1075,6 +1104,10 @@ function profileOf(id, community) {
   if (!state || !state.profiles || !community) return null;
   var byPeer = state.profiles[community] || {};
   return byPeer[id] || null;
+}
+function profileDescription(id, community) {
+  var prof = profileOf(id, community);
+  return prof && prof.description ? prof.description : '';
 }
 function authorName(id, stored, community) {
   if (!state) return short(id);
@@ -1934,13 +1967,15 @@ function peopleHTML(list, selected, showModelToggle) {
   online.forEach(function (p) {
     var id = esc(p.peer_id);
     var label = p.name || short(p.peer_id);
-    h += '<div class="person' + (selected === p.peer_id ? ' active' : '') + '" data-peer="' + id + '"><button type="button" class="pick" data-peer="' + id + '">' + avatarMarkup(p.peer_id) + '<span><strong>' + esc(label) + '</strong><small>' + esc(p.endpoint || '') + (p.relay ? ' · ' + esc(T.relay_badge) : '') + '</small></span></button></div>';
+    var description = profileDescription(p.peer_id, currentCommunity());
+    h += '<div class="person' + (selected === p.peer_id ? ' active' : '') + '" data-peer="' + id + '"><button type="button" class="pick" data-peer="' + id + '">' + avatarMarkup(p.peer_id) + '<span><strong>' + esc(label) + '</strong><small>' + esc(p.endpoint || '') + (p.relay ? ' · ' + esc(T.relay_badge) : '') + '</small>' + (description ? '<small class="profile-description">' + esc(description) + '</small>' : '') + '</span></button></div>';
   });
   if (offline.length) {
     h += '<h3>' + esc(T.known_peers) + '</h3>';
     offline.forEach(function (p) {
       var offLabel = p.name || short(p.peer_id);
-      h += '<div class="person known">' + avatarMarkup(p.peer_id) + '<strong>' + esc(offLabel) + '</strong><small>' + esc(p.endpoint || '') + '</small><button type="button" class="ghost" data-act="connect" data-peer="' + esc(p.peer_id) + '">' + esc(T.connect_peer) + '</button></div>';
+      var description = profileDescription(p.peer_id, currentCommunity());
+      h += '<div class="person known">' + avatarMarkup(p.peer_id) + '<strong>' + esc(offLabel) + '</strong><small>' + esc(p.endpoint || '') + '</small>' + (description ? '<small class="profile-description">' + esc(description) + '</small>' : '') + '<button type="button" class="ghost" data-act="connect" data-peer="' + esc(p.peer_id) + '">' + esc(T.connect_peer) + '</button></div>';
     });
   }
   return h;
@@ -1976,6 +2011,8 @@ function paintChats() {
   var banned = !none && wallBanned();
   var locked = !none && wallLocked();
   document.getElementById('form-wall').hidden = none || locked || banned;
+  var wallComposerSection = document.getElementById('wall-composer-section');
+  if (wallComposerSection) wallComposerSection.hidden = none || locked || banned;
   var composeHelp = document.getElementById('wall-compose-help');
   if (composeHelp) composeHelp.hidden = locked || banned;
   var lockEl = document.getElementById('wall-locked');
@@ -2402,6 +2439,8 @@ function paintSettings() {
   if (persistChatOutbox && persistChatOutbox.dataset.hold !== '1' && document.activeElement !== persistChatOutbox) persistChatOutbox.checked = !!state.persist_chat_outbox;
   var nick = document.getElementById('nick');
   if (nick && document.activeElement !== nick) nick.value = state.nickname || '';
+  var description = document.getElementById('description');
+  if (description && document.activeElement !== description && description.dataset.hold !== '1') description.value = state.description || '';
   var gitRemote = document.getElementById('git-remote');
   if (gitRemote && document.activeElement !== gitRemote) gitRemote.value = state.git_remote || '';
   var gitBranch = document.getElementById('git-branch');
@@ -2489,9 +2528,11 @@ function paintIndex() {
   var el = document.getElementById('index-status');
   var textEl = document.getElementById('index-status-text');
   var btn = document.getElementById('index-pause');
+  var reindexBtn = document.getElementById('reindex-all');
   if (!el || !textEl || !btn) return;
   var paused = !!(state && state.index_paused);
   var running = !!(state && state.indexing);
+  if (reindexBtn) reindexBtn.disabled = paused || running || !!(state && state.index_full_pending);
   if (!paused && !running) {
     el.hidden = true;
     return;
@@ -2861,6 +2902,14 @@ function communityItemReportsHTML(rows, kind) {
 // paintCommunityItems paints active counts in the tabs and keeps archive views
 // separate. A normal state refresh never changes the archive visibility flag.
 function paintCommunityItems() {
+  if (!communityItemsEnabled()) {
+    document.querySelectorAll('[data-tab="polls"],[data-tab="ideas"]').forEach(function (btn) { btn.hidden = true; });
+    document.getElementById('panel-polls').hidden = true;
+    document.getElementById('panel-ideas').hidden = true;
+    if (tab === 'polls' || tab === 'ideas') showTab('wall');
+    return;
+  }
+  document.querySelectorAll('[data-tab="polls"],[data-tab="ideas"]').forEach(function (btn) { btn.hidden = false; });
   var cid = currentCommunity();
   if (communityItemArchiveCommunity !== cid) {
     communityItemArchiveCommunity = cid;
@@ -3002,8 +3051,7 @@ async function loadBrowse(path) {
 document.querySelectorAll('[data-tab]').forEach(function (btn) {
   btn.addEventListener('click', function () { showTab(btn.dataset.tab); });
 });
-document.getElementById('docs-link').addEventListener('click', function (ev) {
-  ev.preventDefault();
+document.getElementById('docs-link').addEventListener('click', function () {
   showTab('docs');
 });
 document.getElementById('panel-settings').addEventListener('click', function (ev) {
@@ -3464,9 +3512,42 @@ document.getElementById('form-nick').addEventListener('submit', function (ev) {
   ev.preventDefault();
   postJSON('/nickname', {name: field(ev.target, 'nick')}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { notice(e.message); });
 });
+document.getElementById('form-description').addEventListener('submit', function (ev) {
+  ev.preventDefault();
+  var area = ev.target.elements.namedItem('description');
+  area.dataset.hold = '1';
+  postJSON('/description', {description: area.value}).then(function () {
+    area.dataset.hold = '';
+    notice(T.saved, 'ok');
+    tick();
+  }).catch(function (e) {
+    area.dataset.hold = '';
+    notice(e.message);
+  });
+});
 document.getElementById('index-pause').addEventListener('click', function () {
   var pause = this.dataset.pause === '1';
   postJSON('/index-pause', {pause: pause}).then(function () { tick(); }).catch(function (e) { notice(e.message); });
+});
+document.getElementById('reindex-all').addEventListener('click', function () {
+  if (!window.confirm(T.reindex_all_confirm || '')) return;
+  var button = this;
+  var status = document.getElementById('reindex-status');
+  button.disabled = true;
+  postJSON('/reindex', {confirm: true}).then(function () {
+    status.textContent = T.reindex_started || '';
+    tick();
+  }).catch(function (e) {
+    var key = String(e.message || '').replace(/\s+$/, '');
+    var messages = {
+      confirm: T.reindex_confirm_required,
+      paused: T.reindex_paused,
+      'no-shares': T.reindex_no_shares,
+      busy: T.reindex_busy
+    };
+    status.textContent = messages[key] || e.message;
+    button.disabled = false;
+  });
 });
 document.getElementById('persist-chat-outbox').addEventListener('change', function () {
   var box = this;
@@ -3553,7 +3634,7 @@ function slashChoices(prefix) {
     all.push(['/kick', 'cmd_kick']);
     all.push(['/ban', 'cmd_ban']);
     all.push(['/unban', 'cmd_unban']);
-    all.push(['/transfer', 'cmd_transfer']);
+    all.push(['/abdicate', 'cmd_abdicate']);
     all.push(['/info part', 'cmd_info_part']);
     all.push(['/info mem', 'cmd_info_mem']);
     all.push(['/info gpu', 'cmd_info_gpu']);
@@ -3573,13 +3654,13 @@ function isBotCommand(text) {
   if (t === 'help' || t === '/help' || t === '/peers' || t === '/status' || t === '/diag' || t === '/clear') return true;
   if (t === '/info' || t.indexOf('/info ') === 0) return true;
   if (t === '/claim' || t.indexOf('/claim ') === 0) return true;
-  return /^\/(mute|unmute|silence|kick|ban|unban|transfer)(\s|$)/.test(t);
+  return /^\/(mute|unmute|silence|kick|ban|unban|abdicate)(\s|$)/.test(t);
 }
 // peerActionCommand identifies a mute or moderation command and its target text.
 function peerActionCommand(message) {
   var parts = String(message || '').trim().split(/\s+/);
   var action = (parts[0] || '').slice(1).toLowerCase();
-  if (['mute', 'unmute', 'silence', 'kick', 'ban', 'unban', 'transfer'].indexOf(action) < 0) return null;
+  if (['mute', 'unmute', 'silence', 'kick', 'ban', 'unban', 'abdicate'].indexOf(action) < 0) return null;
   return {action: action, target: parts.slice(1).join(' ')};
 }
 // botBusy stays on this page until POST /bot settles. The 2s poll must not
@@ -3609,7 +3690,7 @@ function sendChat(which, form) {
   var text = messageWithImage(which, raw);
   if (!String(text || '').trim()) { keepComposerFocus(field); return; }
   var modCommand = peerActionCommand(raw);
-  if (modCommand && modCommand.target && moderatorHere() && ['silence', 'kick', 'ban', 'unban', 'transfer'].indexOf(modCommand.action) >= 0) {
+  if (modCommand && modCommand.target && moderatorHere() && ['silence', 'kick', 'ban', 'unban', 'abdicate'].indexOf(modCommand.action) >= 0) {
     var confirmText = (T.mod_cmd_confirm || '').replace('{action}', T[modCommand.action] || modCommand.action).replace('{target}', modCommand.target);
     if (!confirm(confirmText)) { keepComposerFocus(field); return; }
   }
@@ -3756,14 +3837,8 @@ document.getElementById('wall-fmt').addEventListener('click', function (ev) {
   }
 });
 wallTextarea().addEventListener('input', paintWallPreview);
-wallTextarea().addEventListener('keydown', function (ev) {
-  if (ev.key === 'Enter' && !ev.shiftKey) {
-    ev.preventDefault();
-    var form = document.getElementById('form-wall');
-    if (form.requestSubmit) form.requestSubmit();
-    else form.dispatchEvent(new Event('submit', {cancelable: true, bubbles: true}));
-  }
-});
+// Keep the textarea's native Enter behavior, like the poll and idea forms:
+// Enter inserts a newline and only the Send button submits the form.
 var wallBusy = false;
 document.getElementById('form-wall').addEventListener('submit', function (ev) {
   ev.preventDefault();

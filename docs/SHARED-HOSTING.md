@@ -8,6 +8,8 @@ Les configurations et exemples fournis sont **indicatifs et non testés** ; adap
 > **Note :** Le serveur web reste exposé par l’hébergeur. Le binaire f2f est joint uniquement
 > en local, par une socket Unix ou `127.0.0.1`.
 
+> **Pages liées :** [index de la documentation](../README.md) · [installation du serveur](INSTALL-SERVER.md) · [guide administrateur](ADMIN-GUIDE.md) · [protocole](PROTOCOL.md)
+
 ## Sommaire
 
 - [Principe](#principe)
@@ -199,7 +201,9 @@ Certains hébergeurs répondent `500` dès que `.htaccess` contient
 `PassengerMaxRequestTime` ou `PassengerMaxPoolSize`. Laissez ces directives
 hors du fichier sur cet hébergement.
 
-Si elles sont acceptées, une génération Ollama expert peut être limitée avec :
+Si elles sont acceptées, une génération expert via un endpoint compatible Ollama peut être limitée avec :
+
+Cet endpoint peut être distant ; le délai de requête inclut alors l’acheminement vers le proxy ou le load-balancer.
 
 ```apache
 PassengerMaxRequestTime 480

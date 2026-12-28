@@ -14,6 +14,7 @@ import (
 	"f2f/internal/files"
 	"f2f/internal/i18n"
 	"f2f/internal/imageutil"
+	"f2f/internal/markdown"
 	"f2f/internal/session"
 )
 
@@ -408,7 +409,7 @@ func (c *Client) runPeerActionCommand(communityID, message string) (string, bool
 	}
 	action := strings.TrimPrefix(strings.ToLower(parts[0]), "/")
 	switch action {
-	case "mute", "unmute", "silence", "kick", "ban", "unban", "transfer":
+	case "mute", "unmute", "silence", "kick", "ban", "unban", "abdicate":
 	default:
 		return "", false
 	}
@@ -498,7 +499,7 @@ func (c *Client) runPeerActionCommand(communityID, message string) (string, bool
 		return strings.ReplaceAll(i18n.T(lang, key), "{peer}", target[:min(8, len(target))]), true
 	}
 	var err error
-	if action == "transfer" {
+	if action == "abdicate" {
 		err = c.transferCommunity(communityID, target)
 	} else {
 		err = client.Moderate(server, communityID, action, target, c.identity)
@@ -678,22 +679,41 @@ func (c *Client) handleBotUI(w http.ResponseWriter, r *http.Request) {
 		}
 		commandRTT = time.Since(started)
 		if err != nil {
-			if req.Profile == "expert" {
+			if status, httpErr := client.HTTPStatus(err); httpErr {
+				c.noteServerHTTPStatus(status)
+				var message string
+				if status == http.StatusTooManyRequests {
+					message = i18n.T(lang, "bot_rate_limited")
+				} else {
+					message = strings.ReplaceAll(i18n.T(lang, "bot_http_error"), "{status}", fmt.Sprintf("%d", status))
+				}
+				if req.Profile == "expert" {
+					if streaming {
+						_ = writeStreamEvent(map[string]any{"error": message})
+						return
+					}
+					http.Error(w, message, http.StatusBadGateway)
+					return
+				}
+				reply = message
+				commandRTT = 0
+			} else if req.Profile == "expert" {
 				if streaming {
 					_ = writeStreamEvent(map[string]any{"error": err.Error()})
 					return
 				}
 				http.Error(w, err.Error(), http.StatusBadGateway)
 				return
+			} else {
+				reply = c.localBot(lang, req.Message)
+				commandRTT = 0
 			}
-			reply = c.localBot(lang, req.Message)
-			commandRTT = 0
 		} else {
 			reply = got
 		}
 	}
 	if isDiagQuery(req.Message) {
-		reply = strings.TrimRight(reply, "\n") + "\n" + c.localDiag(commandRTT)
+		reply = strings.TrimRight(reply, "\n") + "\n\n" + c.localDiag(commandRTT)
 	}
 	reply = c.maskChat(cid, reply)
 	appendBotExchange := func() bool {
@@ -742,12 +762,25 @@ func (c *Client) localBot(lang, msg string) string {
 	case lower == "/help":
 		return i18n.T(lang, "bot_help")
 	case lower == "/status":
-		return "Le serveur est injoignable : l'état et la mémoire des index ne peuvent pas être lus. Réessaie quand le bandeau est vert."
+		return markdown.Table([]string{"Indicateur", "Valeur"}, [][]string{
+			{"Serveur", "injoignable"},
+			{"État", "L'état et la mémoire des index ne peuvent pas être lus. Réessaie quand le bandeau est vert."},
+		})
+	case lower == "/info":
+		return markdown.Table([]string{"Commande", "Description"}, [][]string{
+			{"/info api", "Endpoints principaux"},
+			{"/info part", "Partitions"},
+			{"/info mem", "Mémoire"},
+			{"/info gpu", "Cartes graphiques"},
+			{"/info load", "Charge et durée de fonctionnement"},
+			{"/info temp", "Températures des capteurs"},
+			{"/info llm", "État et modèles configurés"},
+		})
 	case guides.InfoAPICommand(msg):
 		// The protocol table is compiled into the client, so this reading
 		// does not need the server. The other /info commands do.
 		return guides.InfoAPIReply(msg)
-	case lower == "/info" || strings.HasPrefix(lower, "/info "):
+	case strings.HasPrefix(lower, "/info "):
 		return "Le serveur est injoignable : ces lectures ne peuvent pas être faites."
 	case isDiagQuery(msg):
 		return "Diagnostic : le serveur est injoignable. Vérifie l'adresse dans Paramètres."
@@ -781,19 +814,19 @@ func (c *Client) localDiag(commandRTT time.Duration) string {
 		}
 	}
 	c.mu.RUnlock()
-	var b strings.Builder
+	commandLatency := "serveur injoignable"
 	if commandRTT > 0 {
-		fmt.Fprintf(&b, "Latence de la commande : %d ms.\n", commandRTT.Milliseconds())
-	} else {
-		b.WriteString("Latence de la commande : serveur injoignable.\n")
+		commandLatency = fmt.Sprintf("%d ms", commandRTT.Milliseconds())
 	}
+	probeLatency := "inconnue"
 	if probe > 0 {
-		fmt.Fprintf(&b, "Latence du dernier contrôle serveur : %d ms.\n", probe.Milliseconds())
-	} else {
-		b.WriteString("Latence du dernier contrôle serveur : inconnue.\n")
+		probeLatency = fmt.Sprintf("%d ms", probe.Milliseconds())
 	}
-	fmt.Fprintf(&b, "Liaisons : %d directe(s), %d en relais.", direct, relay)
-	return b.String()
+	return markdown.Table([]string{"Indicateur", "Valeur"}, [][]string{
+		{"Latence de la commande", commandLatency},
+		{"Latence du dernier contrôle serveur", probeLatency},
+		{"Liaisons", fmt.Sprintf("%d directe(s), %d en relais", direct, relay)},
+	})
 }
 
 // claimTarget reports whether msg is /claim, and the community name typed after it.

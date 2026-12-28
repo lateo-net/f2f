@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -132,61 +133,97 @@ func detectUptime() (time.Duration, bool) {
 	return time.Duration(sec * float64(time.Second)), true
 }
 
-// detectCPUTemps lists processor temperatures the kernel exposes.
-// Other sensors, such as a disk or a wireless card, are left out.
+const maxDetectedTemperatures = 32
+
+// detectCPUTemps lists temperatures exposed by the kernel. The historical name
+// is kept for the existing injection point, but non-CPU sensors are included.
 func detectCPUTemps() []string {
-	var lines []string
-	entries, err := os.ReadDir("/sys/class/hwmon")
+	return detectTemperatures("/sys/class/hwmon", "/sys/class/thermal")
+}
+
+// detectTemperatures reads hwmon chips and thermal zones from the supplied roots.
+// It accepts every valid sensor; cpuSensor is used only to keep non-CPU readings
+// visible when a machine exposes more sensors than the display limit.
+func detectTemperatures(hwmonRoot, thermalRoot string) []string {
+	type reading struct {
+		line string
+		cpu  bool
+	}
+	var readings []reading
+	seen := make(map[string]bool)
+	add := func(title, raw string, cpu bool) {
+		celsius, ok := milliCelsius(raw)
+		if !ok {
+			return
+		}
+		title = strings.Join(strings.Fields(title), " ")
+		if title == "" {
+			title = "capteur"
+		}
+		key := title + "\x00" + fmt.Sprintf("%.3f", celsius)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		readings = append(readings, reading{line: fmt.Sprintf("%s : %.0f °C", title, celsius), cpu: cpu})
+	}
+
+	entries, err := os.ReadDir(hwmonRoot)
 	if err == nil {
-		for _, e := range entries {
-			base := filepath.Join("/sys/class/hwmon", e.Name())
+		for _, entry := range entries {
+			base := filepath.Join(hwmonRoot, entry.Name())
 			chip := readSysLine(filepath.Join(base, "name"))
-			for i := 1; i <= 8; i++ {
-				raw := readSysLine(filepath.Join(base, fmt.Sprintf("temp%d_input", i)))
-				if raw == "" {
+			inputs, err := filepath.Glob(filepath.Join(base, "temp*_input"))
+			if err != nil {
+				continue
+			}
+			for _, input := range inputs {
+				name := filepath.Base(input)
+				suffix := strings.TrimSuffix(strings.TrimPrefix(name, "temp"), "_input")
+				if _, err := strconv.Atoi(suffix); err != nil {
 					continue
 				}
-				label := readSysLine(filepath.Join(base, fmt.Sprintf("temp%d_label", i)))
-				if !cpuSensor(chip, label) {
-					continue
-				}
-				celsius, ok := milliCelsius(raw)
-				if !ok {
-					continue
-				}
+				label := readSysLine(filepath.Join(base, "temp"+suffix+"_label"))
 				title := label
 				if title == "" {
 					title = chip
 				}
 				if title == "" {
-					title = "processeur"
+					title = entry.Name()
 				}
-				lines = append(lines, fmt.Sprintf("%s : %.0f °C", title, celsius))
+				if chip != "" && label != "" && chip != label {
+					title = chip + " — " + label
+				}
+				add(title, readSysLine(input), cpuSensor(chip, label))
 			}
 		}
 	}
-	if len(lines) == 0 {
-		zones, err := os.ReadDir("/sys/class/thermal")
-		if err == nil {
-			for _, e := range zones {
-				if !strings.HasPrefix(e.Name(), "thermal_zone") {
-					continue
-				}
-				base := filepath.Join("/sys/class/thermal", e.Name())
-				kind := readSysLine(filepath.Join(base, "type"))
-				if !cpuSensor(kind, "") {
-					continue
-				}
-				celsius, ok := milliCelsius(readSysLine(filepath.Join(base, "temp")))
-				if !ok {
-					continue
-				}
-				lines = append(lines, fmt.Sprintf("%s : %.0f °C", kind, celsius))
+
+	zones, err := os.ReadDir(thermalRoot)
+	if err == nil {
+		for _, entry := range zones {
+			if !strings.HasPrefix(entry.Name(), "thermal_zone") {
+				continue
 			}
+			base := filepath.Join(thermalRoot, entry.Name())
+			kind := readSysLine(filepath.Join(base, "type"))
+			if kind == "" {
+				kind = entry.Name()
+			}
+			add(kind, readSysLine(filepath.Join(base, "temp")), cpuSensor(kind, ""))
 		}
 	}
-	if len(lines) > 12 {
-		lines = lines[:12]
+
+	// Non-CPU sensors come first only when the output has to be truncated.
+	sort.SliceStable(readings, func(i, j int) bool {
+		return !readings[i].cpu && readings[j].cpu
+	})
+	if len(readings) > maxDetectedTemperatures {
+		readings = readings[:maxDetectedTemperatures]
+	}
+	lines := make([]string, 0, len(readings))
+	for _, reading := range readings {
+		lines = append(lines, reading.line)
 	}
 	return lines
 }

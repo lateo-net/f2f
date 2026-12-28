@@ -7,13 +7,14 @@ Légende :
 > [ ] = à faire. \
 > [?] = peut-être. 
 
+> **Pages liées :** [index de la documentation](../README.md) · [guide administrateur](ADMIN-GUIDE.md) · [guide utilisateur](USER-GUIDE.md) · [build](BUILD.md)
 
 ## Fait
 
 ### Serveur
 - [x] Présence, peers, signaling, relay
 - [x] Isolation stricte par CommunityID
-- [x] Rôles, kick/ban, silence, SQLite
+- [x] Rôles, kick/ban, silence, SQLite — le kick bloque aussi la reconnexion pendant la durée du silence configurable
 - [x] Blocklist (bogons + fichier + listes optionnelles)
 - [x] `allow_private` (défaut false ; ranges RFC1918 bloqués sauf `allow_private: true`)
 - [x] `allow_loopback` (défaut false ; exception IPv4 loopback pour un test local direct)
@@ -32,11 +33,14 @@ Légende :
 - [x] Purge automatique des métriques (> 30 jours)
 - [x] Reverse proxy documenté (Nginx air-gap / Caddy Internet)
 - [x] Service systemd (Linux) + rc.d (FreeBSD) + config JSON/env
+- [x] Commandes admin locales (`ls`, `ps`, `rm`, `stop`, `reload`, `help`) avec endpoint loopback authentifié
+- [x] `community_items` paramétrable par l’admin (JSON et environnement), avec routes, onglets et compteurs conditionnels
+- [x] Plateformes du serveur documentées : UNIX/Linux ; le support du serveur Windows n’est pas un objectif et son build est seulement une compilation, jamais un test
 - [x] Logs à la réception d’un index, à la connexion d’un client et aux changements de présence
 - [x] Modifications de statut des pairs poussées aux clients
 - [x] Migration de la base SQLite
 - [x] En complément de la logique de blocklist, ajouter une logique de whitelist IP configurable côté serveur
-- [x] Bot Ollama — assistance standard et experte, disponibilité du modèle vérifiée, délais bornés et reprise après indisponibilité.
+- [x] Bot avec endpoint compatible Ollama, local ou distant — assistance standard et experte, disponibilité du modèle vérifiée, délais bornés et reprise après indisponibilité.
 - [x] Templates UI globaux — sanitization, validation ZIP, CSS appliqué. Optionnel.
 
 #### Wrapper WSGI
@@ -45,7 +49,8 @@ Légende :
 - [x] Erreurs HTTP du backend : réponses gateway contrôlées.
 - [x] En-têtes internes : `X-F2F-Proxy` non exposé aux visiteurs.
 - [x] Configuration : instantané `Settings` réutilisé pour chaque requête.
-- [x] Tests unitaires Python du wrapper (7 tests).
+- [x] Verrous de reload et arrêt gracieux pour éviter les courses avec le wrapper
+- [x] Tests unitaires Python du wrapper (8 tests).
 
 ### Client
 - [x] Daemon + tray + UI localhost:1337 (token)
@@ -63,16 +68,19 @@ Légende :
 - [x] i18n (fr_FR défaut, en_US)
 - [x] Notifications (notify-send Linux/FreeBSD, toasts Windows)
 - [x] Avatars (défaut + upload)
+- [x] Champ description dans les paramètres et les profils partagés
+- [x] Séparation du contenu et du formulaire du Wall, avec Entrée pour passer à la ligne
 - [x] Rate-limit effectif (global + par pair)
 - [x] Quitter une communauté
 - [x] Adressage IP : endpoints privé/public, priorité au pair privé et fallback public
-- [x] Transfert du rôle de modérateur à un pair en ligne
+- [x] Transfert du rôle de modérateur à un pair en ligne, via la commande slash `/abdicate`
 - [x] Départ du modérateur : avis sur le mur, rôle repris avec `/claim`. La communauté n’est pas orpheline
 - [x] Pause de l’indexation
+- [x] Réindexation complète demandée depuis **Répertoires partagés**, avec confirmation et publication forcée après une passe réussie
 - [x] Filtres de recherche par type de fichier
 - [x] Recherche : fichiers locaux et fichiers proposés par les pairs séparés. Les fichiers locaux ne comptent pas dans le seuil qui décide d’interroger les pairs lents
 - [x] Pseudonyme
-- [x] Lectures du serveur réservées au modérateur : `/info part`, `/info mem`, `/info gpu`, `/info load`, `/info temp`, `/info llm`
+- [x] Lectures du serveur réservées au modérateur : `/info part`, `/info mem`, `/info gpu`, `/info load`, `/info temp`, `/info llm` ; `/status`, `/diag` et `/info` utilisent des tableaux Markdown, et `/info temp` inclut tous les capteurs exposés ; `/peers` et `/help` sont aussi en tableaux Markdown, avec un résumé SMART si disponible
 - [x] Bot/LLM : modèle expert facultatif défini par l’admin, sélectionnable dans le chat du bot
 - [x] Templates : balises `fieldset`, `kbd`, `samp` (`code` et `pre` l'étaient déjà)
 - [x] Sélection + upload de templates (CSS appliqué)
@@ -80,7 +88,7 @@ Légende :
 ### Commun
 - [x] Protocole Ed25519 + AES-GCM
 - [x] Tests automatisés (protocol, blocklist) + workflow ForgeJo
-- [x] Builds : linux (amd64/arm64), windows (amd64), freebsd (amd64/arm64)
+- [x] Builds : linux (amd64/arm64), windows (client amd64 ; serveur seulement compilé, sans support ni tests), freebsd (amd64/arm64)
 - [x] Docstrings sur les fonctions principales
 - [x] Documentation (README, docs/, examples/)
 - [x] Licence YOLO
@@ -89,8 +97,10 @@ Légende :
 
 ## À faire — Serveur
 
+- [ ] **Mise à jour des clients pilotée par l’admin du serveur** : permettre à l’admin de configurer, limiter ou désactiver les mises à jour automatiques des clients via la configuration serveur (JSON et/ou variables d’environnement), avec des valeurs par défaut sûres et une traçabilité des changements.
+- [?] **Connecteur PostgreSQL (serveur)** : préparer un connecteur PostgreSQL pour les grosses instances, avec un grand nombre de communautés et de contenu. L’endpoint du SGBDR serait configurable par l’admin (JSON et/ou variable d’environnement). Prévoir aussi un mécanisme d’ingestion/migration des données SQLite vers PostgreSQL (commande admin ou mécanisme dédié), avec validation, traçabilité et absence de perte de données.
 - [ ] Script d'assistance à la configuration
-- [ ] Modèle décisionnel Ollama : accélérer les évaluations YES/NO existantes de la modération (`handleModerateText` / `GenerateShort`), sans changer leur politique ; définir l’intégration du tag réservé et mesurer le gain avant activation.
+- [ ] Modèle décisionnel de l’endpoint compatible Ollama : accélérer les évaluations YES/NO existantes de la modération (`handleModerateText` / `GenerateShort`), sans changer leur politique ; définir l’intégration du tag réservé et mesurer le gain avant activation.
 - [ ] Envisager l'utilisation d'un modèle type Guard/Guardian dédié à la modération (ex : `granite3-guardian:2b`) : intégration, évaluation et calibrage avant activation. On pourrait ajouter un champ `ollama_guard_model` pour cette configuration.
 
 ### Wrapper WSGI
@@ -104,14 +114,21 @@ Légende :
 
 ## À faire — Validations transverses
 
+- [ ] **Validation navigateur de la description** : vérifier le formulaire, la persistance et l’affichage dans les cartes de pairs.
+- [ ] **Validation de bout en bout du mode `community_items` désactivé** : vérifier les onglets masqués et les routes absentes avec un client et un serveur locaux.
+- [ ] **Validation de bout en bout du `rm` d’une communauté active** : vérifier `--force` et la suppression sans interrompre les autres communautés.
+
+- [?] **Index après une mise à jour ou un merge** : investiguer les messages `index pass incomplete; keeping previous index` et `index not published: local snapshot is incomplete`. Secondaire si le problème est lié à la mise à jour ; il disparaît après avoir quitté l’ancienne communauté et en avoir créé une nouvelle. Vérifier le cache, les scopes de partage et les passes incomplètes avant toute publication.
 - [ ] **Présence et `peer-events`** : vérifier qu’une présence ne part pas en `timeout`, que le client n’ouvre l’attente que si `GET /v1/info` publie `peer_events_hold`, et que `GET /v1/peer-events` répond immédiatement dans ce cas.
 - [ ] **Index** : vérifier que `POST /v1/index` aboutit à `index received`.
 - [ ] **Thèmes** : vérifier que le client ne relance pas la liste des thèmes tant que la lecture précédente n’est pas revenue.
 
 ## À faire — Client
 
+- [ ] **UI client après redémarrage** : détecter un redémarrage du client f2f et forcer un rafraîchissement complet de l’interface, afin de prendre automatiquement en compte les éventuelles modifications de l’interface.
 - [~] Interface déconnectée du client : les échecs répétés de `/state` affichent désormais un bandeau explicite dans une page déjà ouverte, distinct d'un serveur distant injoignable. Une page jamais chargée alors que le client est déjà arrêté reste à traiter par un mécanisme externe à ce serveur local.
 - [~] Support IPv6 complet dans les connexions P2P : la sélection des endpoints, les listeners IPv6 et les zones link-local sont implémentés ; reste à valider les cas sans adresse utilisable et l’intégration de bout en bout.
+- [?] **RAG sur bibliothèque(s) de documents locaux (client)** : évaluer une recherche augmentée par récupération sur les documents locaux du client, avec indexation incrémentale, permissions par communauté et absence de fuite du contenu vers le serveur ou le LLM.
 - [?] Packaging (deb, Homebrew, Windows installer, pkg FreeBSD)
 
 ## À faire — Communications et sondages

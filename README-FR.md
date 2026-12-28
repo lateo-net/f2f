@@ -14,7 +14,7 @@ Projet né de ma nostalgie et inspiré de [WASTE](https://waste.sourceforge.net/
 - Chat privé, salon, mur et partage de fichiers
 - Isolation stricte entre communautés
 - Blocklist IP et whitelist CIDR IPv4/IPv6, configurables par l’administrateur
-- Assistant Ollama (**expérimental**) et templates d’interface
+- Assistant avec un endpoint compatible Ollama (**expérimental**) et templates d’interface
 
 ## Démarrage rapide
 
@@ -28,6 +28,8 @@ go run ./cmd/client -daemon
 # Communautés et partages : ~/.config/f2f/f2f-config.json
 ```
 
+> Le serveur est prévu pour les systèmes de type UNIX/Linux (Linux et FreeBSD notamment), pas pour Windows. Un `f2f-server.exe` peut être compilé, mais cela ne prouve pas son fonctionnement : le support du serveur sous Windows n’est pas un objectif du projet et son binaire n’est jamais testé.
+
 ## État de maturité
 
 Le cœur fonctionnel (présence, chat, mur, fichiers, modération, blocklist, i18n) est considéré **prêt pour un premier déploiement en laboratoire**.
@@ -36,7 +38,7 @@ La fonctionnalité **backup distribué** est **expérimentale** : elle permet de
 
 La **mise à jour Git** est **expérimentale**. Le bouton reste désactivé. Une case, décochée par défaut, peut seulement comparer le dépôt déclaré à la copie locale.
 
-L’intégration **Ollama** (bot) est **expérimentale** et optionnelle. Les templates d’interface sont optionnels.
+L’intégration d’un **endpoint compatible Ollama** (bot, local ou distant) est **expérimentale** et optionnelle. Les templates d’interface sont optionnels.
 
 Avant un usage en production réelle :
 
@@ -47,20 +49,14 @@ Avant un usage en production réelle :
 
 ## Documentation
 
-| Fichier | Contenu |
-| --- | --- |
-| `docs/PROTOCOL.md` | Protocole, isolation, chiffrement, endpoints |
-| `docs/INSTALL-SERVER.md` | Installation serveur + systemd |
-| `docs/SHARED-HOSTING.md` | Hébergement mutualisé (Passenger) et pièges de mise en œuvre |
-| `docs/INSTALL-CLIENT.md` | Installation client (tous OS) |
-| `docs/ADMIN-GUIDE.md` | Guide administrateur (config, modération, reverse proxy) |
-| `docs/USER-GUIDE.md` | Guide utilisateur (secrets, invitations, bonnes pratiques) |
-| `docs/MODERATOR-GUIDE.md` | Guide du modérateur de communauté |
-| `docs/WEBHOOKS.md` | Avis de mur depuis GitHub ou Forgejo |
-| `docs/TEMPLATE-GUIDE.md` | Création de templates UI (globaux, sanitizés) |
-| `docs/BUILD.md` | Build et intégration continue |
-| `docs/TODO.md` | Roadmap |
-| `examples/self-hosted/f2f-server.json` | Exemple de configuration serveur |
+L’[index de la documentation](README.md) rassemble tous les guides. Les pages principales sont :
+
+- [Guide utilisateur](docs/USER-GUIDE.md)
+- [Installation du client](docs/INSTALL-CLIENT.md)
+- [Installation du serveur](docs/INSTALL-SERVER.md)
+- [Guide administrateur](docs/ADMIN-GUIDE.md)
+- [Build et intégration continue](docs/BUILD.md)
+- [TODO](docs/TODO.md)
 
 ## Principes
 

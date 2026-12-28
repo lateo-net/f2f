@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -27,26 +26,26 @@ func (c *Client) probeServer() {
 	c.mu.RLock()
 	raw := strings.TrimRight(c.config.ServerURL, "/")
 	themeGeneration := c.themeGeneration
+	configGeneration := c.configGeneration
 	c.mu.RUnlock()
 
 	ok := false
 	detail := ""
 	probeStatus := "request failed"
+	httpStatus := 0
 	review := false
 	var latency time.Duration
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), serverHTTPTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw+"/v1/info", nil)
+	infoResult, err := c.getServerInfo(raw, configGeneration, themeGeneration)
 	if err != nil {
 		detail = err.Error()
 		latency = time.Since(started)
-	} else if resp, err := httpClient.Do(req); err != nil {
-		detail = err.Error()
-		latency = time.Since(started)
 	} else {
-		probeStatus = resp.Status
-		ok = resp.StatusCode >= 200 && resp.StatusCode < 300
+		probeStatus = infoResult.status
+		ok = infoResult.statusCode >= 200 && infoResult.statusCode < 300
+		if !ok {
+			httpStatus = infoResult.statusCode
+		}
 		if ok {
 			var info struct {
 				ReviewReported bool    `json:"review_reported"`
@@ -58,8 +57,9 @@ func (c *Client) probeServer() {
 				ClientPorts    [][]int `json:"client_ports"`
 				ThemesRev      string  `json:"themes_rev"`
 				PeerEventsHold bool    `json:"peer_events_hold"`
+				CommunityItems *bool   `json:"community_items"`
 			}
-			decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&info)
+			decodeErr := json.Unmarshal(infoResult.body, &info)
 			review = info.ReviewReported
 			// A missing key is an older server: filtering stays on.
 			// A present false is the admin switch. A failed probe leaves the previous value.
@@ -72,6 +72,9 @@ func (c *Client) probeServer() {
 			c.ollamaUp = info.OllamaUp
 			c.ollamaExpert = info.OllamaExpert
 			c.filterWords = words
+			if info.CommunityItems != nil {
+				c.communityItemsDisabled = !*info.CommunityItems
+			}
 			c.mu.Unlock()
 			// A body that did not decode leaves the previous port ranges in place.
 			if decodeErr == nil {
@@ -82,10 +85,9 @@ func (c *Client) probeServer() {
 			latency = time.Since(started)
 			c.noteTerms(raw, info.TermsSHA256)
 		} else {
-			detail = resp.Status
+			detail = infoResult.status
 			latency = time.Since(started)
 		}
-		resp.Body.Close()
 	}
 
 	c.mu.Lock()
@@ -93,6 +95,7 @@ func (c *Client) probeServer() {
 	wasOK := c.serverOK
 	wasServer := c.serverLink
 	c.serverOK = ok
+	c.serverHTTPStatus = httpStatus
 	c.serverDetail = detail
 	c.serverChecked = time.Now()
 	c.serverLatency = latency
@@ -107,13 +110,23 @@ func (c *Client) probeServer() {
 	}
 	c.mu.Unlock()
 	debugHTTPf("GET /v1/info %s status=%q duration=%s detail=%q", linkServer(raw), probeStatus, latency.Round(time.Millisecond), detail)
-	if ev := linkEvent(wasChecked, wasOK, ok, wasServer, raw); ev != "" {
+	if httpStatus != 0 {
+		log.Printf("server HTTP %d: GET /v1/info status=%s (%s): %s", httpStatus, probeStatus, latency.Round(time.Millisecond), detail)
+	} else if ev := linkEvent(wasChecked, wasOK, ok, wasServer, raw); ev != "" {
 		if detail == "" {
 			log.Printf("%s: GET /v1/info status=%s (%s)", ev, probeStatus, latency.Round(time.Millisecond))
 		} else {
 			log.Printf("%s: GET /v1/info status=%s (%s): %s", ev, probeStatus, latency.Round(time.Millisecond), detail)
 		}
 	}
+}
+
+// noteServerHTTPStatus records an HTTP error without declaring the server unreachable.
+// A zero status clears the HTTP-specific banner state.
+func (c *Client) noteServerHTTPStatus(status int) {
+	c.mu.Lock()
+	c.serverHTTPStatus = status
+	c.mu.Unlock()
 }
 
 // linkEvent is the only heartbeat line: connected or disconnected, and only
@@ -295,63 +308,67 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
-		"server_url":           c.config.ServerURL,
-		"server_ok":            c.serverOK,
-		"server_detail":        c.serverDetail,
-		"server_checked":       !c.serverChecked.IsZero(),
-		"indexing":             c.indexJobs > 0,
-		"indexing_since":       c.indexStarted.Unix(),
-		"index_paused":         c.indexPaused.Load(),
-		"nickname":             c.config.Nickname,
-		"avatar":               safeAvatarData(c.config.Avatar),
-		"profiles":             c.profilesForUI(),
-		"profile_rev":          c.profileRev,
-		"bot_avatar":           defaultAvatar(),
-		"moderator":            c.moderator,
-		"ollama":               c.ollamaOn,
-		"ollama_up":            c.ollamaUp,
-		"ollama_expert":        c.ollamaExpert,
-		"index_memory":         c.indexMemory,
-		"index_memory_percent": c.indexMemoryPct,
-		"listen":               c.config.ListenAddr,
-		"self":                 c.identity.ID,
-		"language":             c.config.Language,
-		"template_id":          c.config.TemplateID,
-		"template_stamp":       c.templateStamp,
-		"git_remote":           c.config.GitRemote,
-		"git_branch":           c.config.GitBranch,
-		"download_dir":         c.config.DownloadDir,
-		"share_downloads":      c.config.ShareDownloads,
-		"git_auto_check":       c.config.GitAutoCheck,
-		"git_auto_install":     c.config.GitAutoInstall,
-		"persist_chat_outbox":  c.config.PersistChatOutbox,
-		"git_check":            c.gitCheckNote,
-		"max_downloads":        transferSlots(c.config.MaxDownloads, defaultMaxDownloads),
-		"max_uploads":          transferSlots(c.config.MaxUploads, defaultMaxUploads),
-		"upload_mbps":          c.config.UploadMBps,
-		"communities":          comms,
-		"hooks":                c.hookState(),
-		"mod_policies":         c.modPolicyState(),
-		"wall_mod_only":        c.wallModOnlyState(),
-		"wall_banned":          c.wallBannedState(),
-		"wall_banned_peers":    c.wallBannedPeersState(),
-		"word_filter":          c.wordFilterState(),
-		"shared_dirs":          dirs,
-		"peers":                peers,
-		"chat":                 chat,
-		"pm":                   pm,
-		"wall":                 wall,
-		"community_items":      c.communityItemState(),
-		"wall_loading":         c.wallLoading,
-		"wall_sync":            c.wallLinkState(),
-		"wall_older":           c.wallOlderState(),
-		"downloads":            downs,
-		"uploads":              ups,
-		"search":               search,
-		"search_status":        c.searchStatus,
-		"terms_text":           c.termsText,
-		"terms_pending":        c.termsPending(),
-		"reports":              c.reportState(),
+		"server_url":              c.config.ServerURL,
+		"server_ok":               c.serverOK,
+		"server_http_status":      c.serverHTTPStatus,
+		"server_detail":           c.serverDetail,
+		"server_checked":          !c.serverChecked.IsZero(),
+		"indexing":                c.indexJobs > 0,
+		"indexing_since":          c.indexStarted.Unix(),
+		"index_paused":            c.indexPaused.Load(),
+		"index_full_pending":      c.indexFullPending.Load(),
+		"nickname":                c.config.Nickname,
+		"description":             c.config.Description,
+		"avatar":                  safeAvatarData(c.config.Avatar),
+		"profiles":                c.profilesForUI(),
+		"profile_rev":             c.profileRev,
+		"bot_avatar":              defaultAvatar(),
+		"moderator":               c.moderator,
+		"ollama":                  c.ollamaOn,
+		"ollama_up":               c.ollamaUp,
+		"ollama_expert":           c.ollamaExpert,
+		"index_memory":            c.indexMemory,
+		"index_memory_percent":    c.indexMemoryPct,
+		"listen":                  c.config.ListenAddr,
+		"self":                    c.identity.ID,
+		"language":                c.config.Language,
+		"template_id":             c.config.TemplateID,
+		"template_stamp":          c.templateStamp,
+		"git_remote":              c.config.GitRemote,
+		"git_branch":              c.config.GitBranch,
+		"download_dir":            c.config.DownloadDir,
+		"share_downloads":         c.config.ShareDownloads,
+		"git_auto_check":          c.config.GitAutoCheck,
+		"git_auto_install":        c.config.GitAutoInstall,
+		"persist_chat_outbox":     c.config.PersistChatOutbox,
+		"git_check":               c.gitCheckNote,
+		"max_downloads":           transferSlots(c.config.MaxDownloads, defaultMaxDownloads),
+		"max_uploads":             transferSlots(c.config.MaxUploads, defaultMaxUploads),
+		"upload_mbps":             c.config.UploadMBps,
+		"communities":             comms,
+		"hooks":                   c.hookState(),
+		"mod_policies":            c.modPolicyState(),
+		"wall_mod_only":           c.wallModOnlyState(),
+		"wall_banned":             c.wallBannedState(),
+		"wall_banned_peers":       c.wallBannedPeersState(),
+		"word_filter":             c.wordFilterState(),
+		"shared_dirs":             dirs,
+		"peers":                   peers,
+		"chat":                    chat,
+		"pm":                      pm,
+		"wall":                    wall,
+		"community_items":         c.communityItemState(),
+		"community_items_enabled": !c.communityItemsDisabled,
+		"wall_loading":            c.wallLoading,
+		"wall_sync":               c.wallLinkState(),
+		"wall_older":              c.wallOlderState(),
+		"downloads":               downs,
+		"uploads":                 ups,
+		"search":                  search,
+		"search_status":           c.searchStatus,
+		"terms_text":              c.termsText,
+		"terms_pending":           c.termsPending(),
+		"reports":                 c.reportState(),
 	})
 }
 
@@ -550,25 +567,25 @@ func (c *Client) handleSettings(w http.ResponseWriter, r *http.Request) {
 
 // handleServerInfo proxies the server's public info, used before creating a community.
 func (c *Client) handleServerInfo(w http.ResponseWriter, r *http.Request) {
+	c.serverConfigMu.Lock()
+	defer c.serverConfigMu.Unlock()
 	c.mu.RLock()
 	server := strings.TrimRight(c.config.ServerURL, "/")
+	configGeneration := c.configGeneration
+	themeGeneration := c.themeGeneration
 	c.mu.RUnlock()
-	ctx, cancel := context.WithTimeout(r.Context(), serverHTTPTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server+"/v1/info", nil)
-	if err != nil {
-		http.Error(w, "adresse du serveur invalide", http.StatusBadGateway)
-		return
-	}
-	resp, err := httpClient.Do(req)
+	result, err := c.getServerInfo(server, configGeneration, themeGeneration)
 	if err != nil {
 		http.Error(w, "serveur injoignable", http.StatusBadGateway)
 		return
 	}
-	defer resp.Body.Close()
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(resp.StatusCode)
-	io.Copy(w, resp.Body)
+	if contentType := result.header.Get("Content-Type"); contentType != "" {
+		w.Header().Set("Content-Type", contentType)
+	} else {
+		w.Header().Set("Content-Type", "application/json")
+	}
+	w.WriteHeader(result.statusCode)
+	_, _ = w.Write(result.body)
 }
 
 // handlePrepareImage decodes an uploaded picture and returns a small data URL.
@@ -780,8 +797,12 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 		c.handleSettings(w, r)
 	case "/nickname":
 		c.handleNickname(w, r)
+	case "/description":
+		c.handleDescription(w, r)
 	case "/index-pause":
 		c.handleIndexPause(w, r)
+	case "/reindex":
+		c.handleReindex(w, r)
 	case "/server-info":
 		c.handleServerInfo(w, r)
 	case "/prepare-image":

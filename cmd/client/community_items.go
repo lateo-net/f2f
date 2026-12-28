@@ -499,6 +499,10 @@ func (c *Client) refreshCommunityItems(comm CommunityConfig, server string, gene
 // configuration snapshot. Late responses are discarded by the generation check.
 func (c *Client) refreshAllCommunityItems() {
 	c.mu.RLock()
+	if c.communityItemsDisabled {
+		c.mu.RUnlock()
+		return
+	}
 	comms := append([]CommunityConfig(nil), c.config.Communities...)
 	server := c.config.ServerURL
 	generation := c.configGeneration

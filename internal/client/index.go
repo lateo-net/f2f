@@ -61,7 +61,7 @@ func FetchFileIndex(serverURL, communityID string, id *protocol.PeerIdentity, co
 		return nil, fmt.Errorf("index too large")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("index fetch: %s", resp.Status)
+		return nil, newHTTPStatusErrorFromResponse(resp, fmt.Errorf("index fetch: %s", resp.Status))
 	}
 	var encoded map[string]string
 	if err := json.Unmarshal(body, &encoded); err != nil {

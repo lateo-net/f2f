@@ -65,6 +65,7 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 	level, pct, _, _ := s.indexUse()
 	info := map[string]any{
 		"allow_create":     s.allowCreate,
+		"community_items":  !s.communityItemsDisabled,
 		"review_reported":  s.reviewReported,
 		"filter_words":     s.filterWords,
 		"ollama":           s.ollama.Enabled(),

@@ -59,6 +59,15 @@ func (s *Server) allowModerate(ip string) bool {
 	return s.allowLimiter(&s.modTextLimit, ip, rate.Every(2*time.Second), 4)
 }
 
+// silenceFor returns the configured kick/silence duration, with a safe default
+// for servers constructed directly in tests or by older integrations.
+func (s *Server) silenceFor() time.Duration {
+	if s.silenceDuration > 0 {
+		return s.silenceDuration
+	}
+	return 30 * time.Minute
+}
+
 // handleMod applies one signed kick, ban, or related moderation action.
 func (s *Server) handleMod(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -115,9 +124,16 @@ func (s *Server) handleMod(w http.ResponseWriter, r *http.Request) {
 	}
 	switch req.Action {
 	case "kick":
+		// Kick and silence share one deadline. The peer is disconnected now and
+		// cannot establish a new presence until that deadline expires.
+		if c.silenced == nil {
+			c.silenced = make(map[string]int64)
+		}
+		until := time.Now().Add(s.silenceFor()).Unix()
+		c.silenced[req.Target] = until
 		delete(c.peers, req.Target)
 		delete(c.signals, req.Target)
-		log.Printf("kick %s from %s by %s", shortID(req.Target), shortID(req.CommunityID), shortID(req.PeerID))
+		log.Printf("kick %s from %s by %s (silenced until %d)", shortID(req.Target), shortID(req.CommunityID), shortID(req.PeerID), until)
 		s.publishPeerLocked(c, peerEvent{PeerID: req.Target, Online: false})
 		unlock = false
 		c.mu.Unlock()
@@ -174,7 +190,7 @@ func (s *Server) handleMod(w http.ResponseWriter, r *http.Request) {
 		if c.silenced == nil {
 			c.silenced = make(map[string]int64)
 		}
-		until := time.Now().Add(30 * time.Minute).Unix()
+		until := time.Now().Add(s.silenceFor()).Unix()
 		c.silenced[req.Target] = until
 		log.Printf("silence %s until %d", shortID(req.Target), until)
 	case "unsilence":

@@ -1,15 +1,18 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"f2f/internal/blocklist"
@@ -156,6 +159,12 @@ func main() {
 	configPath := flag.String("config", os.Getenv("F2F_CONFIG"), "path to JSON config file")
 	debug := flag.Bool("debug", false, "log HTTP method, route, status, and duration")
 	flag.Parse()
+	if handled, err := runAdminCommand(flag.Args(), *configPath); handled {
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	debugLogging = *debug || os.Getenv("F2F_DEBUG") == "1" || strings.EqualFold(os.Getenv("F2F_DEBUG"), "true")
 
 	cfg := loadConfig(*configPath)
@@ -207,6 +216,15 @@ func main() {
 		// Loopback is opt-in; an explicit false also overrides a JSON true.
 		cfg.AllowLoopback = enabled
 	}
+	if err := applyCommunityItemsEnv(&cfg); err != nil {
+		log.Fatalf("%v", err)
+	}
+	if err := applySilenceEnv(&cfg); err != nil {
+		log.Fatalf("%v", err)
+	}
+	if cfg.SilenceMinutes <= 0 {
+		cfg.SilenceMinutes = 30
+	}
 	if v := os.Getenv("F2F_MAX_CLIENTS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			cfg.MaxClients = n
@@ -240,6 +258,8 @@ func main() {
 		}
 	}
 	s := NewServer(cfg.OllamaURL, cfg.OllamaModel, cfg.OllamaExpertModel, cfg.DB, cfg.ModLevel, cfg.Blocklist, cfg.Blocklists, cfg.AutoBluetackL1, cfg.AllowCreate, cfg.AllowPrivate, cfg.PersistIndexes, cfg.AllowLoopback)
+	s.communityItemsDisabled = !cfg.CommunityItems
+	s.silenceDuration = time.Duration(cfg.SilenceMinutes) * time.Minute
 	if cfg.IndexTTLHours <= 0 {
 		cfg.IndexTTLHours = defaultIndexTTLHours
 	}
@@ -311,72 +331,74 @@ func main() {
 	mux.HandleFunc("/v1/community/migrate", s.handleMigrateCommunity)
 	mux.HandleFunc("/v1/community/leave", s.handleLeave)
 	mux.HandleFunc("/v1/community/transfer", s.handleTransfer)
-	mux.HandleFunc("/v1/community/poll", func(w http.ResponseWriter, r *http.Request) {
-		s.handleCreateCommunityItem(w, r, protocol.CommunityItemPoll)
-	})
-	mux.HandleFunc("/v1/community/idea", func(w http.ResponseWriter, r *http.Request) {
-		s.handleCreateCommunityItem(w, r, protocol.CommunityItemIdea)
-	})
-	mux.HandleFunc("/v1/community/polls", func(w http.ResponseWriter, r *http.Request) {
-		s.handleListCommunityItems(w, r, protocol.CommunityItemPoll, false)
-	})
-	mux.HandleFunc("/v1/community/ideas", func(w http.ResponseWriter, r *http.Request) {
-		s.handleListCommunityItems(w, r, protocol.CommunityItemIdea, false)
-	})
-	mux.HandleFunc("/v1/community/polls/count", func(w http.ResponseWriter, r *http.Request) {
-		s.handleCountCommunityItems(w, r, protocol.CommunityItemPoll)
-	})
-	mux.HandleFunc("/v1/community/ideas/count", func(w http.ResponseWriter, r *http.Request) {
-		s.handleCountCommunityItems(w, r, protocol.CommunityItemIdea)
-	})
-	mux.HandleFunc("/v1/community/polls/archives", func(w http.ResponseWriter, r *http.Request) {
-		s.handleListCommunityItems(w, r, protocol.CommunityItemPoll, true)
-	})
-	mux.HandleFunc("/v1/community/ideas/archives", func(w http.ResponseWriter, r *http.Request) {
-		s.handleListCommunityItems(w, r, protocol.CommunityItemIdea, true)
-	})
-	mux.HandleFunc("/v1/community/poll/action", func(w http.ResponseWriter, r *http.Request) {
-		s.handleCommunityItemAction(w, r, protocol.CommunityItemPoll)
-	})
-	mux.HandleFunc("/v1/community/idea/action", func(w http.ResponseWriter, r *http.Request) {
-		s.handleCommunityItemAction(w, r, protocol.CommunityItemIdea)
-	})
-	mux.HandleFunc("/v1/community/poll/vote", func(w http.ResponseWriter, r *http.Request) {
-		s.handleCommunityItemResponse(w, r, protocol.CommunityItemPoll, protocol.CommunityItemVote)
-	})
-	mux.HandleFunc("/v1/community/idea/react", func(w http.ResponseWriter, r *http.Request) {
-		s.handleCommunityItemResponse(w, r, protocol.CommunityItemIdea, protocol.CommunityItemReaction)
-	})
-	mux.HandleFunc("/v1/community/polls/votes", func(w http.ResponseWriter, r *http.Request) {
-		s.handleListCommunityItemResponses(w, r, protocol.CommunityItemPoll, protocol.CommunityItemVote, false)
-	})
-	mux.HandleFunc("/v1/community/polls/votes/archives", func(w http.ResponseWriter, r *http.Request) {
-		s.handleListCommunityItemResponses(w, r, protocol.CommunityItemPoll, protocol.CommunityItemVote, true)
-	})
-	mux.HandleFunc("/v1/community/ideas/reactions", func(w http.ResponseWriter, r *http.Request) {
-		s.handleListCommunityItemResponses(w, r, protocol.CommunityItemIdea, protocol.CommunityItemReaction, false)
-	})
-	mux.HandleFunc("/v1/community/ideas/reactions/archives", func(w http.ResponseWriter, r *http.Request) {
-		s.handleListCommunityItemResponses(w, r, protocol.CommunityItemIdea, protocol.CommunityItemReaction, true)
-	})
-	mux.HandleFunc("/v1/community/poll/report", func(w http.ResponseWriter, r *http.Request) {
-		s.handleCommunityItemReport(w, r, protocol.CommunityItemPoll)
-	})
-	mux.HandleFunc("/v1/community/idea/report", func(w http.ResponseWriter, r *http.Request) {
-		s.handleCommunityItemReport(w, r, protocol.CommunityItemIdea)
-	})
-	mux.HandleFunc("/v1/community/polls/reports", func(w http.ResponseWriter, r *http.Request) {
-		s.handleListCommunityItemReports(w, r, protocol.CommunityItemPoll)
-	})
-	mux.HandleFunc("/v1/community/ideas/reports", func(w http.ResponseWriter, r *http.Request) {
-		s.handleListCommunityItemReports(w, r, protocol.CommunityItemIdea)
-	})
-	mux.HandleFunc("/v1/community/poll/report/ignore", func(w http.ResponseWriter, r *http.Request) {
-		s.handleCommunityItemIgnore(w, r, protocol.CommunityItemPoll)
-	})
-	mux.HandleFunc("/v1/community/idea/report/ignore", func(w http.ResponseWriter, r *http.Request) {
-		s.handleCommunityItemIgnore(w, r, protocol.CommunityItemIdea)
-	})
+	if !s.communityItemsDisabled {
+		mux.HandleFunc("/v1/community/poll", func(w http.ResponseWriter, r *http.Request) {
+			s.handleCreateCommunityItem(w, r, protocol.CommunityItemPoll)
+		})
+		mux.HandleFunc("/v1/community/idea", func(w http.ResponseWriter, r *http.Request) {
+			s.handleCreateCommunityItem(w, r, protocol.CommunityItemIdea)
+		})
+		mux.HandleFunc("/v1/community/polls", func(w http.ResponseWriter, r *http.Request) {
+			s.handleListCommunityItems(w, r, protocol.CommunityItemPoll, false)
+		})
+		mux.HandleFunc("/v1/community/ideas", func(w http.ResponseWriter, r *http.Request) {
+			s.handleListCommunityItems(w, r, protocol.CommunityItemIdea, false)
+		})
+		mux.HandleFunc("/v1/community/polls/count", func(w http.ResponseWriter, r *http.Request) {
+			s.handleCountCommunityItems(w, r, protocol.CommunityItemPoll)
+		})
+		mux.HandleFunc("/v1/community/ideas/count", func(w http.ResponseWriter, r *http.Request) {
+			s.handleCountCommunityItems(w, r, protocol.CommunityItemIdea)
+		})
+		mux.HandleFunc("/v1/community/polls/archives", func(w http.ResponseWriter, r *http.Request) {
+			s.handleListCommunityItems(w, r, protocol.CommunityItemPoll, true)
+		})
+		mux.HandleFunc("/v1/community/ideas/archives", func(w http.ResponseWriter, r *http.Request) {
+			s.handleListCommunityItems(w, r, protocol.CommunityItemIdea, true)
+		})
+		mux.HandleFunc("/v1/community/poll/action", func(w http.ResponseWriter, r *http.Request) {
+			s.handleCommunityItemAction(w, r, protocol.CommunityItemPoll)
+		})
+		mux.HandleFunc("/v1/community/idea/action", func(w http.ResponseWriter, r *http.Request) {
+			s.handleCommunityItemAction(w, r, protocol.CommunityItemIdea)
+		})
+		mux.HandleFunc("/v1/community/poll/vote", func(w http.ResponseWriter, r *http.Request) {
+			s.handleCommunityItemResponse(w, r, protocol.CommunityItemPoll, protocol.CommunityItemVote)
+		})
+		mux.HandleFunc("/v1/community/idea/react", func(w http.ResponseWriter, r *http.Request) {
+			s.handleCommunityItemResponse(w, r, protocol.CommunityItemIdea, protocol.CommunityItemReaction)
+		})
+		mux.HandleFunc("/v1/community/polls/votes", func(w http.ResponseWriter, r *http.Request) {
+			s.handleListCommunityItemResponses(w, r, protocol.CommunityItemPoll, protocol.CommunityItemVote, false)
+		})
+		mux.HandleFunc("/v1/community/polls/votes/archives", func(w http.ResponseWriter, r *http.Request) {
+			s.handleListCommunityItemResponses(w, r, protocol.CommunityItemPoll, protocol.CommunityItemVote, true)
+		})
+		mux.HandleFunc("/v1/community/ideas/reactions", func(w http.ResponseWriter, r *http.Request) {
+			s.handleListCommunityItemResponses(w, r, protocol.CommunityItemIdea, protocol.CommunityItemReaction, false)
+		})
+		mux.HandleFunc("/v1/community/ideas/reactions/archives", func(w http.ResponseWriter, r *http.Request) {
+			s.handleListCommunityItemResponses(w, r, protocol.CommunityItemIdea, protocol.CommunityItemReaction, true)
+		})
+		mux.HandleFunc("/v1/community/poll/report", func(w http.ResponseWriter, r *http.Request) {
+			s.handleCommunityItemReport(w, r, protocol.CommunityItemPoll)
+		})
+		mux.HandleFunc("/v1/community/idea/report", func(w http.ResponseWriter, r *http.Request) {
+			s.handleCommunityItemReport(w, r, protocol.CommunityItemIdea)
+		})
+		mux.HandleFunc("/v1/community/polls/reports", func(w http.ResponseWriter, r *http.Request) {
+			s.handleListCommunityItemReports(w, r, protocol.CommunityItemPoll)
+		})
+		mux.HandleFunc("/v1/community/ideas/reports", func(w http.ResponseWriter, r *http.Request) {
+			s.handleListCommunityItemReports(w, r, protocol.CommunityItemIdea)
+		})
+		mux.HandleFunc("/v1/community/poll/report/ignore", func(w http.ResponseWriter, r *http.Request) {
+			s.handleCommunityItemIgnore(w, r, protocol.CommunityItemPoll)
+		})
+		mux.HandleFunc("/v1/community/idea/report/ignore", func(w http.ResponseWriter, r *http.Request) {
+			s.handleCommunityItemIgnore(w, r, protocol.CommunityItemIdea)
+		})
+	}
 	mux.HandleFunc("/v1/image/check", s.handleImageCheck)
 	mux.HandleFunc("/v1/alert", s.handleAlert)
 	mux.HandleFunc("/v1/metrics", s.handleMetrics)
@@ -395,8 +417,46 @@ func main() {
 	if err != nil {
 		log.Fatalf("listen %s: %v", cfg.Listen, err)
 	}
+	controlPath := *configPath
+	if strings.TrimSpace(controlPath) == "" {
+		controlPath = cfg.DB
+	}
+	controlPath, err = filepath.Abs(controlPath)
+	if err != nil {
+		log.Fatal(err)
+	}
+	httpServer := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	_, _, adminCleanup, adminErr := startAdminServer(s, controlPath, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = httpServer.Shutdown(ctx)
+	})
+	if adminErr != nil {
+		log.Printf("admin endpoint: %v", adminErr)
+	} else {
+		_ = os.Remove(reloadMarkerPath(controlPath))
+	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	go func() {
+		<-sigCh
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = httpServer.Shutdown(ctx)
+	}()
+
 	log.Printf("f2f server on %s (mod=%s, db=%s)", cfg.Listen, s.modLevel, cfg.DB)
-	log.Fatal(http.Serve(ln, handler))
+	serveErr := httpServer.Serve(ln)
+	if adminCleanup != nil {
+		adminCleanup()
+	}
+	closeServerStores(s)
+	_ = os.Remove(adminInfoPath(controlPath))
+	if serveErr != nil && serveErr != http.ErrServerClosed {
+		log.Fatal(serveErr)
+	}
 }
 
 // ollamaWatchInterval is how often a connector that answered at startup is checked again.

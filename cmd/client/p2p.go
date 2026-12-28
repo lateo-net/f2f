@@ -116,6 +116,9 @@ func (c *Client) sendPresence(honorRefresh bool) map[string]bool {
 	for _, comm := range comms {
 		reply, err := client.SendPresence(server, comm.ID, endpoint, publicEndpoint, name, c.identity, comm.Secret)
 		if err != nil {
+			if status, httpErr := client.HTTPStatus(err); httpErr {
+				c.noteServerHTTPStatus(status)
+			}
 			c.invalidatePeerAdmissionForConfig(comm, server, generation)
 			continue
 		}
@@ -351,6 +354,9 @@ func (c *Client) refreshPeers() {
 	for _, comm := range comms {
 		list, err := client.FetchPeers(server, comm.ID, c.identity, comm.Secret)
 		if err != nil {
+			if status, httpErr := client.HTTPStatus(err); httpErr {
+				c.noteServerHTTPStatus(status)
+			}
 			c.invalidatePeerAdmissionForConfig(comm, server, generation)
 			continue
 		}

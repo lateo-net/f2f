@@ -65,7 +65,7 @@ func TestLocalBotDropsFilesAndMemory(t *testing.T) {
 	c.relayMode = map[string]map[string]bool{"community": {"def": true}}
 	c.mu.Unlock()
 	got := c.localDiag(25 * time.Millisecond)
-	if !strings.Contains(got, "Latence de la commande : 25 ms") || !strings.Contains(got, "40 ms") {
+	if !strings.Contains(got, "| Indicateur | Valeur |") || !strings.Contains(got, "Latence de la commande") || !strings.Contains(got, "25 ms") || !strings.Contains(got, "40 ms") {
 		t.Fatalf("latency: %q", got)
 	}
 	if !strings.Contains(got, "1 directe(s), 1 en relais") {

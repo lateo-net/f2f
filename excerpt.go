@@ -16,6 +16,7 @@ const maxMatchRunes = 500
 // The administrator guide stays out of the prompt: it describes the machine.
 var memberGuides = []string{
 	"docs/USER-GUIDE.md",
+	"docs/COMMUNITY-ITEMS.md",
 	"docs/INSTALL-CLIENT.md",
 	"docs/WEBHOOKS.md",
 }
@@ -26,6 +27,7 @@ const moderatorGuide = "docs/MODERATOR-GUIDE.md"
 // guideLabel is the name shown above an excerpt. It is not a file path.
 var guideLabel = map[string]string{
 	"docs/USER-GUIDE.md":      "Guide utilisateur",
+	"docs/COMMUNITY-ITEMS.md": "Community items",
 	"docs/INSTALL-CLIENT.md":  "Installation du client",
 	"docs/WEBHOOKS.md":        "Webhooks",
 	"docs/MODERATOR-GUIDE.md": "Guide du modérateur",
@@ -154,23 +156,30 @@ func sortHits(hits []guideHit) {
 	}
 }
 
-// splitSections cuts markdown on second-level headings.
-// A fenced block is kept whole, so an example heading does not start a section.
+// splitSections cuts markdown on headings from level 2 to 6. The title keeps
+// the heading hierarchy, so a subsection is not confused with its parent.
+// Empty sections are skipped, and fenced code blocks stay whole.
 func splitSections(markdown string) []section {
+	type heading struct {
+		level int
+		title string
+	}
 	var out []section
+	var stack []heading
 	var title string
 	var b strings.Builder
 	fence := false
 	flush := func() {
 		body := strings.TrimSpace(b.String())
 		b.Reset()
-		if title == "" && body == "" {
+		if body == "" {
 			return
 		}
-		if title == "" {
-			title = "Introduction"
+		sectionTitle := title
+		if sectionTitle == "" {
+			sectionTitle = "Introduction"
 		}
-		out = append(out, section{title: title, body: body})
+		out = append(out, section{title: sectionTitle, body: body})
 	}
 	for _, line := range strings.Split(markdown, "\n") {
 		trim := strings.TrimSpace(line)
@@ -180,10 +189,26 @@ func splitSections(markdown string) []section {
 			b.WriteByte('\n')
 			continue
 		}
-		if !fence && strings.HasPrefix(trim, "## ") {
-			flush()
-			title = strings.TrimSpace(strings.TrimPrefix(trim, "## "))
-			continue
+		level := 0
+		for level < len(trim) && trim[level] == '#' {
+			level++
+		}
+		isHeading := !fence && level >= 2 && level <= 6 && level < len(trim) && (trim[level] == ' ' || trim[level] == '\t')
+		if isHeading {
+			headingTitle := strings.TrimSpace(trim[level+1:])
+			if headingTitle != "" {
+				flush()
+				for len(stack) > 0 && stack[len(stack)-1].level >= level {
+					stack = stack[:len(stack)-1]
+				}
+				stack = append(stack, heading{level: level, title: headingTitle})
+				parts := make([]string, len(stack))
+				for i, h := range stack {
+					parts[i] = h.title
+				}
+				title = strings.Join(parts, " — ")
+				continue
+			}
 		}
 		b.WriteString(line)
 		b.WriteByte('\n')

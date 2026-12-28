@@ -99,6 +99,7 @@ class Settings:
         self.binary = os.path.abspath(expand_path(os.environ.get("F2F_BIN", os.path.join(self.app_dir, "f2f-server"))))
         self.config = os.path.abspath(expand_path(os.environ.get("F2F_CONFIG", os.path.join(self.app_dir, "f2f-hosted-server.json"))))
         self.log_path = os.path.abspath(expand_path(os.environ.get("F2F_LOG", os.path.join(self.app_dir, "f2f.log"))))
+        self.db = os.path.join(self.app_dir, "f2f.db")
         self.lock_path = os.path.join(self.app_dir, "f2f.lock")
         self.token_path = os.path.join(self.app_dir, "proxy.token")
         self.token = ""
@@ -255,7 +256,25 @@ def read_listen(st):
         raise ProxyError("503 Service Unavailable", "Configuration f2f illisible.") from exc
     listen = expand_path(str(data.get("listen") or st.listen))
     st.listen = listen
+    db_override = os.environ.get("F2F_DB", "").strip()
+    st.db = expand_path(db_override or str(data.get("db") or st.db))
     return listen
+
+
+def reload_in_progress(st):
+    """Report whether an admin reload owns the backend transition.
+
+    The Go command uses the absolute config path when one is supplied, and the
+    database path otherwise. Check both forms so wrapper and CLI always agree.
+    """
+    config = getattr(st, "config", "")
+    db = getattr(st, "db", "")
+    markers = []
+    if config:
+        markers.append(config + ".reload")
+    if db:
+        markers.append(db + ".reload")
+    return any(os.path.exists(path) for path in markers)
 
 
 def describe_backend(listen):
@@ -404,22 +423,35 @@ def stop_server(st):
     """Stop every process of this account that is running the configured binary.
 
     A hand-started server holds the listen socket and has no proxy token.
-    The wrapper must replace it, or the token probe keeps failing.
+    The wrapper must replace it, or the token probe keeps failing. An admin
+    reload owns the transition and must never be interrupted by this fallback.
     """
+    if reload_in_progress(st):
+        log_line("reload in progress; refusing to stop backend processes")
+        return
     pids = pids_for(st.binary)
     if not pids:
         log_line("token rejected, but no f2f-server process of this account was found")
         return
     log_line("stopping f2f-server pids " + " ".join(str(pid) for pid in pids))
     for pid in pids:
+        if reload_in_progress(st):
+            log_line("reload started; stopping further backend kills")
+            return
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
     deadline = time.time() + 5
     while time.time() < deadline and pids_for(st.binary):
+        if reload_in_progress(st):
+            log_line("reload started; skipping forced backend kill")
+            return
         time.sleep(0.1)
     for pid in pids_for(st.binary):
+        if reload_in_progress(st):
+            log_line("reload started; skipping forced backend kill")
+            return
         try:
             os.kill(pid, signal.SIGKILL)
         except OSError:
@@ -428,10 +460,14 @@ def stop_server(st):
 
 def spawn_server(st):
     """Start f2f-server in its own session so a recycled WSGI worker does not kill it."""
+    if reload_in_progress(st):
+        raise ProxyError("503 Service Unavailable", "Rechargement du serveur en cours.")
     if not os.path.isfile(st.binary) or not os.access(st.binary, os.X_OK):
         raise ProxyError("503 Service Unavailable", "Binaire f2f-server absent ou non exécutable.")
     os.makedirs(st.app_dir, mode=0o711, exist_ok=True)
     _reap_children()
+    if reload_in_progress(st):
+        raise ProxyError("503 Service Unavailable", "Rechargement du serveur en cours.")
     log_handle = open(st.log_path, "ab")
     try:
         os.chmod(st.log_path, 0o600)
@@ -471,8 +507,10 @@ def ensure_server(restart_on_token_failure=False, st=None):
     if st is None:
         st = Settings()
     with _THREAD_LOCK:
-        ensure_token(st)
         read_listen(st)
+        if reload_in_progress(st):
+            raise ProxyError("503 Service Unavailable", "Rechargement du serveur en cours.")
+        ensure_token(st)
         # Reject a public listen before starting the process, so the token
         # is never sent anywhere but the local socket.
         describe_backend(st.listen)
@@ -480,6 +518,8 @@ def ensure_server(restart_on_token_failure=False, st=None):
         try:
             fcntl.flock(lock_handle, fcntl.LOCK_EX)
             if not can_connect(st):
+                if reload_in_progress(st):
+                    raise ProxyError("503 Service Unavailable", "Rechargement du serveur en cours.")
                 spawn_server(st)
             if token_accepted(st):
                 # A healthy probe ends the current restart episode. The next
@@ -497,7 +537,11 @@ def ensure_server(restart_on_token_failure=False, st=None):
                 )
             _RESTARTED_FOR_TOKEN = True
             log_line("restarting f2f-server: proxy token was rejected")
+            if reload_in_progress(st):
+                raise ProxyError("503 Service Unavailable", "Rechargement du serveur en cours.")
             stop_server(st)
+            if reload_in_progress(st):
+                raise ProxyError("503 Service Unavailable", "Rechargement du serveur en cours.")
             spawn_server(st)
             if token_accepted(st):
                 _RESTARTED_FOR_TOKEN = False

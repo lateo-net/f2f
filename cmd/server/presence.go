@@ -238,6 +238,9 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 		case "banned":
 			s.logRejected(req.PeerID, req.CommunityID, claimed, "banned")
 			http.Error(w, "banned", http.StatusForbidden)
+		case "silenced":
+			s.logRejected(req.PeerID, req.CommunityID, claimed, "silenced")
+			http.Error(w, "peer is silenced", http.StatusForbidden)
 		case "full":
 			s.logRejected(req.PeerID, req.CommunityID, claimed, "community is full")
 			http.Error(w, "community is full", http.StatusTooManyRequests)
@@ -270,7 +273,7 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 	// Active item counts travel with the existing presence heartbeat. They are
 	// optional metadata: a storage error simply omits the affected header and
 	// the client keeps its previous value instead of failing the presence.
-	if s.store != nil {
+	if s.store != nil && !s.communityItemsDisabled {
 		if count, err := s.store.CountCommunityItems(req.CommunityID, protocol.CommunityItemPoll, false); err == nil {
 			w.Header().Set(protocol.PollsCountHeader, strconv.Itoa(count))
 		}
@@ -340,6 +343,10 @@ func (s *Server) notePeerAdmitted(c *Community, cid, expectedKey string, next *P
 	if c.banned[next.PeerID] {
 		c.mu.Unlock()
 		return "banned", false
+	}
+	if peerSilencedLocked(c, next.PeerID, time.Now().Unix()) {
+		c.mu.Unlock()
+		return "silenced", false
 	}
 	if c.communityKey == "" {
 		c.mu.Unlock()

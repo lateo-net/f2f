@@ -1,5 +1,7 @@
 # Build f2f
 
+> **Pages liées :** [index de la documentation](../README.md) · [installation du serveur](INSTALL-SERVER.md) · [installation du client](INSTALL-CLIENT.md) · [hébergement mutualisé](SHARED-HOSTING.md)
+
 ## Prérequis des runners
 
 Les runners ForgeJo (self-hosted) doivent avoir :
@@ -21,9 +23,11 @@ which go
 |-----|------|--------|-------|-------|
 | `linux-amd64` | linux | amd64 | x86_64 | Serveurs et postes Linux x86_64 |
 | `linux-arm64` | linux | arm64 | aarch64 | DGX Spark, Raspberry Pi 4/5, serveurs ARM |
-| `windows-amd64` | windows | amd64 | x86_64 | Windows 10/11 desktop |
+| `windows-amd64` | windows | amd64 | x86_64 | Client Windows 10/11 ; le serveur Windows est seulement compilé, sans support ni tests |
 | `freebsd-amd64` | freebsd | amd64 | x86_64 | FreeBSD x86_64 |
 | `freebsd-arm64` | freebsd | arm64 | aarch64 | FreeBSD ARM64 |
+
+> **Serveur Windows :** la compilation de `f2f-server.exe` est possible, mais elle ne valide pas son exécution. Le serveur est prévu pour les systèmes de type UNIX/Linux, pas pour Windows ; le support du serveur sous Windows n’est pas un objectif du projet et le binaire serveur Windows n’est jamais testé. La partie client Windows reste une cible distincte.
 
 ## Ajouter une cible
 

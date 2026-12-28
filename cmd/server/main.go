@@ -116,6 +116,8 @@ type Server struct {
 	powChallenges          map[string]time.Time
 	powLimiters            [powLimiterShards]*rate.Limiter // bounded challenge buckets
 	allowCreate            bool
+	communityItemsDisabled bool
+	silenceDuration        time.Duration
 	reviewReported         bool
 	filterWords            bool // chat word lists; a per-community setting can override this either way
 	persistIndexes         bool

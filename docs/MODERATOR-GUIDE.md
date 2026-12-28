@@ -2,11 +2,13 @@
 
 Ce guide décrit ce que voit et règle le modérateur d’une communauté. Le parcours d’un membre (rejoindre, partager, chercher, discuter) reste dans le [Guide utilisateur](USER-GUIDE.md).
 
+> **Pages liées :** [index de la documentation](../README.md) · [guide administrateur](ADMIN-GUIDE.md) · [protocole](PROTOCOL.md) · [templates](TEMPLATE-GUIDE.md)
+
 La personne qui crée la communauté en est le modérateur. Il n’y en a qu’un à la fois. L’interface dit **modérateur**. Dans les journaux et dans la base, le rôle enregistré reste `creator`.
 
 ## Actions sur un participant
 
-Dans le chat du bot, le modérateur utilise les commandes slash ci-dessous avec le préfixe d’au moins 8 caractères du pair affiché par `/peers`, ou son pseudonyme exact s’il est unique dans la communauté ouverte. Ces commandes agissent sur la communauté ouverte. `/silence`, `/kick`, `/ban`, `/unban` et `/transfer` demandent une confirmation dans l’interface.
+Dans le chat du bot, le modérateur utilise les commandes slash ci-dessous avec le préfixe d’au moins 8 caractères du pair affiché par `/peers`, ou son pseudonyme exact s’il est unique dans la communauté ouverte. Ces commandes agissent sur la communauté ouverte. `/silence`, `/kick`, `/ban`, `/unban` et `/abdicate` demandent une confirmation dans l’interface.
 
 | Commande | Effet |
 |----------|-------|
@@ -14,7 +16,7 @@ Dans le chat du bot, le modérateur utilise les commandes slash ci-dessous avec 
 | `/kick <id>` | Déconnexion immédiate. Le pair peut revenir. |
 | `/ban <id>` | Exclusion durable de la communauté, conservée en base. |
 | `/unban <id>` | Rétablit l’accès d’un pair banni. Utilise son préfixe d’identifiant d’au moins 8 caractères ; si plusieurs bannis correspondent, précise davantage. |
-| `/transfer <id>` | Le pair en ligne devient modérateur. Une ligne sur le mur l’annonce. Les actions de ce guide passent avec lui. |
+| `/abdicate <id>` | Le pair en ligne devient modérateur. Une ligne sur le mur l’annonce. Les actions de ce guide passent avec lui. |
 
 `/peers` affiche le pseudonyme renseigné, l’identifiant court et la version des pairs en ligne. Pour `/unban`, réutilise le préfixe d’identifiant affiché avant le bannissement. Si un préfixe correspond à plusieurs pairs, rallonge-le. Les commandes de modération n’apparaissent dans les suggestions slash que pour le modérateur.
 
@@ -99,18 +101,20 @@ Le mur est chiffré. Le serveur ne lit pas les messages à l’intérieur, donc 
 
 Si les index de fichiers occupent 80 % ou plus de la mémoire que le serveur leur réserve, un bandeau te le dit. Les autres membres ne le voient pas.
 
-Dans le chat avec le bot, `/status` commence par la version du serveur et donne à tous les membres les pourcentages CPU, disque, RAM et VRAM disponibles. Pour toi seul, il ajoute avant la ligne des services :
+Dans le chat avec le bot, `/status` présente la version du serveur et les pourcentages CPU, disque, RAM et VRAM disponibles dans un tableau Markdown. Pour toi seul, il ajoute avant les services :
 
 - la mémoire vive du serveur, au même format que la charge et le disque (`ok`, `warn` ou `crit` ; le chiffre n’est écrit qu’en `crit`) ;
-- à la ligne suivante, l’espace pris par les index quand ils sont en mémoire.
+- l’espace pris par les index quand ils sont en mémoire.
 
 Près de la limite, le bot rappelle que l’administrateur peut activer les index permanents (`persist_indexes`) pour les sortir de la mémoire vive. Le serveur l’écrit aussi dans ses logs. Les seuils et la configuration sont dans le [Guide administrateur](ADMIN-GUIDE.md).
 
+`/status` ajoute un résumé SMART lorsque `smartctl` est disponible, ou une ligne « SMART : indisponible » sinon. Les détails par disque sont réservés au créateur et n'exposent ni chemin, ni numéro de série, ni modèle.
+
 Dans les suggestions du chat, `/status` est décrit pour toi comme incluant cette mémoire. `/claim` ne t’est pas proposé tant que tu as déjà le rôle.
 
-Les commandes `/info part`, `/info mem`, `/info gpu`, `/info load`, `/info temp` et `/info llm` ne sont proposées qu’à toi. Elles affichent les partitions, la mémoire, les cartes graphiques, la charge sur 1, 5 et 15 minutes, la durée de fonctionnement, la température du processeur, l’état LLM et les tags des modèles configurés. `/info api` reste proposé à tous les membres : il reprend les endpoints principaux du protocole.
+Les commandes `/info part`, `/info mem`, `/info gpu`, `/info load`, `/info temp` et `/info llm` ne sont proposées qu’à toi. Elles affichent les partitions, la mémoire, les cartes graphiques, la charge sur 1, 5 et 15 minutes, la durée de fonctionnement, les températures des capteurs, l’état LLM et les tags des modèles configurés, dans des tableaux Markdown. `/info api` reste proposé à tous les membres : il reprend les endpoints principaux du protocole.
 
-Une même commande ne peut pas être relancée immédiatement. Le relevé d’une carte donne son modèle, sa température, son utilisation et le nom des programmes, sans leurs arguments. L’adresse du service d’inférence n’est pas écrite.
+Une même commande ne peut pas être relancée immédiatement. `/info gpu` essaie `nvtop`, `nvidia-smi`, `amd-smi` et `gpustat` selon leur disponibilité, puis les informations PCI/DRM et NVIDIA du noyau si nécessaire. Le relevé donne les informations GPU disponibles, sans les arguments des processus, les chemins de périphériques ou l’adresse du service d’inférence.
 
 ## Quitter et laisser le rôle
 
@@ -142,13 +146,13 @@ La section **Modération du mur** n’apparaît que si tu modères au moins une 
 
 La règle fait au plus 2 000 caractères. Un texte vide efface la règle de la communauté. Elle n’est pas le secret, et elle n’est pas écrite dans les journaux. Le texte du mur non plus.
 
-Sans `ollama_url` sur le serveur, le formulaire est inactif et l’enregistrement est refusé. Le formulaire dépend de l’adresse configurée, pas de l’état du service.
+Sans `ollama_url` configuré pour le serveur, le formulaire est inactif et l’enregistrement est refusé. Le formulaire dépend de l’adresse configurée, pas de l’état du service.
 
 Le badge **LLM** à côté du bot est vert lorsque le service répond. La relecture d’une publication n’a lieu que dans ce cas. Le bouton d’envoi attend la réponse ; si l’appel échoue, le message n’est pas publié.
 
 Si l’administrateur a défini un niveau plus strict ou une règle dans `mod_prompt`, c’est la règle la plus stricte qui s’applique. Le modèle répond `YES` si le message respecte la règle, `NO` ou `NON` s’il la viole. Seul le premier mot compte ; une réponse floue laisse passer le message.
 
-Sans Ollama, une relecture de message signalé utilise une courte liste de mots-clés. Le salon et le chat privé utilisent le filtre local du client (`filters/badwords-fr` ou `filters/badwords-en`), selon la langue de l’interface. Voir le [Guide utilisateur](USER-GUIDE.md).
+Sans endpoint compatible Ollama, une relecture de message signalé utilise une courte liste de mots-clés. Le salon et le chat privé utilisent le filtre local du client (`filters/badwords-fr` ou `filters/badwords-en`), selon la langue de l’interface. Voir le [Guide utilisateur](USER-GUIDE.md).
 
 Dans la liste des communautés, **Filtrer les grossièretés** concerne les chats, pas le mur. La case est cochée quand le filtre s’applique. Le serveur l’active par défaut, mais ton choix enregistré l’emporte, y compris si l’administrateur a configuré `"filter_words": false`.
 

@@ -2,6 +2,8 @@
 
 Ce document s’adresse à la personne qui déploie et administre le serveur f2f.
 
+> **Pages liées :** [index de la documentation](../README.md) · [installation du serveur](INSTALL-SERVER.md) · [guide utilisateur](USER-GUIDE.md) · [protocole](PROTOCOL.md)
+
 ## Rôle de l’admin
 
 - Déployer et maintenir le serveur de découverte / signaling
@@ -33,7 +35,7 @@ Aucun flag métier n’est nécessaire (seul `-config` ou `F2F_CONFIG`).
 {
   "listen": ":8080",
   "db": "/var/lib/f2f/f2f.db",
-  "ollama_url": "http://127.0.0.1:11434",
+  "ollama_url": "http://llm.example.net:11434",
   "ollama_model": "ministral-3:3b",
   "ollama_expert_model": "",
   "ollama_decision_model": "",
@@ -41,6 +43,7 @@ Aucun flag métier n’est nécessaire (seul `-config` ou `F2F_CONFIG`).
   "index_ttl_hours": 128,
   "max_clients": 32,
   "allow_create": true,
+  "community_items": true,
   "allow_private": false,
   "allow_loopback": false,
   "filter_words": true,
@@ -50,6 +53,27 @@ Aucun flag métier n’est nécessaire (seul `-config` ou `F2F_CONFIG`).
   "blocklists": []
 }
 ```
+
+`ollama_url` peut désigner un endpoint local ou distant : proxy, load-balancer ou service LLM tel qu’Olla. Le serveur f2f appelle cette URL ; le service LLM n’a pas besoin d’être installé sur la même machine.
+
+### Commandes d’administration
+
+Les commandes admin sont dispatchées avant le démarrage normal du serveur ; elles ne changent pas le chemin de démarrage habituel. Les options globales (`-config`, `-debug`) doivent précéder la sous-commande.
+
+```text
+f2f-server help
+f2f-server ls
+f2f-server ps
+f2f-server rm <community-id> --yes [--force]
+f2f-server stop
+f2f-server reload
+```
+
+- `help` affiche les commandes sans ouvrir SQLite ni démarrer le serveur.
+- `ls` et `ps` interrogent le endpoint admin local ; `ps` indique les communautés actives et leur nombre de membres.
+- `rm` exige `--yes`. Si des membres sont actifs, `--force` est également requis. La suppression est transactionnelle et nettoie les données liées à la communauté.
+- `stop` et `reload` utilisent le endpoint admin local protégé par jeton. `reload` attend la fin gracieuse de l’ancien processus avant de lancer le nouveau avec les mêmes options globales.
+- Le endpoint admin écoute uniquement sur loopback et utilise un jeton aléatoire stocké dans un fichier mode `0600` à côté de la base (`<db>.admin`). Il n’est jamais journalisé.
 
 ### Conditions d’utilisation
 
@@ -64,6 +88,8 @@ Comportement :
 - Un texte trop long est ignoré. Le journal indique `terms too long, ignored` sans recopier le texte.
 
 La configuration est relue au démarrage. Après une modification, redémarre le serveur puis le client.
+
+`community_items` contrôle les sondages et la boîte à idées. Il est **activé par défaut**. Avec `"community_items": false`, le serveur n’expose pas leurs routes et le client masque leurs onglets. Tu peux aussi écrire `F2F_COMMUNITY_ITEMS=0` ou `F2F_COMMUNITY_ITEMS=false` pour désactiver la fonctionnalité, ou `1`/`true` pour la réactiver. Le [guide Community items](COMMUNITY-ITEMS.md) décrit leur utilisation.
 
 ### Variables d’environnement (surchargent le fichier)
 
@@ -82,8 +108,8 @@ La configuration est relue au démarrage. Après une modification, redémarre le
 | `F2F_PROXY_TOKEN` | Jeton du wrapper d’hébergement mutualisé. Vide : aucun en-tête d’adresse visiteur n’est lu. Le jeton n’est pas journalisé |
 | `F2F_AUTO_BLUETACK` | `1` ou `true` pour activer Level1 |
 | `F2F_ALLOW_LOOPBACK` | `true` pour autoriser les sources IPv4 loopback (`127.0.0.0/8`) pour un test local direct ; `false` par défaut |
-| `OLLAMA_URL` | URL Ollama (vide = bot sans LLM) |
-| `OLLAMA_MODEL` | Modèle Ollama |
+| `OLLAMA_URL` | URL de l’endpoint compatible Ollama, local ou distant (vide = bot sans LLM) |
+| `OLLAMA_MODEL` | Modèle de l’endpoint compatible Ollama |
 | `OLLAMA_EXPERT_MODEL` | Modèle expert optionnel, proposé aux membres dans le chat privé du bot |
 
 Les métriques sont historisées dans un fichier séparé (`*.metrics`).  
@@ -182,17 +208,21 @@ La recherche elle-même ne passe pas par le serveur : le texte cherché reste en
 
 `GET /v1/index` est limité à **2 requêtes par seconde** et par adresse (rafale de 8). `POST /v1/index` est limité à part, avant la lecture du corps : **une requête toutes les 30 secondes** et par adresse (rafale de 4). Un contenu différent de l’index déjà stocké est en plus limité à **un remplacement par minute** pour un même membre dans une communauté (rafale de 2). Un envoi identique ne réécrit pas le blob : il renouvelle seulement sa date de réception. Le serveur demande cet envoi dans la réponse de présence (`X-F2f-Index-Refresh`). La valeur `1`, pendant les 8 dernières heures avant expiration, est honorée au plus une fois toutes les 8 minutes. La valeur `2`, pour un client présent sans index, attend 2 heures plus un décalage d’au plus une heure, puis se répète au plus toutes les 8 heures pendant 32 minutes de présence ; le client y répond au plus une fois toutes les 8 heures. Un pair qui a manqué cette fenêtre est sollicité une fois à son retour. Ni `1` ni `2` n’est envoyé tant que le budget mémoire des index est haut ou plein. `X-F2f-Index-Held: 1` évite qu’un redémarrage renvoie une copie encore présente seulement lorsque l’index local est celui du dernier dépôt accepté. Un index différent est renvoyé. `X-F2f-Wall-Rev` et `X-F2f-Signal` évitent les lectures de mur et de signaux lorsqu’ils n’ont pas changé.
 
+Lorsqu’un client appartient à plusieurs communautés, son client espace les heartbeats et rafraîchissements par communauté et mutualise les sondes `/v1/info` pendant deux secondes. Les envois d’index sont espacés de 31 secondes au minimum entre deux requêtes pacées vers un même serveur, et de 62 secondes entre deux remplacements d’index pour une même communauté. Un 429 avec en-tête `Retry-After` est respecté, avec un délai plafonné à 5 minutes et au plus trois tentatives automatiques, sans marquer l’index comme accepté. Une communauté seule conserve l’envoi immédiat hors nouvelle tentative. Les lectures de pairs ne sont pas modifiées.
+
 `max_clients` (défaut **32**, ou `F2F_MAX_CLIENTS`) est le nombre de clients autorisés dans une communauté. Le serveur conserve au plus un index par client autorisé, et refuse un client de plus à la présence.
 
 Il n’y a pas de plafond fixe en octets par index : une bibliothèque de photos ou de musique en produit un gros. La somme de tous les index peut atteindre **la moitié de la RAM encore disponible** sur la machine. Ce chiffre est recalculé à chaque envoi. Au-delà, l’envoi est refusé.
 
 À partir de **80 %** du budget, le serveur écrit un avertissement dans ses logs, au plus toutes les 10 minutes tant que la pression persiste, puis à chaque refus. Le créateur de la communauté voit aussi cet avertissement dans son client.
 
-La commande bot `/status` donne à tout membre la version du serveur et les ressources regroupées sous **Ressources**. CPU, disque de données, RAM et VRAM locale suivent le format `Nom : ok|warn|crit (pourcentage utilisé)` ; les métriques non mesurables sont dites indisponibles. Le CPU et la VRAM locale passent à `warn` dès 80 % et à `crit` dès 95 %. Le disque et la RAM gardent les seuils de capacité ci-dessous. La charge moyenne reste affichée séparément. Seul le créateur voit le détail de la RAM disponible et la place prise par les index en mémoire. Les relevés système et Ollama sont mis en cache cinq secondes ; le relevé CPU prend 200 ms et chaque lecture GPU est bornée à 750 ms.
+La commande bot `/status` présente dans un tableau Markdown la version du serveur et les ressources CPU, disque de données, RAM et VRAM locale. Les métriques sont libellées `ok`, `warn` ou `crit`, avec leur pourcentage utilisé ; les métriques non mesurables sont dites indisponibles. Le CPU et la VRAM locale passent à `warn` dès 80 % et à `crit` dès 95 %. Le disque et la RAM gardent les seuils de capacité ci-dessous. La charge moyenne figure dans le tableau. Seul le créateur voit le détail de la RAM disponible et la place prise par les index en mémoire. Les relevés système et ceux de l’endpoint compatible Ollama sont mis en cache cinq secondes ; le relevé CPU prend 200 ms et chaque lecture GPU est bornée à 750 ms. Le résumé SMART apparaît lorsque `smartctl` fournit une lecture ; à défaut, une ligne « SMART : indisponible » est affichée. Les lectures utilisent `--scan-open` et `-a` en repli. Les détails par disque sont réservés au créateur et ne contiennent ni chemin, ni numéro de série, ni modèle. La lecture SMART est mise en cache 30 secondes et limitée à deux disques.
+
+`/info gpu` essaie `nvtop`, `nvidia-smi`, `amd-smi` et `gpustat` dans cet ordre, puis les informations PCI/DRM et NVIDIA du noyau si aucun outil ne fournit de relevé. Seules les informations GPU normalisées sont affichées : pas de chemins de périphériques, de numéros de série ni d’arguments de processus.
 
 La VRAM n’est indiquée que si `nvtop` fournit des octets utilisés et totaux. Sur une architecture à mémoire unifiée comme le DGX Spark, il n’y a pas de VRAM dédiée à mesurer séparément ; le statut indique alors que la mesure est indisponible au lieu de confondre mémoire système et VRAM. [NVIDIA décrit la mémoire unifiée du DGX Spark](https://docs.nvidia.com/dgx/dgx-spark/hardware.html) et précise que `nvidia-smi` ne rapporte l’utilisation mémoire que pour la VRAM dédiée ([support NVIDIA](https://nvidia.custhelp.com/app/answers/detail/a_id/5775/kw/changing%20settings/related/1)).
 
-Les informations Ollama sont regroupées sous **Ollama** : état du connecteur, modèle standard et modèle expert éventuel, puis mémoire GPU attribuée par Ollama aux modèles chargés. `GET /api/ps` et son champ `size_vram` donnent une quantité, pas le pourcentage d’occupation globale ni la charge de calcul du GPU ; Ollama ne fournit pas le total VRAM dans cette réponse. Si le champ manque ou si l’endpoint compatible ne le prend pas en charge, le statut indique que la mesure est indisponible. Sur une machine à mémoire unifiée, une valeur nulle rapportée par Ollama ne prouve pas que le GPU ne travaille pas.
+Les informations de l’endpoint compatible Ollama sont regroupées sous **Endpoint compatible Ollama** : état du connecteur, modèle standard et modèle expert éventuel, puis mémoire GPU attribuée par cet endpoint aux modèles chargés. `GET /api/ps` et son champ `size_vram` donnent une quantité, pas le pourcentage d’occupation globale ni la charge de calcul du GPU ; cet endpoint ne fournit pas le total VRAM dans cette réponse. Si le champ manque ou si l’endpoint compatible ne le prend pas en charge, le statut indique que la mesure est indisponible. Sur une machine à mémoire unifiée, une valeur nulle rapportée par cet endpoint ne prouve pas que le GPU ne travaille pas. L’endpoint peut être distant (proxy ou load-balancer) : ces informations décrivent le service contacté, pas nécessairement la machine f2f.
 
 Seuils :
 
@@ -201,7 +231,7 @@ Seuils :
 - Charge moyenne : `warn` à partir d’un point par cœur ; `crit` à partir de deux.
 - Les pourcentages sont toujours affichés ; le détail de RAM disponible reste réservé au créateur.
 
-`GET /v1/info` ne publie pas `index_memory` (`ok`, `high` ou `full`) ni `index_memory_percent` à une requête anonyme. Ces champs ne sont ajoutés que lorsque le créateur fournit les signatures de la charge `info` et une présence courante ; les autres membres ne les reçoivent pas. Les chemins disque, arguments de processus et messages d’erreur bruts ne sont pas publiés. L’état Ollama apparaît dans son bloc dédié ; SQLite et les listes de blocage demandées apparaissent dans la ligne des services quand ils échouent.
+`GET /v1/info` ne publie pas `index_memory` (`ok`, `high` ou `full`) ni `index_memory_percent` à une requête anonyme. Ces champs ne sont ajoutés que lorsque le créateur fournit les signatures de la charge `info` et une présence courante ; les autres membres ne les reçoivent pas. Les chemins disque, arguments de processus et messages d’erreur bruts ne sont pas publiés. L’état de l’endpoint compatible Ollama apparaît dans son bloc dédié ; SQLite et les listes de blocage demandées apparaissent dans la ligne des services quand ils échouent.
 
 ### Relecture des messages signalés
 
@@ -209,7 +239,7 @@ Seuils :
 "review_reported": true
 ```
 
-Désactivé par défaut. Si c’est activé, un message du mur qu’un membre signale est envoyé à l’assistant du serveur (Ollama, si configuré). Le client n’a pas ce réglage : le mur est chiffré, donc seul le client qui signale peut transmettre le texte, et il le fait uniquement parce que le serveur l’exige.
+Désactivé par défaut. Si c’est activé, un message du mur qu’un membre signale est envoyé à l’assistant du serveur (endpoint compatible Ollama, si configuré). Le client n’a pas ce réglage : le mur est chiffré, donc seul le client qui signale peut transmettre le texte, et il le fait uniquement parce que le serveur l’exige.
 
 ### Filtre de mots dans les chats
 
@@ -236,9 +266,9 @@ Le silence est stocké en mémoire et expiré automatiquement.
 
 Un membre peut quitter (`POST /v1/community/leave`, payload signé `leave`). S’il était le créateur, la colonne `creator` est vidée et le serveur journalise que le rôle est ouvert. La communauté reste. Un autre membre la reprend avec `/claim` auprès du bot. Le créateur peut aussi donner le rôle tout de suite (`POST /v1/community/transfer`, payload `transfer|{peer}`) à un pair présent et non banni. Le départ retire l’index de fichiers de ce pair. Un pair banni peut quand même quitter : l’exclusion reste enregistrée, il ne peut ni reprendre le rôle ni le recevoir. La lecture du rôle exige une présence fraîche et ne conditionne pas le départ ; le client peut tenter la requête signée même si cette lecture échoue, et le serveur reste l’unique autorité pour confirmer le départ.
 
-## Bot Ollama
+## Bot avec endpoint compatible Ollama
 
-L’intégration Ollama est facultative. Sans `ollama_url`, le bot reste disponible pour ses commandes, mais ne génère pas de réponses LLM.
+L’intégration d’un endpoint compatible Ollama est facultative, locale ou distante. Sans `ollama_url`, le bot reste disponible pour ses commandes, mais ne génère pas de réponses LLM.
 
 Le serveur vérifie au démarrage que l’API répond et que les modèles standard et expert figurent dans `/api/tags`, puis répète la vérification chaque minute, même si le service ou les modèles étaient indisponibles au démarrage. Il journalise les transitions. Les générations standard peuvent durer jusqu’à 4 minutes, les relectures courtes jusqu’à 128 secondes et le profil expert jusqu’à 8 minutes. Les clients attendent jusqu’à 4 minutes pour le modèle standard, 136 secondes pour une relecture du mur et 8 minutes pour le modèle expert. Le modèle standard accepte deux générations simultanées ; un membre ne peut en lancer qu’une toutes les 5 secondes. L’exemple Nginx garde la connexion de lecture ouverte 8 minutes. En cas d’erreur ou de dépassement du délai, le chat standard affiche une réponse de secours explicite ; le profil expert indique que la génération a échoué. Les commandes locales restent accessibles.
 
@@ -249,12 +279,12 @@ Configuration des modèles :
 - `ollama_decision_model` réserve le tag d’un modèle décisionnel destiné à accélérer les évaluations YES/NO. Pour l’instant, il est uniquement affiché par `/info llm` et n’est pas chargé ni utilisé.
 - Une valeur vide, ou identique au modèle standard, désactive le choix expert.
 - Le modèle standard reste utilisé pour la modération, les commandes, les relectures et les réponses par défaut.
-- Le serveur exécute jusqu’à quatre générations expertes à la fois et limite chaque membre à une requête toutes les 4 secondes. Si les quatre places sont prises, une demande attend au plus 30 secondes. Ollama met en file les générations admises. Ollama alloue la fenêtre de contexte au chargement, selon sa propre configuration (`OLLAMA_CONTEXT_LENGTH`, paramètre du modèle, ou défaut lié à la VRAM). Le serveur lit cette fenêtre dans `/api/ps`, compacte d’abord l’historique puis la documentation si le prompt ne tient pas, et demande à Ollama de refuser une coupe silencieuse. `/status` indique la fenêtre chargée. Si le contexte a été réduit ou si la réponse a été coupée, le chat l’indique. Le premier appel peut charger le modèle et durer jusqu’à huit minutes. Les appels standard utilisent également un délai maximal de quatre minutes.
+- Le serveur exécute jusqu’à quatre générations expertes à la fois et limite chaque membre à une requête toutes les 4 secondes. Si les quatre places sont prises, une demande attend au plus 30 secondes. L’endpoint compatible Ollama met en file les générations admises. L’endpoint compatible Ollama alloue la fenêtre de contexte au chargement, selon sa propre configuration (`OLLAMA_CONTEXT_LENGTH`, paramètre du modèle, ou défaut lié à la VRAM). Le serveur lit cette fenêtre dans `/api/ps`, compacte d’abord l’historique puis la documentation si le prompt ne tient pas, et demande à cet endpoint de refuser une coupe silencieuse. `/status` indique la fenêtre chargée. Si le contexte a été réduit ou si la réponse a été coupée, le chat l’indique. Le premier appel peut charger le modèle et durer jusqu’à huit minutes. Les appels standard utilisent également un délai maximal de quatre minutes. Ces files, fenêtres et compteurs appartiennent à l’endpoint contacté, qui peut être distant.
 
-Au démarrage, le journal indique si Ollama est configuré et si le modèle standard est prêt. Le serveur vérifie ensuite le modèle standard et le modèle expert chaque minute et journalise leurs transitions. `/info llm` et le badge LLM indiquent si le modèle standard est prêt, sans exposer l’adresse du service.
+Au démarrage, le journal indique si un endpoint compatible Ollama est configuré et si le modèle standard est prêt. Le serveur vérifie ensuite le modèle standard et le modèle expert chaque minute et journalise leurs transitions. `/info llm` et le badge LLM indiquent si le modèle standard est prêt, sans exposer l’adresse du service.
 
 Quand elle est activée :
-- Assistance conversationnelle. Pour les questions sur f2f, le modèle reçoit au plus deux sections pertinentes des guides compilés (guide utilisateur, installation client, webhooks, et guide du modérateur si l’auteur est modérateur). Le guide administrateur n’est pas envoyé. Pour les autres questions, le bot répond normalement.
+- Assistance conversationnelle. Pour les questions sur f2f, le modèle reçoit au plus deux sections pertinentes des guides compilés (guide utilisateur, community items, installation client, webhooks, et guide du modérateur si l’auteur est modérateur). Le guide administrateur et le guide de protocole ne sont pas envoyés. Pour les autres questions, le bot répond normalement.
 - Évaluation du mur selon le niveau et le prompt configurés. Une indisponibilité n’autorise pas le message.
 - L’accélération des évaluations YES/NO par modèle décisionnel n’est pas encore implémentée.
 
@@ -278,11 +308,11 @@ Si le créateur d’une communauté définit son propre niveau / prompt, **le pl
 
 ### Endpoint utile
 
-- `POST /v1/moderate-text` — évalue un texte signé sur son empreinte SHA-256 (4 096 caractères au plus). Limite : une requête par adresse toutes les 2 secondes, rafale de 4. Le texte et la règle ne sont pas journalisés. Si Ollama est configuré mais indisponible, l’action est `unavailable` et le client ne publie pas le message du mur. Sans Ollama, la route utilise une courte liste de mots-clés.
-- `GET` et `POST /v1/community/mod` — le modérateur lit ou remplace le niveau et la règle de sa communauté. La lecture exige les signatures pair et de communauté (`mod-read`) ainsi qu’une présence courante ; l’écriture conserve la signature pair et le contrôle du rôle. Le texte de la règle n’est pas journalisé. Le formulaire client se trouve dans **Paramètres** ; il est inactif sans Ollama.
+- `POST /v1/moderate-text` — évalue un texte signé sur son empreinte SHA-256 (4 096 caractères au plus). Limite : une requête par adresse toutes les 2 secondes, rafale de 4. Le texte et la règle ne sont pas journalisés. Si un endpoint compatible Ollama est configuré mais indisponible, l’action est `unavailable` et le client ne publie pas le message du mur. Sans endpoint compatible Ollama, la route utilise une courte liste de mots-clés.
+- `GET` et `POST /v1/community/mod` — le modérateur lit ou remplace le niveau et la règle de sa communauté. La lecture exige les signatures pair et de communauté (`mod-read`) ainsi qu’une présence courante ; l’écriture conserve la signature pair et le contrôle du rôle. Le texte de la règle n’est pas journalisé. Le formulaire client se trouve dans **Paramètres** ; il est inactif sans endpoint compatible Ollama.
 - `GET` et `POST /v1/community/wall-post` — le modérateur réserve (`wallpost|mod`) ou rouvre (`wallpost|all`) la publication. La lecture (`wallpost-read`) donne les restrictions individuelles. Une réponse de modération `ban` révoque le droit de publier sur le mur, stocké dans SQLite ; le modérateur le rétablit avec `wallpost-restore|<peer_id>`. Le serveur refuse les publications d’un pair absent, d’un pair révoqué ou d’un autre membre quand le mur est réservé. Les réactions et les avis relayés par le modérateur restent possibles.
 - `GET` et `POST /v1/community/word-filter` — configure le masquage des grossièretés dans le salon et le chat privé. La lecture est signée `wordfilter-read` ; l’écriture, réservée au modérateur, est signée `wordfilter|on` ou `wordfilter|off`. Sans réglage de communauté, les clients suivent `filter_words` (vrai par défaut).
-- `GET /v1/info` — indique `ollama`, `ollama_up` et `filter_words`, sans publier l’adresse d’Ollama. Le badge **LLM** est vert seulement si l’endpoint répond et si le modèle standard est présent.
+- `GET /v1/info` — indique `ollama`, `ollama_up` et `filter_words`, sans publier l’adresse de l’endpoint compatible Ollama. Le badge **LLM** est vert seulement si l’endpoint répond et si le modèle standard est présent.
 
 ## Blocklist
 
