@@ -3,7 +3,7 @@
   "db": "./f2f.db",
   "ollama_url": "http://localhost:11434",
   "ollama_model": "ministral-3:3b",
-  "ollama_expert_model": "mistral-5-nano:95b-a7b",
+  "ollama_expert_model": "gemma4:e4b",
   "ollama_decision_model": "d1:3b",
   "mod_level": "warn",
   "mod_prompt": "Espace de travail. Ton professionnel et respectueux. Interdis : hors-sujet excessif, insultes, contenu NSFW, spam. Autorise : discussions techniques, feedback constructif, humour léger. Réponds uniquement YES ou NO.",

@@ -9,6 +9,7 @@ f2f-index.json
 .claude/
 .codex/
 .artifacts/
+*.json.admin
 *.tar.gz
 /walls/
 /downloads/

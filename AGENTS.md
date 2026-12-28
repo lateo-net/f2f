@@ -28,8 +28,9 @@ Recent commits use short, direct summaries, usually describing the change (for e
 
 Never commit real secrets, private community data, or production configuration. Use `examples/` for safe sample settings. Consider abuse limits and input validation when adding endpoints or peer-facing behavior, and document any new configuration in the installation or admin guides.
 
-## Additional directes in french
+## Additional directives in french
 
 - La protection contre les abus à l'encontre des clients et du serveur est toujours considérée - fais des propositions en ce sens le cas échéant.
 - Chaque fonction doit avoir sa docstring. Toute portion obscure du code (difficilement lisible) doit être explicitée
 - Utilise de préférence la bibliothèque standard quand possible
+- Pour les constantes numériques définies en dur dans le code, tu proposeras des valeurs saines en puissances de 2 et multiples de 8.
