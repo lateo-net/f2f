@@ -150,6 +150,15 @@ button.pick { border-bottom: none; padding-bottom: .2rem; }
 .post:first-child { border-top: none; }
 .avatar { width: 2.5rem; height: 2.5rem; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: .78rem; font-weight: 700; flex: none; object-fit: cover; background: #e7eaf0; }
 img.avatar { display: block; }
+.avatar-picks { max-height: 24rem; overflow: auto; margin: .45rem 0 .2rem; }
+.avatar-sheet { margin: .35rem 0 .7rem; }
+.avatar-sheet h3 { font-size: .92rem; margin: 0 0 .3rem; font-weight: 650; }
+.avatar-grid { display: flex; flex-wrap: wrap; gap: .35rem; }
+button.avatar-pick { width: 2.75rem; height: 2.75rem; padding: 0; margin: 0; border-radius: 50%; border: 2px solid transparent; background: transparent; cursor: pointer; }
+button.avatar-pick img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; background: #e7eaf0; }
+button.avatar-pick.mine { border-color: #0b57d0; }
+#avatar-hover { position: fixed; z-index: 85; width: 96px; height: 96px; padding: 0; border-radius: 50%; border: 1px solid #c5ceda; background: #e7eaf0; box-shadow: 0 8px 24px rgba(0,0,0,.28); pointer-events: none; }
+#avatar-hover img { width: 96px; height: 96px; border-radius: 50%; object-fit: cover; display: block; }
 button.person { display: flex; align-items: center; gap: .55rem; }
 .llm { display: inline-flex; align-items: center; gap: .28rem; margin-left: .4rem; font-style: normal; font-size: .68rem; font-weight: 700; letter-spacing: .03em; color: #5c6570; vertical-align: middle; }
 .llm i { width: .55rem; height: .55rem; border-radius: 50%; background: #9aa0a6; display: inline-block; }
@@ -511,8 +520,11 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
         <textarea id="description" name="description" rows="3" maxlength="512" data-ph="description_placeholder"></textarea>
         <button data-t="save"></button>
       </form>
+      <p class="row"><span data-t="avatar_pick"></span> <button type="button" class="info" data-tip-key="avatar_pick_help">i</button></p>
+      <div id="avatar-picks" class="avatar-picks" hidden></div>
       <form id="form-avatar" class="row">
         <img id="avatar-preview" class="avatar" alt="" hidden>
+        <span data-t="avatar_upload_own"></span>
         <input type="file" name="file" accept="image/*">
         <button data-t="upload_avatar"></button>
         <button type="button" class="info" data-tip-key="avatar_file_help">i</button>
@@ -2468,6 +2480,7 @@ function paintSettings() {
     preview.hidden = !avatarSrc;
     if (avatarSrc) preview.src = avatarSrc;
   }
+  paintAvatarPicks();
   var items = (state.communities || []).map(function (c) { return {value: c.id, label: c.name}; });
   syncSelect(document.getElementById('ctx-community'), items, false);
   syncSelect(document.getElementById('share-community'), items, true);
@@ -3507,6 +3520,102 @@ document.getElementById('form-avatar').addEventListener('submit', function (ev) 
     postJSON('/avatar', {data: reader.result}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { notice(e.message); });
   };
   reader.readAsDataURL(f);
+});
+var avatarCatalogReady = false;
+var avatarCatalogLoading = false;
+// loadAvatarCatalog fills the provided portraits once the Avatar section is open.
+// Faces are local images, not data URLs, so the 2-second /state poll stays small.
+function loadAvatarCatalog() {
+  var box = document.getElementById('avatar-picks');
+  var panel = document.querySelector('details[data-section="avatar"]');
+  if (!box || !panel || !panel.open || avatarCatalogReady || avatarCatalogLoading) return;
+  avatarCatalogLoading = true;
+  fetch('/avatar-catalog').then(function (r) {
+    if (!r.ok) throw new Error('avatars');
+    return r.json();
+  }).then(function (data) {
+    var sheets = (data && data.sheets) || [];
+    box.innerHTML = sheets.map(function (sheet) {
+      var title = T[sheet.title] || sheet.id || '';
+      var cells = '';
+      var nFaces = sheet.faces || 16;
+      for (var n = 0; n < nFaces; n++) {
+        var pick = String(sheet.id || '') + '/' + n;
+        cells += '<button type="button" class="avatar-pick" data-avatar-pick="' + esc(pick) + '" aria-label="' + esc(title + ' ' + (n + 1)) + '"><img alt="" src="/avatar-face?sheet=' + encodeURIComponent(sheet.id || '') + '&n=' + n + '"></button>';
+      }
+      return '<div class="avatar-sheet"><h3>' + esc(title) + '</h3><div class="avatar-grid">' + cells + '</div></div>';
+    }).join('');
+    box.hidden = sheets.length === 0;
+    avatarCatalogReady = true;
+    paintAvatarPicks();
+  }).catch(function () {
+    avatarCatalogLoading = false;
+  }).then(function () {
+    avatarCatalogLoading = false;
+  });
+}
+// paintAvatarPicks marks the embedded portrait currently stored, if any.
+function paintAvatarPicks() {
+  loadAvatarCatalog();
+  var pick = (state && state.avatar_pick) || '';
+  document.querySelectorAll('#avatar-picks button.avatar-pick').forEach(function (btn) {
+    btn.classList.toggle('mine', !!pick && btn.dataset.avatarPick === pick);
+  });
+}
+document.getElementById('avatar-picks').addEventListener('click', function (ev) {
+  var btn = ev.target.closest('button.avatar-pick');
+  if (!btn) return;
+  postJSON('/avatar', {pick: btn.dataset.avatarPick}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { notice(e.message); });
+});
+// Hover preview of a provided portrait, at the stored picture size (96 px).
+var avatarHover = document.createElement('div');
+avatarHover.id = 'avatar-hover';
+avatarHover.hidden = true;
+avatarHover.innerHTML = '<img alt="">';
+document.body.appendChild(avatarHover);
+function placeAvatarHover(anchor) {
+  var box = anchor.getBoundingClientRect();
+  var size = 96;
+  var left = box.right + 8;
+  var top = box.top + (box.height - size) / 2;
+  if (left + size > window.innerWidth - 8) left = box.left - size - 8;
+  if (left < 8) left = 8;
+  if (top < 8) top = 8;
+  if (top + size > window.innerHeight - 8) top = window.innerHeight - size - 8;
+  avatarHover.style.left = left + 'px';
+  avatarHover.style.top = top + 'px';
+}
+function showAvatarHover(btn) {
+  var img = btn && btn.querySelector('img');
+  if (!img || !img.getAttribute('src')) return;
+  avatarHover.querySelector('img').src = img.src;
+  avatarHover.hidden = false;
+  placeAvatarHover(btn);
+}
+function hideAvatarHover() {
+  avatarHover.hidden = true;
+}
+document.getElementById('avatar-picks').addEventListener('mouseover', function (ev) {
+  var btn = ev.target.closest('button.avatar-pick');
+  if (btn) showAvatarHover(btn);
+});
+document.getElementById('avatar-picks').addEventListener('mouseout', function (ev) {
+  var btn = ev.target.closest('button.avatar-pick');
+  if (!btn) return;
+  var next = ev.relatedTarget && ev.relatedTarget.closest ? ev.relatedTarget.closest('button.avatar-pick') : null;
+  if (next === btn) return;
+  hideAvatarHover();
+});
+document.getElementById('avatar-picks').addEventListener('focusin', function (ev) {
+  var btn = ev.target.closest('button.avatar-pick');
+  if (btn) showAvatarHover(btn);
+});
+document.getElementById('avatar-picks').addEventListener('focusout', function () {
+  hideAvatarHover();
+});
+document.getElementById('avatar-picks').addEventListener('scroll', hideAvatarHover);
+document.querySelector('details[data-section="avatar"]').addEventListener('toggle', function () {
+  loadAvatarCatalog();
 });
 document.getElementById('form-nick').addEventListener('submit', function (ev) {
   ev.preventDefault();

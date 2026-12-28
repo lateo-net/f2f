@@ -139,6 +139,8 @@ Les commandes du bot `/peers`, `/status` et `/diag` affichent les pairs en ligne
 
 Dans **Paramètres**, tu peux choisir un pseudonyme de 32 caractères au plus. Il est signé et partagé avec les autres membres ; un champ vide affiche ton identifiant court. Le mur garde ce nom dans le message chiffré : les autres le voient même si tu n'es plus en ligne. Une image de profil JPEG ou PNG est réduite (96 pixels, 32 Ko au plus) puis envoyée aux membres connectés, en direct ou par le relais chiffré. Tant qu'ils ne l'ont pas reçue, ils voient des initiales. Un clic sur un participant ouvre son chat privé.
 
+Dans **Paramètres > Avatar**, des portraits fournis avec le client sont proposés par thèmes, avant le formulaire d’ajout. Un clic en choisit un. Le survol montre l’image à sa taille réelle. Tu peux toujours ajouter la tienne en JPEG ou PNG.
+
 Le champ **Description** dans **Paramètres > Avatar** accepte 512 caractères au plus. Il est enregistré localement et inclus dans le profil partagé avec les autres membres, puis affiché dans leurs cartes de participant. Les anciens profils sans ce champ conservent leur description existante lors d’une mise à jour.
 
 ### Chat room

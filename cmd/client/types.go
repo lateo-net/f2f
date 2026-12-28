@@ -62,6 +62,7 @@ type Config struct {
 	ListenAddr        string            `json:"listen_addr"`
 	PublicEndpoint    string            `json:"public_endpoint,omitempty"` // optional port-forwarded public host:port
 	Avatar            string            `json:"avatar"`
+	AvatarPick        string            `json:"avatar_pick,omitempty"`
 	UIToken           string            `json:"ui_token"`
 	HookTokens        map[string]string `json:"hook_tokens,omitempty"` // community id -> workflow token; same sensitivity as the community secret
 	PeerID            string            `json:"peer_id,omitempty"`

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -320,6 +321,7 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"nickname":                c.config.Nickname,
 		"description":             c.config.Description,
 		"avatar":                  safeAvatarData(c.config.Avatar),
+		"avatar_pick":             safeAvatarPick(c.config.AvatarPick),
 		"profiles":                c.profilesForUI(),
 		"profile_rev":             c.profileRev,
 		"bot_avatar":              defaultAvatar(),
@@ -624,9 +626,26 @@ func (c *Client) handleAvatar(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Data string `json:"data"`
+		Pick string `json:"pick"`
 	}
 	if err := decodeJSON(r, 12<<20, &req); err != nil {
 		http.Error(w, "image trop lourde ou illisible", http.StatusBadRequest)
+		return
+	}
+	if req.Pick != "" {
+		if req.Data != "" {
+			http.Error(w, "image refusée", http.StatusBadRequest)
+			return
+		}
+		if err := c.pickAvatar(req.Pick); err != nil {
+			if errors.Is(err, errAvatarPick) {
+				http.Error(w, "avatar refusé", http.StatusBadRequest)
+				return
+			}
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	next, err := shrinkAvatar(req.Data)
@@ -634,14 +653,10 @@ func (c *Client) handleAvatar(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "image refusée", http.StatusBadRequest)
 		return
 	}
-	c.mu.Lock()
-	c.config.Avatar = next
-	c.mu.Unlock()
-	if err := c.saveConfig(); err != nil {
+	if err := c.storeAvatar(next, ""); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	go c.announceProfile()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -809,6 +824,10 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 		c.handlePrepareImage(w, r)
 	case "/avatar":
 		c.handleAvatar(w, r)
+	case "/avatar-catalog":
+		c.handleAvatarCatalog(w, r)
+	case "/avatar-face":
+		c.handleAvatarFace(w, r)
 	case "/mute":
 		c.handleMute(w, r)
 	case "/wall-delete":

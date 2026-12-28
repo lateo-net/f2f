@@ -67,7 +67,7 @@ Légende :
 - [x] Index incrémental (mtime + taille)
 - [x] i18n (fr_FR défaut, en_US)
 - [x] Notifications (notify-send Linux/FreeBSD, toasts Windows)
-- [x] Avatars (défaut + upload)
+- [x] Avatars (défaut, sélection fournie + upload)
 - [x] Champ description dans les paramètres et les profils partagés
 - [x] Séparation du contenu et du formulaire du Wall, avec Entrée pour passer à la ligne
 - [x] Rate-limit effectif (global + par pair)

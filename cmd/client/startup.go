@@ -201,6 +201,8 @@ func main() {
 	mux.HandleFunc("/backup-request", c.handleUI)
 	mux.HandleFunc("/server-info", c.handleUI)
 	mux.HandleFunc("/avatar", c.handleUI)
+	mux.HandleFunc("/avatar-catalog", c.handleUI)
+	mux.HandleFunc("/avatar-face", c.handleUI)
 	mux.HandleFunc("/prepare-image", c.handleUI)
 	mux.HandleFunc("/wall-older", c.handleUI)
 	mux.HandleFunc("/bot", c.handleUI)

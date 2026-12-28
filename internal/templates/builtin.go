@@ -77,6 +77,9 @@ input, select, textarea, .fake-field { background: #1c1e22; color: #e8eaed; bord
 button.ghost, a.ghost, button.pick, .person { background: #2a2e35; color: #e8eaed; border-color: #4a5260; }
 .reacts button { color: #e8eaed; background: #2a2e35; border-color: #4a5260; }
 .reacts button.mine { color: #e8eaed; background: #1e3a5f; border-color: #8ab4f8; }
+button.avatar-pick.mine { border-color: #8ab4f8; }
+button.avatar-pick img { background: #1e2228; }
+#avatar-hover { border-color: #4a5260; background: #1e2228; }
 .person.active { background: #1e3a5f; }
 .person.active button.pick { background: #1e3a5f; }
 .bot-model-toggle { --switch-track: #5c6570; --switch-active: #8ab4f8; --switch-knob: #1c1e22; }
