@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"f2f/internal/update"
 )
@@ -239,6 +240,47 @@ func TestCustomRefusesDevChannel(t *testing.T) {
 	got, _, _ := c.effectiveUpdatePolicy()
 	if got.Channel != update.ChannelStable {
 		t.Fatalf("custom fallback: %+v", got)
+	}
+}
+
+// TestChannelChangeRechecksInsideGap checks the new channel even when the
+// previous comparison is less than two minutes old.
+func TestChannelChangeRechecksInsideGap(t *testing.T) {
+	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	c, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.config.GitAutoCheck = true
+	c.config.UpdateChannel = update.ChannelStable
+	c.updatePolicy = update.Policy{Enabled: true, Source: update.SourceCustom, URL: srv.URL, AllowHTTP: true}
+	c.updatePolicyOK = true
+	c.lastGitCheck = time.Now()
+	c.gitCheckNote = "ancien canal"
+	if err := c.setUpdateChannel(update.ChannelUnstable); err != nil {
+		t.Fatal(err)
+	}
+	if !c.gitCheckForce || !c.lastGitCheck.IsZero() || c.gitCheckNote != "" {
+		t.Fatalf("channel change: force=%v last=%v note=%q", c.gitCheckForce, c.lastGitCheck, c.gitCheckNote)
+	}
+	select {
+	case <-c.gitAutoWake:
+	default:
+		t.Fatal("channel change did not request a check")
+	}
+	c.runUpdateCheck()
+	if c.gitCheckNote != "téléchargement refusé" {
+		t.Fatalf("recheck note %q", c.gitCheckNote)
+	}
+	if c.gitCheckForce {
+		t.Fatal("forced check stayed pending")
+	}
+	if c.nextGitCheckWait() != gitAutoInterval {
+		t.Fatalf("next wait %s", c.nextGitCheckWait())
 	}
 }
 

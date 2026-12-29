@@ -192,6 +192,7 @@ type Client struct {
 	lastUISearch           time.Time
 	lastGitUpdate          time.Time
 	lastGitCheck           time.Time
+	gitCheckForce          bool // prochain contrôle même si le précédent date de moins de deux minutes
 	gitCheckNote           string
 	gitCheckStatus         string
 	gitInstallAt           time.Time

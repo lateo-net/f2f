@@ -225,9 +225,9 @@ Dans **Paramètres**, **Mise à jour** montre la source et l’adresse fixées p
 
 Si le serveur est sur Internet et que l’administrateur n’a rien paramétré, le client utilise la source publique GitHub. Le canal par défaut est `stable` tant que tu n’en as pas choisi un autre. Si le serveur est en LAN, le client n’utilise une source que lorsque l’administrateur l’a fournie. Le réseau local du client ne change pas ce choix.
 
-La case **Vérifier automatiquement**, décochée par défaut, compare cette source au plus toutes les huit heures. **Installer automatiquement** n’est disponible que si la vérification automatique est cochée. Si l’administrateur a fixé une case, elle reste verrouillée.
+La case **Vérifier automatiquement**, décochée par défaut, compare cette source au plus toutes les huit heures. **Installer automatiquement** n’est disponible que si la vérification automatique est cochée. Si l’administrateur a fixé une case, elle reste verrouillée. Quand la vérification automatique est cochée, changer le canal dans la liste relance tout de suite la comparaison.
 
-Le canal `dev` avance le dépôt git en avance rapide seulement. Un dossier modifié ou un historique divergent reste en place. Les canaux `unstable` et `stable` téléchargent un manifeste signé, puis le binaire de ta plateforme si l’empreinte correspond. Le client en cours n’est pas arrêté. Une copie `.prev` est gardée quand le remplacement est possible. Ensuite, redémarre le client.
+Le canal `dev` avance le dépôt git en avance rapide seulement. Un dossier modifié ou un historique divergent reste en place. Les canaux `unstable` et `stable` téléchargent un manifeste signé, puis le binaire de ta plateforme si l’empreinte correspond. GitHub peut rediriger ce téléchargement vers une adresse signée. Le client en cours n’est pas arrêté. Une copie `.prev` est gardée quand le remplacement est possible. Ensuite, redémarre le client.
 
 Une adresse en `http` affiche un avertissement. La signature et l’empreinte restent vérifiées. Si le serveur ne répond pas, le client garde la dernière politique connue pour cette adresse. Un changement de serveur oublie cette politique.
 

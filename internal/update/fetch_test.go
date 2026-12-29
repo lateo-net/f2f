@@ -48,3 +48,41 @@ func TestFetchRedirectMustKeepPolicy(t *testing.T) {
 		t.Fatal("redirect to a public address accepted")
 	}
 }
+
+func TestFetchFollowsSignedQueryRedirect(t *testing.T) {
+	body := []byte(`{"channel":"stable","commit":"e666e18abcd","date":"2026-12-28","files":{"f2f-client-linux-amd64":{"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":6}}}`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/stable/manifest.json":
+			http.Redirect(w, r, "/cdn/manifest.json?sig=abc", http.StatusFound)
+		case "/stable/manifest.json.sig":
+			http.Redirect(w, r, "/cdn/manifest.json.sig?sig=abc", http.StatusFound)
+		case "/cdn/manifest.json":
+			_, _ = w.Write(body)
+		case "/cdn/manifest.json.sig":
+			_, _ = w.Write(make([]byte, 64))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	p := Policy{Enabled: true, Source: SourceCustom, Channel: ChannelStable, URL: srv.URL, AllowHTTP: true}
+	if err := checkRedirectURL(p, srv.URL+"/cdn/manifest.json?sig=abc"); err != nil {
+		t.Fatal(err)
+	}
+	// The redirect is followed; the unsigned body is then refused.
+	if _, err := FetchManifest(context.Background(), p); err == nil || err.Error() == "téléchargement refusé" || err.Error() == "adresse de mise à jour refusée" {
+		t.Fatalf("signed redirect stopped too early: %v", err)
+	}
+}
+
+func TestRedirectURLAllowsForgeQuery(t *testing.T) {
+	p := DefaultPolicy(false)
+	raw := "https://release-assets.githubusercontent.com/github-production-release-asset/1/manifest.json?sig=abc"
+	if err := checkRedirectURL(p, raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkFetchURL(p, raw); err == nil {
+		t.Fatal("configured forge URL with a query was accepted")
+	}
+}

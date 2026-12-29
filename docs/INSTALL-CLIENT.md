@@ -18,7 +18,7 @@ go build -ldflags="-s -w $(bash scripts/version-ldflags.sh)" -o f2f-client ./cmd
 
 `scripts/build.sh` et l’intégration continue gravent la même version (commit, date, `clean` ou `dirty`). Un `go build` ou un `go run` lancé dans le dépôt la lit dans git au démarrage. Un binaire copié hors du dépôt sans ces options journalise `unknown unknown unknown`. Après une présence acceptée, le client écrit une fois la version du serveur (`server version`).
 
-La mise à jour du client suit la politique publiée par le serveur. Si le serveur est sur Internet et que l’administrateur n’a rien paramétré, le client utilise la source publique GitHub. Si le serveur est en LAN, une adresse doit être fournie. La source et l’adresse sont en lecture seule dans les paramètres. Si l’administrateur n’a pas défini le canal, le client peut en choisir un. S’il l’a défini, le canal reste verrouillé. L’installation automatique dépend de la vérification automatique. Le détail est dans le guide utilisateur.
+La mise à jour du client suit la politique publiée par le serveur. Si le serveur est sur Internet et que l’administrateur n’a rien paramétré, le client utilise la source publique GitHub. Si le serveur est en LAN, une adresse doit être fournie. La source et l’adresse sont en lecture seule dans les paramètres. Si l’administrateur n’a pas défini le canal, le client peut en choisir un. S’il l’a défini, le canal reste verrouillé. Un changement de canal relance la vérification lorsque celle-ci est automatique. L’installation automatique dépend de la vérification automatique. Le détail est dans le guide utilisateur.
 
 ## Lancement
 

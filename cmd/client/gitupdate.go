@@ -28,6 +28,7 @@ const (
 	gitRemoteName     = "f2f-update"
 	defaultGitRemote  = "https://github.com/lateo-net/f2f.git"
 	gitUpdateGap      = 2 * time.Minute
+	gitCheckRetry     = 8 * time.Second
 	gitFetchTimeout   = 2 * time.Minute
 	gitBuildTimeout   = 3 * time.Minute
 	gitAutoFirst      = time.Minute
@@ -570,6 +571,17 @@ func (c *Client) setGitAutoCheck(on bool) error {
 	return c.setGitAuto(&on, nil)
 }
 
+// nextGitCheckWait keeps the eight-hour cadence, unless a channel change
+// still waits for the check that is already running.
+func (c *Client) nextGitCheckWait() time.Duration {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.gitCheckForce {
+		return gitCheckRetry
+	}
+	return gitAutoInterval
+}
+
 // wakeGitAuto asks the background loop to compare the declared repository.
 // A full buffer means a check is already queued, so the extra wake is dropped.
 func (c *Client) wakeGitAuto() {
@@ -601,7 +613,7 @@ func (c *Client) gitAutoLoop() {
 		select {
 		case <-checkTimer.C:
 			c.runUpdateCheck()
-			checkTimer.Reset(gitAutoInterval)
+			checkTimer.Reset(c.nextGitCheckWait())
 		case <-c.gitAutoWake:
 			if !checkTimer.Stop() {
 				select {
@@ -610,7 +622,7 @@ func (c *Client) gitAutoLoop() {
 				}
 			}
 			c.runUpdateCheck()
-			checkTimer.Reset(gitAutoInterval)
+			checkTimer.Reset(c.nextGitCheckWait())
 		case <-installTimer.C:
 			c.runUpdateInstall()
 		}

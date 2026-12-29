@@ -24,8 +24,9 @@ const (
 	DefaultGitHubURL = "https://github.com/lateo-net/f2f"
 	DefaultBranch    = "main"
 
-	maxURLRunes    = 300
-	maxBranchRunes = 80
+	maxURLRunes         = 300
+	maxRedirectURLRunes = 2048
+	maxBranchRunes      = 80
 )
 
 // Policy is the update rule published by the community server.

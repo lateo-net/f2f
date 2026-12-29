@@ -12,7 +12,7 @@ import (
 
 const (
 	MaxManifestBytes = 16 << 10
-	MaxBinaryBytes   = 32 << 20
+	MaxBinaryBytes   = 64 << 20
 	maxCommitRunes   = 40
 	maxDateRunes     = 10
 )

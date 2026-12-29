@@ -75,7 +75,7 @@ go run scripts/sign-release.go -channel unstable -dir builds
 
 Le script écrit `builds/release-<canal>/` : `manifest.json`, `manifest.json.sig`, et les binaires client sous les noms plats `f2f-client-linux-amd64`, `f2f-client-windows-amd64.exe`, etc. Une forge publie ces fichiers comme pièces jointes de release. Le canal `stable` utilise la dernière release. Le canal `unstable` utilise la release étiquetée `unstable`. Une source personnalisée sert `{url}/stable/` et `{url}/unstable/`.
 
-Sur GitHub, le canal `stable` lit `/releases/latest/download/manifest.json`. Sur ForgeJo, il lit `/releases/download/latest/manifest.json`. Les deux forges servent `unstable` sous `/releases/download/unstable/manifest.json`.
+Sur GitHub, le canal `stable` lit `/releases/latest/download/manifest.json`. Sur ForgeJo, il lit `/releases/download/latest/manifest.json`. Les deux forges servent `unstable` sous `/releases/download/unstable/manifest.json`. GitHub répond par une redirection vers une adresse signée ; le client la suit. Un binaire client publié peut atteindre 64 Mio.
 
 Sur GitHub, un push vers `main` republie la préversion `unstable` avec le manifeste signé. Sur ForgeJo, ce push peut viser `main` ou `master`. La clé privée hexadécimale doit être le secret du dépôt `F2F_RELEASE_KEY`. Cette préversion ne devient pas la dernière release.
 

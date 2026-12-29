@@ -223,30 +223,40 @@ func (c *Client) effectiveUpdatePolicyLocked() (update.Policy, bool, bool) {
 }
 
 // runUpdateCheck compares the imposed source with the local build.
+// A channel change sets gitCheckForce so this look ignores the two-minute gap.
 func (c *Client) runUpdateCheck() {
 	check, _, _, _ := c.effectiveUpdateBoxes()
 	policy, ok, _ := c.effectiveUpdatePolicy()
 	if !check {
 		c.clearGitInstall()
+		c.mu.Lock()
+		c.gitCheckForce = false
+		c.mu.Unlock()
 		return
 	}
 	if !ok || !policy.Active() {
 		c.setGitCheck("mises à jour inactives")
+		c.mu.Lock()
+		c.gitCheckForce = false
+		c.mu.Unlock()
 		return
 	}
 	c.mu.RLock()
-	tooSoon := !c.lastGitCheck.IsZero() && time.Since(c.lastGitCheck) < gitUpdateGap
+	force := c.gitCheckForce
+	tooSoon := !force && !c.lastGitCheck.IsZero() && time.Since(c.lastGitCheck) < gitUpdateGap
 	lang := c.config.Language
 	c.mu.RUnlock()
 	if tooSoon {
 		return
 	}
 	if !gitUpdateMu.TryLock() {
+		// Keep gitCheckForce so the loop retries soon instead of waiting eight hours.
 		return
 	}
 	defer gitUpdateMu.Unlock()
 	c.mu.Lock()
 	c.lastGitCheck = time.Now()
+	c.gitCheckForce = false
 	c.mu.Unlock()
 	if policy.Channel == update.ChannelDev {
 		c.runDevUpdateCheck(lang, policy)
@@ -447,6 +457,7 @@ func (c *Client) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 
 // setUpdateChannel persists a free channel choice.
 // Custom sources cannot use dev. A locked administrator channel is refused.
+// When automatic check is on, the new channel is compared at once.
 func (c *Client) setUpdateChannel(channel string) error {
 	channel = strings.TrimSpace(channel)
 	if !update.ValidChannel(channel) {
@@ -463,7 +474,6 @@ func (c *Client) setUpdateChannel(channel string) error {
 	}
 	prev := c.config.UpdateChannel
 	c.config.UpdateChannel = channel
-	checkOn := c.config.GitAutoCheck
 	c.mu.Unlock()
 	if err := c.saveConfig(); err != nil {
 		c.mu.Lock()
@@ -471,7 +481,18 @@ func (c *Client) setUpdateChannel(channel string) error {
 		c.mu.Unlock()
 		return err
 	}
-	if checkOn {
+	check, _, _, _ := c.effectiveUpdateBoxes()
+	if check {
+		c.mu.Lock()
+		// The previous result belongs to the old channel. The two-minute gap
+		// must not keep that result after the user asks for another channel.
+		c.gitCheckForce = true
+		c.lastGitCheck = time.Time{}
+		c.gitCheckNote = ""
+		c.gitCheckStatus = ""
+		c.gitInstallAt = time.Time{}
+		c.gitInstallRetry = false
+		c.mu.Unlock()
 		c.wakeGitAuto()
 	}
 	return nil

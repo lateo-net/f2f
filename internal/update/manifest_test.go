@@ -44,6 +44,37 @@ func TestManifestSignatureAndChannel(t *testing.T) {
 	}
 }
 
+func TestManifestAcceptsClientUpToCap(t *testing.T) {
+	body, err := json.Marshal(Manifest{
+		Channel: ChannelUnstable,
+		Commit:  "97ca4900",
+		Date:    "2026-12-29",
+		Files: map[string]File{
+			"f2f-client-linux-amd64": {SHA256: FileDigest([]byte("client")), Size: MaxBinaryBytes},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseManifest(body, ChannelUnstable); err != nil {
+		t.Fatal(err)
+	}
+	body, err = json.Marshal(Manifest{
+		Channel: ChannelUnstable,
+		Commit:  "97ca4900",
+		Date:    "2026-12-29",
+		Files: map[string]File{
+			"f2f-client-linux-amd64": {SHA256: FileDigest([]byte("client")), Size: MaxBinaryBytes + 1},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseManifest(body, ChannelUnstable); err == nil {
+		t.Fatal("oversized client accepted")
+	}
+}
+
 func TestClientFileNames(t *testing.T) {
 	if ClientFile("linux", "amd64") != "f2f-client-linux-amd64" {
 		t.Fatal(ClientFile("linux", "amd64"))

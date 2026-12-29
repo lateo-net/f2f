@@ -24,7 +24,7 @@ import (
 
 const (
 	maxReleaseFiles = 32
-	maxReleaseFile  = 32 << 20
+	maxReleaseFile  = 64 << 20
 	maxTagRunes     = 80
 	apiTimeout      = 16 * time.Second
 	uploadTimeout   = 128 * time.Second

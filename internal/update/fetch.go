@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -90,7 +92,7 @@ func fetchBytes(ctx context.Context, p Policy, raw string, max int, timeout time
 			if len(via) >= 4 {
 				return fmt.Errorf("trop de redirections")
 			}
-			return checkFetchURL(p, req.URL.String())
+			return checkRedirectURL(p, req.URL.String())
 		},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
@@ -128,6 +130,39 @@ func checkFetchURL(p Policy, raw string) error {
 	}
 	if p.Source == SourceCustom {
 		return HostLAN(u.Hostname())
+	}
+	return nil
+}
+
+// checkRedirectURL accepts the next download address.
+// GitHub answers a release download with a signed query, and that address
+// is longer than the administrator URL. The scheme and host rules stay.
+func checkRedirectURL(p Policy, raw string) error {
+	if strings.TrimSpace(raw) == "" || utf8.RuneCountInString(raw) > maxRedirectURLRunes {
+		return fmt.Errorf("adresse de mise à jour refusée")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" {
+		return fmt.Errorf("adresse de mise à jour refusée")
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		if !p.AllowHTTP {
+			return fmt.Errorf("adresse de mise à jour refusée")
+		}
+	default:
+		return fmt.Errorf("adresse de mise à jour refusée")
+	}
+	host := u.Hostname()
+	if host == "" || strings.Contains(host, "..") {
+		return fmt.Errorf("adresse de mise à jour refusée")
+	}
+	if p.Source == SourceCustom {
+		return HostLAN(host)
+	}
+	if p.Source == SourceForge && !strings.Contains(host, ".") && net.ParseIP(host) == nil {
+		return fmt.Errorf("adresse de mise à jour refusée")
 	}
 	return nil
 }
