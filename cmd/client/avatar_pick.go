@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"f2f/internal/avatars"
 )
@@ -103,18 +104,69 @@ func splitAvatarPick(pick string) (string, int, bool) {
 	return id, n, true
 }
 
-// storeAvatar saves a reduced profile picture and announces it to connected peers.
+// storeAvatar saves a reduced profile picture and schedules its propagation.
+// A changed avatar is announced only after profileGap without another change.
 // pick is the embedded face id, or empty after a personal upload.
 func (c *Client) storeAvatar(next, pick string) error {
+	c.profileAnnounceMu.Lock()
+	defer c.profileAnnounceMu.Unlock()
+
 	c.mu.Lock()
+	previousAvatar, previousPick := c.config.Avatar, c.config.AvatarPick
+	avatarChanged := previousAvatar != next
 	c.config.Avatar = next
 	c.config.AvatarPick = pick
 	c.mu.Unlock()
+
+	previousPending := c.avatarAnnouncePending
+	previousGeneration := c.avatarAnnounceGeneration
+	if avatarChanged {
+		// Mark the debounce before saving or announcing. Other profile sends
+		// now wait, and a failed save can restore the previous state.
+		c.avatarAnnouncePending = true
+		c.avatarAnnounceGeneration++
+	}
+
 	if err := c.saveConfig(); err != nil {
+		c.mu.Lock()
+		c.config.Avatar, c.config.AvatarPick = previousAvatar, previousPick
+		c.mu.Unlock()
+		if avatarChanged {
+			c.avatarAnnouncePending = previousPending
+			c.avatarAnnounceGeneration = previousGeneration
+		}
 		return err
 	}
-	go c.announceProfile()
+	if avatarChanged {
+		c.armAvatarAnnouncementLocked(profileGap, c.avatarAnnounceGeneration, c.announceProfile)
+	}
 	return nil
+}
+
+// armAvatarAnnouncementLocked schedules one latest-profile announcement after
+// delay. The caller holds profileAnnounceMu. Stopping the previous timer and
+// checking the generation prevent an older change from being published.
+func (c *Client) armAvatarAnnouncementLocked(delay time.Duration, generation uint64, announce func()) {
+	if c.avatarAnnounceTimer != nil {
+		c.avatarAnnounceTimer.Stop()
+	}
+	c.avatarAnnounceTimer = time.AfterFunc(delay, func() {
+		c.finishAvatarAnnouncement(generation, announce)
+	})
+}
+
+// finishAvatarAnnouncement clears the debounce and announces only if this is
+// still the latest avatar generation. A stale or duplicate timer does nothing.
+func (c *Client) finishAvatarAnnouncement(generation uint64, announce func()) {
+	c.profileAnnounceMu.Lock()
+	if generation != c.avatarAnnounceGeneration || !c.avatarAnnouncePending {
+		c.profileAnnounceMu.Unlock()
+		return
+	}
+	c.avatarAnnouncePending = false
+	c.avatarAnnounceTimer = nil
+	c.profileAnnounceMu.Unlock()
+	announce()
 }
 
 // errAvatarPick is returned when a settings pick is not one of the embedded faces.

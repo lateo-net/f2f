@@ -275,6 +275,15 @@ type Client struct {
 	termsHash                  string // hex SHA-256 from the last /v1/info that also returned a matching text
 	termsText                  string // public terms for termsHash; empty when the server publishes none
 	serverVer                  string // last server version logged after an accepted presence
+
+	// profileAnnounceMu serializes avatar changes with profile payload snapshots.
+	profileAnnounceMu        sync.Mutex
+	avatarAnnounceTimer      *time.Timer
+	avatarAnnounceGeneration uint64
+	avatarAnnouncePending    bool // suppresses profile sends during the avatar debounce
+
+	// uiInstanceID changes whenever a new client process starts.
+	uiInstanceID string
 }
 
 // relayModeFor reports whether peerID is in relay fallback for communityID.

@@ -114,18 +114,18 @@ Légende :
 
 ## À faire — Validations transverses
 
-- [ ] **Validation navigateur de la description** : vérifier le formulaire, la persistance et l’affichage dans les cartes de pairs.
-- [ ] **Validation de bout en bout du mode `community_items` désactivé** : vérifier les onglets masqués et les routes absentes avec un client et un serveur locaux.
-- [ ] **Validation de bout en bout du `rm` d’une communauté active** : vérifier `--force` et la suppression sans interrompre les autres communautés.
+- [~] **Validation navigateur de la description** : formulaire, persistance et propagation HTTP validés ; affichage dans les cartes de pairs à valider dans un navigateur.
+- [~] **Validation de bout en bout du mode `community_items` désactivé** : routes absentes, annonce `/v1/info`, état client et absence de refresh validés ; masquage des onglets à valider dans un navigateur.
+- [~] **Validation de bout en bout du `rm` d’une communauté active** : retour terrain sur l’hébergement mutualisé hors `--force`, `stop` et `reload` ; ces trois cas restent à tester. Les tests automatisés couvrent déjà `--force` et l’isolation avec deux communautés.
 
-- [?] **Index après une mise à jour ou un merge** : investiguer les messages `index pass incomplete; keeping previous index` et `index not published: local snapshot is incomplete`. Secondaire si le problème est lié à la mise à jour ; il disparaît après avoir quitté l’ancienne communauté et en avoir créé une nouvelle. Vérifier le cache, les scopes de partage et les passes incomplètes avant toute publication.
-- [ ] **Présence et `peer-events`** : vérifier qu’une présence ne part pas en `timeout`, que le client n’ouvre l’attente que si `GET /v1/info` publie `peer_events_hold`, et que `GET /v1/peer-events` répond immédiatement dans ce cas.
-- [ ] **Index** : vérifier que `POST /v1/index` aboutit à `index received`.
-- [ ] **Thèmes** : vérifier que le client ne relance pas la liste des thèmes tant que la lecture précédente n’est pas revenue.
+- [~] **Index après une mise à jour ou un merge** : les passes incomplètes et en pause sont bloquées par les tests ; le scénario de mise à jour/fusion et les messages associés restent à investiguer.
+- [x] **Présence et `peer-events`** : renouvellement avant le TTL, indicateur `/v1/info`, réponse immédiate en hébergement mutualisé et reset de curseur couverts par les tests.
+- [x] **Index** : le `POST /v1/index` signé aboutit à `index received` ; les snapshots incomplets ou en pause ne sont pas publiés.
+- [x] **Thèmes** : une lecture de liste en cours est réutilisée sans nouvelle requête concurrente.
 
 ## À faire — Client
 
-- [ ] **UI client après redémarrage** : détecter un redémarrage du client f2f et forcer un rafraîchissement complet de l’interface, afin de prendre automatiquement en compte les éventuelles modifications de l’interface.
+- [x] **UI client après redémarrage** : identifiant de processus exposé dans `/state`, rechargement complet en cas de changement et page HTML sans cache ; tests de cycle de vie ajoutés.
 - [~] Interface déconnectée du client : les échecs répétés de `/state` affichent désormais un bandeau explicite dans une page déjà ouverte, distinct d'un serveur distant injoignable. Une page jamais chargée alors que le client est déjà arrêté reste à traiter par un mécanisme externe à ce serveur local.
 - [~] Support IPv6 complet dans les connexions P2P : l’écoute mixte, la priorité IPv4 sur le réseau local, les zones link-local et une découverte locale signée sont implémentés ; reste à valider les cas sans adresse utilisable et l’intégration de bout en bout.
 - [?] **RAG sur bibliothèque(s) de documents locaux (client)** : évaluer une recherche augmentée par récupération sur les documents locaux du client, avec indexation incrémentale, permissions par communauté et absence de fuite du contenu vers le serveur ou le LLM.

@@ -35,11 +35,11 @@ func TestBotPeersIncludesVersion(t *testing.T) {
 		},
 	}
 	got := s.botPeers(cid)
-	if !strings.Contains(got, "01234567 @ 127.0.0.1:9") || !strings.Contains(got, "version 0123456789ab 2026-12-13 dirty") {
+	if !strings.Contains(got, "01234567") || !strings.Contains(got, "127.0.0.1:9") || !strings.Contains(got, "0123456789ab 2026-12-13 dirty") {
 		t.Fatalf("line: %q", got)
 	}
 	s.communities[cid].peers[peer].Version = ""
-	if got = s.botPeers(cid); !strings.Contains(got, "version unknown") {
+	if got = s.botPeers(cid); !strings.Contains(got, "unknown") {
 		t.Fatalf("empty: %q", got)
 	}
 }

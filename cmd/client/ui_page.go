@@ -2813,6 +2813,12 @@ function communityItemAuthor(item, community) {
   if (item.anonymous) return T.anonymous_idea || 'Anonyme';
   return authorName(item.creator || item.id, '', community);
 }
+// communityItemAvatar uses the Wall avatar renderer without exposing the
+// creator of an anonymous idea. The fixed id cannot match a peer profile.
+function communityItemAvatar(item, community) {
+  if (item.anonymous) return avatarMarkup('anonymous-idea', '', community);
+  return avatarMarkup(item.creator || item.id, '', community);
+}
 // communityItemActions shows only actions allowed by the server-side role and
 // ownership checks. Archives are read-only except for a permitted deletion.
 function communityItemActions(item, kind, archived, moderator) {
@@ -2898,7 +2904,8 @@ function communityItemHTML(item, kind, archived, moderator, community, responses
       body += '<div class="text rich">' + renderWallBody(String(item.body)) + '</div>';
     }
   }
-  return '<article class="post community-item"><div class="post-body"><div class="msg-head"><span class="who">' + esc(communityItemAuthor(item, community)) + '</span>' + stamp + '</div>'
+  var avatar = communityItemAvatar(item, community);
+  return '<article class="post community-item">' + avatar + '<div class="post-body"><div class="msg-head"><span class="who">' + esc(communityItemAuthor(item, community)) + '</span>' + stamp + '</div>'
     + body + results + reports
     + '<div class="msg-actions">' + communityItemActions(item, kind, archived, moderator) + '</div></div></article>';
 }
@@ -2983,6 +2990,7 @@ function paint() {
 var stateGen = 0;
 var uiLocalFailures = 0;
 var seenTemplateStamp = '';
+var seenUIInstance = '';
 // setUIDisconnected changes only the local-page banner. A remote f2f server
 // failure has its own banner and must not be presented as a stopped client.
 function setUIDisconnected(on) {
@@ -3008,6 +3016,15 @@ async function tick() {
     }
     var next = await r.json();
     if (gen !== stateGen) return;
+    // A new client process has a new UI instance. Reload the entire page so
+    // the embedded HTML, JavaScript and CSS all come from that process.
+    if (next.ui_instance) {
+      if (seenUIInstance && seenUIInstance !== next.ui_instance) {
+        location.reload();
+        return;
+      }
+      seenUIInstance = next.ui_instance;
+    }
     noteUILocalSuccess();
     state = next;
     if (next.template_stamp) {

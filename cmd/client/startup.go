@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"flag"
 	"log"
 	"net"
@@ -22,8 +24,15 @@ func NewClient() (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A fresh UI instance ID lets an already open page detect a client restart.
+	// It is deliberately independent of the persistent peer identity.
+	var uiInstance [16]byte
+	if _, err := rand.Read(uiInstance[:]); err != nil {
+		return nil, err
+	}
 	return &Client{
-		identity: id,
+		identity:     id,
+		uiInstanceID: hex.EncodeToString(uiInstance[:]),
 		config: Config{
 			ServerURL:   "http://localhost:8080",
 			Communities: []CommunityConfig{},

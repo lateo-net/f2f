@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -84,6 +85,52 @@ func TestAdminPeersAndRemoveSafety(t *testing.T) {
 	}
 	if _, _, err := s.store.GetCommunity(cid); !errors.Is(err, storage.ErrCommunityNotFound) {
 		t.Fatalf("community remains in DB: %v", err)
+	}
+}
+
+// TestAdminRemoveKeepsOtherCommunities checks that removing one active
+// community leaves the other community and its members available.
+func TestAdminRemoveKeepsOtherCommunities(t *testing.T) {
+	s, cid, _, _, other := newCommunityItemFixture(t)
+	otherCID := strings.Repeat("f", 64)
+	key := testCommunityKey(otherCID)
+	if err := s.store.CreateCommunity(otherCID, "", base64.StdEncoding.EncodeToString(key.PublicKey)); err != nil {
+		t.Fatal(err)
+	}
+	announcePresence(t, s, otherCID, other)
+	h := &adminHandler{server: s, token: "secret-token"}
+
+	// The active target must still require the explicit force confirmation.
+	rec := adminRequestForTest(t, h, "secret-token", `{"command":"rm","id":"`+cid+`","yes":true}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("rm active without force = %d %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := s.communities[cid]; !ok {
+		t.Fatal("rejected rm removed the target community")
+	}
+	if _, ok := s.communities[otherCID]; !ok {
+		t.Fatal("rejected rm removed the other community")
+	}
+
+	rec = adminRequestForTest(t, h, "secret-token", `{"command":"rm","id":"`+cid+`","yes":true,"force":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rm forced = %d %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := s.communities[cid]; ok {
+		t.Fatal("target community remains in memory after rm")
+	}
+	remaining := s.communities[otherCID]
+	if remaining == nil {
+		t.Fatal("other community was removed with the target")
+	}
+	if _, _, err := s.store.GetCommunity(otherCID); err != nil {
+		t.Fatalf("other community was deleted from the database: %v", err)
+	}
+	remaining.mu.RLock()
+	_, memberStillPresent := remaining.peers[other.ID]
+	remaining.mu.RUnlock()
+	if !memberStillPresent {
+		t.Fatal("other community lost its member during rm")
 	}
 }
 

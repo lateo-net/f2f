@@ -227,3 +227,18 @@ func TestCommunityItemTabsAndArchiveControls(t *testing.T) {
 		}
 	}
 }
+
+// TestCommunityItemPostsRenderPosterAvatar checks that community items use the
+// same avatar renderer as Wall posts without exposing anonymous creators.
+func TestCommunityItemPostsRenderPosterAvatar(t *testing.T) {
+	for _, needle := range []string{
+		`function communityItemAvatar(item, community)`,
+		`if (item.anonymous) return avatarMarkup('anonymous-idea', '', community)`,
+		`return avatarMarkup(item.creator || item.id, '', community)`,
+		`'<article class="post community-item">' + avatar + '<div class="post-body">`,
+	} {
+		if !strings.Contains(homePage, needle) {
+			t.Fatalf("missing community item avatar fragment %q", needle)
+		}
+	}
+}

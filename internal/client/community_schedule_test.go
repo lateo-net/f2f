@@ -1,7 +1,7 @@
 package client
 
 import (
-	"net/http/httptest"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -28,12 +28,18 @@ func TestCommunitySchedulerWaitsForASecondCommunity(t *testing.T) {
 // TestCommunityRequestIDReadsQueryAndReplayableBody checks both ways a
 // community-scoped request carries its identifiers.
 func TestCommunityRequestIDReadsQueryAndReplayableBody(t *testing.T) {
-	queryReq := httptest.NewRequest("GET", "http://server/v1/role?peer_id=peer-one&community_id=query-id", nil)
+	queryReq, err := http.NewRequest(http.MethodGet, "http://server/v1/role?peer_id=peer-one&community_id=query-id", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	identity, ok := communityRequestID(queryReq)
 	if !ok || identity.peerID != "peer-one" || identity.communityID != "query-id" {
 		t.Fatalf("query identity = %+v, %v", identity, ok)
 	}
-	bodyReq := httptest.NewRequest("POST", "http://server/v1/presence", strings.NewReader(`{"peer_id":"body-peer","community_id":"body-id"}`))
+	bodyReq, err := http.NewRequest(http.MethodPost, "http://server/v1/presence", strings.NewReader(`{"peer_id":"body-peer","community_id":"body-id"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	identity, ok = communityRequestID(bodyReq)
 	if !ok || identity.peerID != "body-peer" || identity.communityID != "body-id" {
 		t.Fatalf("body identity = %+v, %v", identity, ok)

@@ -235,6 +235,8 @@ func (c *Client) renderHome(w http.ResponseWriter) {
 	css := c.templateCSS(server, tplID)
 	c.noteTemplateStamp(tplID, css)
 	page = strings.ReplaceAll(page, "__EXTRA_CSS__", css)
+	// The HTML embeds the UI from this process. Do not let a reload reuse an older page.
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	io.WriteString(w, page)
 }
@@ -310,6 +312,16 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		wall = map[string][]ChatMsg{}
 	}
 
+	// Keep the existing template reload path useful after a client restart:
+	// older pages already reload when this stamp changes.
+	stamp := c.templateStamp
+	if c.uiInstanceID != "" {
+		if stamp == "" {
+			stamp = c.uiInstanceID
+		} else {
+			stamp += ":" + c.uiInstanceID
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
 		"server_url":              c.config.ServerURL,
@@ -338,7 +350,8 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"self":                    c.identity.ID,
 		"language":                c.config.Language,
 		"template_id":             c.config.TemplateID,
-		"template_stamp":          c.templateStamp,
+		"template_stamp":          stamp,
+		"ui_instance":             c.uiInstanceID,
 		"git_remote":              c.config.GitRemote,
 		"git_branch":              c.config.GitBranch,
 		"download_dir":            c.config.DownloadDir,

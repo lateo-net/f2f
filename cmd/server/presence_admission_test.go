@@ -1,9 +1,12 @@
 package main
 
 import (
+	"net/http"
 	"sync"
 	"testing"
 	"time"
+
+	"f2f/internal/protocol"
 )
 
 // TestNotePeerAdmittedRechecksBanAndKey ensures the atomic heartbeat path
@@ -88,5 +91,49 @@ func TestNotePeerAdmittedIgnoresExpiredCapacity(t *testing.T) {
 	c.mu.RUnlock()
 	if status != 429 || reason != "community is full" {
 		t.Fatalf("live capacity check: reason=%q status=%d", reason, status)
+	}
+}
+
+// TestPresenceHeartbeatRenewsBeforeTimeout checks that a heartbeat close to
+// the TTL refreshes LastSeen without publishing an offline timeout event.
+func TestPresenceHeartbeatRenewsBeforeTimeout(t *testing.T) {
+	s, cid := wallChainFixture(t)
+	id, err := protocol.NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	announcePresence(t, s, cid, id)
+	community := s.existingCommunity(cid)
+	if community == nil {
+		t.Fatal("presence did not load the community")
+	}
+
+	now := time.Now().Unix()
+	community.mu.Lock()
+	community.peers[id.ID].LastSeen = now - presenceTTL + 1
+	beforeSeq := community.peerSeq
+	community.mu.Unlock()
+
+	rec := postPresence(s, cid, id, "", true)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("heartbeat near expiry: %d %s", rec.Code, rec.Body.String())
+	}
+
+	community.mu.RLock()
+	current := peerPresenceCurrent(community.peers[id.ID], time.Now().Unix())
+	lastSeen := community.peers[id.ID].LastSeen
+	afterSeq := community.peerSeq
+	offline := false
+	for _, event := range community.peerLog {
+		if event.PeerID == id.ID && !event.Online {
+			offline = true
+		}
+	}
+	community.mu.RUnlock()
+	if !current || lastSeen < now {
+		t.Fatalf("heartbeat did not renew presence: current=%v lastSeen=%d now=%d", current, lastSeen, now)
+	}
+	if afterSeq != beforeSeq || offline {
+		t.Fatalf("heartbeat emitted a presence transition: before=%d after=%d offline=%v", beforeSeq, afterSeq, offline)
 	}
 }

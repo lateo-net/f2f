@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"f2f/internal/avatars"
@@ -68,6 +69,13 @@ func TestAvatarPickStoresAProvidedPortrait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		c.profileAnnounceMu.Lock()
+		if c.avatarAnnounceTimer != nil {
+			c.avatarAnnounceTimer.Stop()
+		}
+		c.profileAnnounceMu.Unlock()
+	})
 	c.config.UIToken = "tokensecret"
 	body := strings.NewReader(`{"pick":"animals/0"}`)
 	req := httptest.NewRequest(http.MethodPost, "/avatar?token=tokensecret", body)
@@ -123,5 +131,95 @@ func TestAvatarPickerIsInTheSettingsPage(t *testing.T) {
 	}
 	if !strings.Contains(i18n.T("fr_FR", "avatar_pick_help"), "\n") {
 		t.Fatal("avatar_pick_help should keep one sentence per line")
+	}
+}
+
+// TestStoreAvatarDefersAnnouncementUntilQuietPeriod checks that an avatar
+// change does not emit a profile during the debounce, but the latest profile
+// is sent once the quiet period has elapsed.
+func TestStoreAvatarDefersAnnouncementUntilQuietPeriod(t *testing.T) {
+	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
+	c, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		peer      = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		community = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	c.mu.Lock()
+	c.config.ServerURL = server.URL
+	c.config.Communities = []CommunityConfig{{ID: community, Secret: "secret"}}
+	c.peers[community] = []PeerView{{PeerID: peer}}
+	c.relayMode[community] = map[string]bool{peer: true}
+	c.mu.Unlock()
+
+	if err := c.storeAvatar("data:image/png;base64,AA==", ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		c.profileAnnounceMu.Lock()
+		if c.avatarAnnounceTimer != nil {
+			c.avatarAnnounceTimer.Stop()
+		}
+		c.profileAnnounceMu.Unlock()
+	})
+	// The timer has not fired yet. A manual announcement must be suppressed.
+	c.announceProfile()
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("avatar sent during debounce: %d requests", got)
+	}
+
+	// Simulate the timer completing the quiet period, then allow the latest
+	// profile to be announced through the real relay path.
+	c.profileAnnounceMu.Lock()
+	timer := c.avatarAnnounceTimer
+	c.avatarAnnouncePending = false
+	c.avatarAnnounceTimer = nil
+	c.profileAnnounceMu.Unlock()
+	if timer != nil {
+		timer.Stop()
+	}
+	c.announceProfile()
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("avatar not sent after debounce: %d requests", got)
+	}
+}
+
+// TestAvatarAnnouncementGenerationRejectsStaleTimer checks that an old timer
+// cannot publish after a newer avatar change, and that a callback runs once.
+func TestAvatarAnnouncementGenerationRejectsStaleTimer(t *testing.T) {
+	c := &Client{}
+	calls := 0
+	c.profileAnnounceMu.Lock()
+	c.avatarAnnouncePending = true
+	c.avatarAnnounceGeneration = 2
+	c.profileAnnounceMu.Unlock()
+
+	c.finishAvatarAnnouncement(1, func() { calls++ })
+	if calls != 0 {
+		t.Fatal("stale avatar timer announced a profile")
+	}
+	c.profileAnnounceMu.Lock()
+	pending := c.avatarAnnouncePending
+	c.profileAnnounceMu.Unlock()
+	if !pending {
+		t.Fatal("stale timer cleared the current debounce")
+	}
+
+	c.finishAvatarAnnouncement(2, func() { calls++ })
+	if calls != 1 {
+		t.Fatalf("current timer calls = %d, want 1", calls)
+	}
+	c.finishAvatarAnnouncement(2, func() { calls++ })
+	if calls != 1 {
+		t.Fatalf("duplicate timer calls = %d, want 1", calls)
 	}
 }

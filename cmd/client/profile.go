@@ -27,8 +27,10 @@ type peerProfile struct {
 	Seen        int64  `json:"seen,omitempty"`
 }
 
-// profileGap is the shortest pause between two profile updates from one peer.
-// The picture is decoded, so a faster repeat would spend CPU on a flood.
+// profileGap is the shortest pause between accepted profile updates from one
+// peer. Picture decoding makes a faster repeat expensive. Avatar propagation
+// also uses it as a quiet period: a changed avatar is sent only after this long
+// without another avatar change.
 const profileGap = 30 * time.Second
 
 // profileBookCap is how many members this client remembers after they leave.
@@ -409,7 +411,16 @@ func (c *Client) shareProfileWith(peerID, communityID string, sec *session.Secur
 	if !validHexID(peerID) || communityID == "" {
 		return
 	}
+	// Take the payload while holding the announcement lock. storeAvatar marks
+	// a pending avatar before changing the config, so a send cannot capture a
+	// new avatar before its quiet period.
+	c.profileAnnounceMu.Lock()
+	if c.avatarAnnouncePending {
+		c.profileAnnounceMu.Unlock()
+		return
+	}
 	payload, sum, err := c.profilePayload()
+	c.profileAnnounceMu.Unlock()
 	if err != nil {
 		return
 	}
@@ -474,6 +485,14 @@ func (c *Client) shareProfileWith(peerID, communityID string, sec *session.Secur
 	}
 	id := c.identity
 	c.mu.Unlock()
+	// A newer avatar change may have started while the path was being checked.
+	// Do not send a profile into the new debounce window.
+	c.profileAnnounceMu.Lock()
+	pending := c.avatarAnnouncePending
+	c.profileAnnounceMu.Unlock()
+	if pending {
+		return
+	}
 	var sendErr error
 	if sec != nil {
 		sendErr = c.writeDirectMessage(peerID, communityID, sec, payload)
