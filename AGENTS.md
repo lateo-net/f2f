@@ -10,7 +10,7 @@ This repository is a Go module (`f2f`). The client and server entry points are i
 - `go test ./...` runs the full Go test suite.
 - `go run ./cmd/server -config examples/self-hosted/f2f-server.json` starts a configured server.
 - `go run ./cmd/client -daemon` starts the client; its local UI is at `http://127.0.0.1:1337`.
-- `scripts/build.sh [target ...]` builds release binaries for all supported targets, or only the named targets (for example, `linux-amd64`). See `docs/BUILD.md` before changing release builds.
+- `scripts/build.sh [target ...]` builds release binaries for all supported targets, or only the named targets (for example, `linux-amd64`). See `docs/developpement/BUILD.md` before changing release builds.
 
 ## Code and Documentation Style
 

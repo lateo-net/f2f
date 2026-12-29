@@ -49,3 +49,24 @@ func TestUnixListenIsPrivateAndReplacesAStaleSocket(t *testing.T) {
 		t.Fatal("expected a regular file to be rejected")
 	}
 }
+
+// TestUnixListenKeepsASocketItCannotProbe checks that a dial failure other
+// than connection refused does not delete a socket another process may own.
+func TestUnixListenKeepsASocketItCannotProbe(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f2f.sock")
+	ln, err := listenAddr("unix:" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listenAddr("unix:" + path); err == nil {
+		t.Fatal("expected an unreadable live socket to be refused")
+	}
+	if _, err := os.Lstat(path); err != nil {
+		t.Fatalf("live socket was removed: %v", err)
+	}
+}

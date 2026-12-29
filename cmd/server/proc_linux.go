@@ -23,39 +23,53 @@ func readSelfUsage() procUsage {
 	return readProcUsage(os.Getpid())
 }
 
-// readWrapperUsage sums the WSGI front processes of this account.
+// readWrapperUsage reads the WSGI front named by wrapper.pid, or the parent
+// process when that parent is the front. It does not walk /proc: on shared
+// hosting a full scan is unnecessary, and the front is already known.
 // A dedicated server without that front returns count 0 and ok true.
 func readWrapperUsage(dataDir string) (count int, rssKB, cpuTicks int64, ok bool) {
-	self := os.Getpid()
+	pid := wrapperPID(dataDir)
+	if pid <= 0 {
+		return 0, 0, 0, true
+	}
+	usage := readProcUsage(pid)
+	if !usage.OK {
+		return 0, 0, 0, true
+	}
+	return 1, usage.RSSKB, usage.CPUTicks, true
+}
+
+// wrapperPID returns the WSGI process to sample, or 0 when none is identified.
+// wrapper.pid wins, because a server started by cron is reparented after that
+// short Python process exits. The parent pid covers a server started by
+// Passenger before the pid file exists.
+func wrapperPID(dataDir string) int {
 	uid := os.Getuid()
-	entries, err := os.ReadDir("/proc")
+	if pid := readWrapperPIDFile(dataDir); pid > 1 && wrapperProcess(pid, uid, dataDir) {
+		return pid
+	}
+	parent := os.Getppid()
+	if parent > 1 && wrapperProcess(parent, uid, dataDir) {
+		return parent
+	}
+	return 0
+}
+
+// readWrapperPIDFile reads the pid written by the WSGI wrapper.
+// A missing or unreadable file returns 0.
+func readWrapperPIDFile(dataDir string) int {
+	if dataDir == "" {
+		return 0
+	}
+	body, err := os.ReadFile(filepath.Join(dataDir, "wrapper.pid"))
 	if err != nil {
-		return 0, 0, 0, false
+		return 0
 	}
-	ok = true
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil || pid == self {
-			continue
-		}
-		if !wrapperProcess(pid, uid, dataDir) {
-			continue
-		}
-		usage := readProcUsage(pid)
-		if !usage.OK {
-			continue
-		}
-		count++
-		rssKB += usage.RSSKB
-		cpuTicks += usage.CPUTicks
-		if count >= 32 {
-			break
-		}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(body)))
+	if err != nil || pid <= 1 {
+		return 0
 	}
-	return count, rssKB, cpuTicks, ok
+	return pid
 }
 
 // wrapperProcess reports a same-account WSGI front. Command lines stay unread

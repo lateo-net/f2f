@@ -2,7 +2,7 @@
 
 Bienvenue dans f2f. Ce nom signifie friend to friend (d’ami à ami). C’est une application sécurisée et simple pour échanger avec des personnes que tu connais.
 
-> **Pages liées :** [index de la documentation](../README.md) · [community items](COMMUNITY-ITEMS.md) · [installation du client](INSTALL-CLIENT.md) · [guide administrateur](ADMIN-GUIDE.md) · [protocole](PROTOCOL.md)
+> **Pages liées :** [index de la documentation](../../README.md) · [community items](COMMUNITY-ITEMS.md) · [installation du client](INSTALL-CLIENT.md) · [guide administrateur](../administrateurs/ADMIN-GUIDE.md) · [protocole](../architecture/PROTOCOL.md)
 
 ## Principes importants
 
@@ -93,7 +93,7 @@ Les signalements de thèmes sont aussi dans **Signalements**, sous **Thèmes** :
 - La ligne nomme le thème, l’utilisateur qui l’a envoyé, puis la personne qui l’a signalé.
 - **Ignorer** laisse le thème et efface ses signalements.
 - **Censurer** fait le même retrait que **Supprimer**.
-- Le détail est dans le [Guide du modérateur](MODERATOR-GUIDE.md).
+- Le détail est dans le [Guide du modérateur](../moderateurs/MODERATOR-GUIDE.md).
 
 - À côté : formulaire d’**upload d’archive** (`.zip` contenant `index.html` et/ou `style.css`, et éventuellement des images PNG, JPEG ou GIF citées dans le CSS par `url(fichier.png)`). L’archive fait au plus 1024 Ko et huit fichiers. Après un envoi accepté, le nom et le fichier sont effacés.
 - Après le rechargement, le CSS du template est injecté dans l’interface. L’envoi d’une archive garde son bouton.
@@ -133,7 +133,7 @@ L’onglet **Transferts** sépare les réceptions et les envois. Une réception 
 
 ### État du réseau
 
-Les commandes du bot `/peers`, `/status` et `/diag` affichent les pairs en ligne, l’état du serveur et les connexions directes ou relayées. `/info api` affiche les endpoints principaux du protocole. Les commandes `/info` qui exposent des informations système sont réservées au modérateur. Voir le [Guide du modérateur](MODERATOR-GUIDE.md).
+Les commandes du bot `/peers`, `/status` et `/diag` affichent les pairs en ligne, l’état du serveur et les connexions directes ou relayées. `/info api` affiche les endpoints principaux du protocole. Les commandes `/info` qui exposent des informations système sont réservées au modérateur. Voir le [Guide du modérateur](../moderateurs/MODERATOR-GUIDE.md).
 
 ## Chat et mur
 
@@ -159,7 +159,7 @@ Si l’administrateur a défini un `ollama_expert_model`, le switch placé dans 
 
 Les réponses `/status`, `/diag` et les lectures `/info` sont présentées sous forme de tableaux Markdown. `/info temp` liste les capteurs de température exposés par le noyau — processeur, cartes graphiques et autres capteurs — lorsqu'ils sont disponibles.
 
-Tout membre peut utiliser `/mute <cible>` et `/unmute <cible>` pour couper ou rétablir un pair sur son propre client. La cible peut être un préfixe d’au moins huit caractères de l’identifiant, ou son pseudonyme exact s’il est unique dans la communauté ouverte. Les commandes `/silence`, `/kick`, `/ban`, `/unban` et `/abdicate` sont réservées au modérateur et s’appliquent à cette communauté. Voir le [Guide du modérateur](MODERATOR-GUIDE.md).
+Tout membre peut utiliser `/mute <cible>` et `/unmute <cible>` pour couper ou rétablir un pair sur son propre client. La cible peut être un préfixe d’au moins huit caractères de l’identifiant, ou son pseudonyme exact s’il est unique dans la communauté ouverte. Les commandes `/silence`, `/kick`, `/ban`, `/unban` et `/abdicate` sont réservées au modérateur et s’appliquent à cette communauté. Voir le [Guide du modérateur](../moderateurs/MODERATOR-GUIDE.md).
 
 ### Remise des messages et historique
 
@@ -203,9 +203,9 @@ Dans **Signalements** :
 - **Ignorer** retire le signalement et laisse le message. Un nouveau signalement réaffiche une publication ignorée.
 - **Censurer** retire le message pour tout le monde, après confirmation.
 
-Le détail est dans le [Guide du modérateur](MODERATOR-GUIDE.md).
+Le détail est dans le [Guide du modérateur](../moderateurs/MODERATOR-GUIDE.md).
 
-Quand le badge **LLM** est vert, une publication est évaluée selon la règle de la communauté. **Avertir** publie avec un avis ; **Censurer** refuse le message ; **Bannir** refuse le message et retire à son auteur le droit de publier sur le mur jusqu’à ce que le modérateur le rétablisse. Le membre reste dans la communauté ; `/ban` est une exclusion distincte. Si la vérification échoue, la publication n’est pas envoyée. Voir le [Guide du modérateur](MODERATOR-GUIDE.md).
+Quand le badge **LLM** est vert, une publication est évaluée selon la règle de la communauté. **Avertir** publie avec un avis ; **Censurer** refuse le message ; **Bannir** refuse le message et retire à son auteur le droit de publier sur le mur jusqu’à ce que le modérateur le rétablisse. Le membre reste dans la communauté ; `/ban` est une exclusion distincte. Si la vérification échoue, la publication n’est pas envoyée. Voir le [Guide du modérateur](../moderateurs/MODERATOR-GUIDE.md).
 
 ### Filtre de mots
 
@@ -213,7 +213,7 @@ Le salon, les chats privés et la conversation avec le bot appliquent le filtre 
 
 ## Quitter une communauté
 
-Dans **Paramètres**, chaque communauté a un bouton **Quitter**. Le client prévient le serveur, retire les dossiers partagés limités à cette communauté, et oublie le mur local. Un dossier partagé avec toutes les communautés reste en place. Tant que le serveur ne confirme pas, la communauté reste dans la liste : tu peux réessayer. Si tu es le modérateur, la confirmation et la reprise du rôle sont décrites dans le [Guide du modérateur](MODERATOR-GUIDE.md).
+Dans **Paramètres**, chaque communauté a un bouton **Quitter**. Le client prévient le serveur, retire les dossiers partagés limités à cette communauté, et oublie le mur local. Un dossier partagé avec toutes les communautés reste en place. Tant que le serveur ne confirme pas, la communauté reste dans la liste : tu peux réessayer. Si ce serveur répond que la communauté n’existe pas, le client l’oublie quand même : un changement de serveur ne transporte pas les communautés, et la présence ne les crée pas. Si tu es le modérateur, la confirmation et la reprise du rôle sont décrites dans le [Guide du modérateur](../moderateurs/MODERATOR-GUIDE.md).
 
 ## Backup distribué (expérimental)
 
@@ -251,7 +251,7 @@ Si la connexion directe échoue, le client bascule en mode relay :
 - Ne partage jamais le secret sur un canal public
 - Vérifie de temps en temps la liste des pairs
 - Pour quitter, utilise **Quitter** dans Paramètres
-- Le rôle de modérateur est décrit dans le [Guide du modérateur](MODERATOR-GUIDE.md)
+- Le rôle de modérateur est décrit dans le [Guide du modérateur](../moderateurs/MODERATOR-GUIDE.md)
 - Garde le client en mode daemon pour rester joignable
 
 ## En cas de problème

@@ -11,7 +11,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 out="$root/builds"
 
-# Cibles alignées sur les workflows GitHub et ForgeJo, et sur docs/BUILD.md.
+# Cibles alignées sur les workflows GitHub et ForgeJo, et sur docs/developpement/BUILD.md.
 # Chaque ligne : GOOS GOARCH nom-du-dossier.
 targets=(
 	"linux amd64 linux-amd64"

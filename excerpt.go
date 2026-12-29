@@ -15,22 +15,22 @@ const maxMatchRunes = 500
 // memberGuides are the texts a member may hear back from the assistant.
 // The administrator guide stays out of the prompt: it describes the machine.
 var memberGuides = []string{
-	"docs/USER-GUIDE.md",
-	"docs/COMMUNITY-ITEMS.md",
-	"docs/INSTALL-CLIENT.md",
-	"docs/WEBHOOKS.md",
+	"docs/utilisateurs/USER-GUIDE.md",
+	"docs/utilisateurs/COMMUNITY-ITEMS.md",
+	"docs/utilisateurs/INSTALL-CLIENT.md",
+	"docs/moderateurs/WEBHOOKS.md",
 }
 
 // moderatorGuide is added only when the asker moderates the community.
-const moderatorGuide = "docs/MODERATOR-GUIDE.md"
+const moderatorGuide = "docs/moderateurs/MODERATOR-GUIDE.md"
 
 // guideLabel is the name shown above an excerpt. It is not a file path.
 var guideLabel = map[string]string{
-	"docs/USER-GUIDE.md":      "Guide utilisateur",
-	"docs/COMMUNITY-ITEMS.md": "Community items",
-	"docs/INSTALL-CLIENT.md":  "Installation du client",
-	"docs/WEBHOOKS.md":        "Webhooks",
-	"docs/MODERATOR-GUIDE.md": "Guide du modérateur",
+	"docs/utilisateurs/USER-GUIDE.md":      "Guide utilisateur",
+	"docs/utilisateurs/COMMUNITY-ITEMS.md": "Community items",
+	"docs/utilisateurs/INSTALL-CLIENT.md":  "Installation du client",
+	"docs/moderateurs/WEBHOOKS.md":         "Webhooks",
+	"docs/moderateurs/MODERATOR-GUIDE.md":  "Guide du modérateur",
 }
 
 // section is one heading and the text that follows it, up to the next heading.

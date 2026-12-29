@@ -21,7 +21,14 @@ import (
 	"f2f/internal/bot"
 	"f2f/internal/protocol"
 	"f2f/internal/storage"
+	"f2f/internal/version"
 )
+
+// proxyHangupIgnored reports a hangup that the shared-hosting front must not
+// treat as a stop. A dedicated server still exits on SIGHUP.
+func proxyHangupIgnored(proxyFront bool, sig os.Signal) bool {
+	return proxyFront && sig == syscall.SIGHUP
+}
 
 // monitorLoop periodically records metrics. When an LLM connector is enabled,
 // the same tick also asks it whether recent auth failures look like an attack.
@@ -490,16 +497,28 @@ func main() {
 	}
 
 	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigCh)
 	go func() {
-		<-sigCh
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = httpServer.Shutdown(ctx)
+		for sig := range sigCh {
+			// Behind the shared-hosting proxy, hangup must not stop the server.
+			// The default action ends the process with no log line, and the
+			// wrapper then starts a replacement about every twenty seconds.
+			if proxyHangupIgnored(s.proxyFront, sig) {
+				log.Printf("ignoring %v", sig)
+				continue
+			}
+			log.Printf("shutdown: %v", sig)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = httpServer.Shutdown(ctx)
+			cancel()
+			return
+		}
 	}()
 
 	log.Printf("f2f server on %s (mod=%s, db=%s)", cfg.Listen, s.modLevel, cfg.DB)
+	// Parent 1 means the wrapper detached this process from Passenger.
+	log.Printf("f2f server pid=%d parent=%d version=%s", os.Getpid(), os.Getppid(), version.Current())
 	serveErr := httpServer.Serve(ln)
 	if adminCleanup != nil {
 		adminCleanup()
@@ -509,6 +528,7 @@ func main() {
 	if serveErr != nil && serveErr != http.ErrServerClosed {
 		log.Fatal(serveErr)
 	}
+	log.Print("f2f server stopped")
 }
 
 // ollamaWatchInterval is how often a connector that answered at startup is checked again.

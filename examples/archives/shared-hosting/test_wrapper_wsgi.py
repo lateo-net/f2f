@@ -228,5 +228,71 @@ class WrapperRequestTests(unittest.TestCase):
                 kill.assert_not_called()
 
 
+    def test_spawn_detaches_the_server_from_this_process(self):
+        """A started backend is reparented, and it does not keep the wrapper lock."""
+        with tempfile.TemporaryDirectory() as directory:
+            st = make_settings(directory)
+            sock_path = os.path.join(directory, "f2f.sock")
+            ppid_path = os.path.join(directory, "ppid")
+            pid_path = os.path.join(directory, "pid")
+            st.listen = "unix:" + sock_path
+            st.start_timeout = 4
+            st.config = os.path.join(directory, "f2f-server.json")
+            st.binary = os.path.join(directory, "fake-server")
+            script = """#!/usr/bin/env python3
+import os, socket, time
+open(os.environ["F2F_TEST_PPID"], "w", encoding="utf-8").write(str(os.getppid()))
+open(os.environ["F2F_TEST_PID"], "w", encoding="utf-8").write(str(os.getpid()))
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.bind(os.environ["F2F_TEST_SOCK"])
+sock.listen(8)
+time.sleep(8)
+"""
+            with open(st.binary, "w", encoding="utf-8") as handle:
+                handle.write(script)
+            os.chmod(st.binary, 0o700)
+            os.environ["F2F_TEST_PPID"] = ppid_path
+            os.environ["F2F_TEST_PID"] = pid_path
+            os.environ["F2F_TEST_SOCK"] = sock_path
+            lock = open(st.lock_path, "a")
+            child = 0
+            try:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                wrapper.spawn_server(st)
+                with open(ppid_path, encoding="utf-8") as handle:
+                    parent = int(handle.read())
+                with open(pid_path, encoding="utf-8") as handle:
+                    child = int(handle.read())
+                self.assertNotEqual(parent, os.getpid())
+            finally:
+                lock.close()
+                # The lock must be free: the detached server closed the inherited fd.
+                probe = open(st.lock_path, "a")
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(probe, fcntl.LOCK_UN)
+                finally:
+                    probe.close()
+                os.environ.pop("F2F_TEST_PPID", None)
+                os.environ.pop("F2F_TEST_PID", None)
+                os.environ.pop("F2F_TEST_SOCK", None)
+                if child > 1:
+                    try:
+                        os.kill(child, 15)
+                    except OSError:
+                        pass
+
+    def test_wrapper_pid_file_records_this_process(self):
+        """The pid file lets the server sample this front without scanning /proc."""
+        with tempfile.TemporaryDirectory() as directory:
+            st = make_settings(directory)
+            wrapper.write_wrapper_pid(st)
+            path = os.path.join(directory, "wrapper.pid")
+            with open(path, encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), str(os.getpid()))
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+
 if __name__ == "__main__":
     unittest.main()

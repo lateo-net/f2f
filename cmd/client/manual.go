@@ -45,7 +45,7 @@ var manualMD = goldmark.New(goldmark.WithExtensions(extension.Table, extension.S
 
 // isManualRoot reports whether dir contains the user guide used as the project marker.
 func isManualRoot(dir string) bool {
-	info, err := os.Stat(filepath.Join(dir, "docs", "USER-GUIDE.md"))
+	info, err := os.Stat(filepath.Join(dir, "docs", "utilisateurs", "USER-GUIDE.md"))
 	return err == nil && !info.IsDir()
 }
 
@@ -90,7 +90,8 @@ func manualRoot() (string, bool) {
 // f2fWord matches the project name as its own word, so a title can drop it.
 var f2fWord = regexp.MustCompile(`(?i)(^|[\s(])f2f([\s)]|$)`)
 
-// listManual returns the guides under root, sorted by the title shown in the menu.
+// listManual returns the guides under root, including those in docs subdirectories,
+// sorted by the title shown in the menu.
 // lang picks the labels used when a file's heading is only the project name.
 func listManual(root, lang string) ([]manualDoc, error) {
 	var out []manualDoc
@@ -105,28 +106,38 @@ func listManual(root, lang string) ([]manualDoc, error) {
 		out = append(out, manualDoc{ID: "LICENSE", Title: manualDisplayTitle(full, "LICENSE", lang)})
 	}
 	docsDir := filepath.Join(root, "docs")
-	entries, err := os.ReadDir(docsDir)
+	err := filepath.WalkDir(docsDir, func(full string, ent os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if ent.IsDir() {
+			// Archives stay on disk, outside the Documentation menu.
+			if full != docsDir && ent.Name() == "archives" && filepath.Dir(full) == docsDir {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		name := ent.Name()
+		if !strings.HasSuffix(strings.ToLower(name), ".md") {
+			return nil
+		}
+		if !manualFileOK(full) {
+			return nil
+		}
+		rel, relErr := filepath.Rel(root, full)
+		if relErr != nil {
+			return relErr
+		}
+		id := filepath.ToSlash(rel)
+		out = append(out, manualDoc{ID: id, Title: manualDisplayTitle(full, id, lang)})
+		return nil
+	})
 	if err != nil {
 		if len(out) == 0 {
 			return nil, err
 		}
 		sortManual(out)
 		return out, nil
-	}
-	for _, ent := range entries {
-		if ent.IsDir() {
-			continue
-		}
-		name := ent.Name()
-		if !strings.HasSuffix(strings.ToLower(name), ".md") {
-			continue
-		}
-		full := filepath.Join(docsDir, name)
-		if !manualFileOK(full) {
-			continue
-		}
-		id := "docs/" + name
-		out = append(out, manualDoc{ID: id, Title: manualDisplayTitle(full, id, lang)})
 	}
 	sortManual(out)
 	return out, nil

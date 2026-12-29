@@ -5,12 +5,23 @@ package main
 import (
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"f2f/internal/bot"
 	"f2f/internal/storage"
 )
+
+// TestProxyHangupIsIgnored checks that shared hosting keeps the server alive on SIGHUP.
+func TestProxyHangupIsIgnored(t *testing.T) {
+	if !proxyHangupIgnored(true, syscall.SIGHUP) {
+		t.Fatal("proxy hangup should be ignored")
+	}
+	if proxyHangupIgnored(false, syscall.SIGHUP) || proxyHangupIgnored(true, syscall.SIGTERM) {
+		t.Fatal("only a proxied hangup is ignored")
+	}
+}
 
 // TestMetricsRecordedWithoutOllama checks that one monitor tick stores a sample
 // when no LLM connector is configured.

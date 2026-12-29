@@ -51,12 +51,12 @@ Before real production use:
 
 The [documentation index](README.md) contains all the guides. The main pages are:
 
-- [User guide](docs/USER-GUIDE.md)
-- [Client installation](docs/INSTALL-CLIENT.md)
-- [Server installation](docs/INSTALL-SERVER.md)
-- [Administrator guide](docs/ADMIN-GUIDE.md)
-- [Build and CI](docs/BUILD.md)
-- [TODO](docs/TODO.md)
+- [User guide](docs/utilisateurs/USER-GUIDE.md)
+- [Client installation](docs/utilisateurs/INSTALL-CLIENT.md)
+- [Server installation](docs/administrateurs/INSTALL-SERVER.md)
+- [Administrator guide](docs/administrateurs/ADMIN-GUIDE.md)
+- [Build and CI](docs/developpement/BUILD.md)
+- [TODO](docs/developpement/TODO.md)
 
 ## Principles
 

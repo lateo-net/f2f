@@ -1,6 +1,6 @@
 # Build f2f
 
-> **Pages liées :** [index de la documentation](../README.md) · [installation du serveur](INSTALL-SERVER.md) · [installation du client](INSTALL-CLIENT.md) · [hébergement mutualisé](SHARED-HOSTING.md)
+> **Pages liées :** [index de la documentation](../../README.md) · [installation du serveur](../administrateurs/INSTALL-SERVER.md) · [installation du client](../utilisateurs/INSTALL-CLIENT.md)
 
 ## Prérequis des runners
 

@@ -97,6 +97,61 @@ func TestForgetCommunityDropsRestrictedShare(t *testing.T) {
 	}
 }
 
+// TestLeaveForgetsACommunityTheServerDoesNotKnow checks that a server change
+// can drop a community the new server never approved. Another refusal keeps it.
+func TestLeaveForgetsACommunityTheServerDoesNotKnow(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("F2F_CLIENT_DIR", dir)
+	c, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	c.config.Communities = []CommunityConfig{
+		{Name: "famille", ID: "id-famille", Secret: "secret-famille"},
+	}
+	c.mu.Unlock()
+
+	missing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "community not found", http.StatusBadRequest)
+	}))
+	defer missing.Close()
+	c.mu.Lock()
+	c.config.ServerURL = missing.URL
+	c.mu.Unlock()
+	if err := c.leaveCommunity("id-famille"); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.RLock()
+	left := len(c.config.Communities)
+	c.mu.RUnlock()
+	if left != 0 {
+		t.Fatalf("community should be forgotten, still %d", left)
+	}
+
+	c.mu.Lock()
+	c.config.Communities = []CommunityConfig{
+		{Name: "famille", ID: "id-famille", Secret: "secret-famille"},
+	}
+	c.mu.Unlock()
+	busy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "too many failures", http.StatusTooManyRequests)
+	}))
+	defer busy.Close()
+	c.mu.Lock()
+	c.config.ServerURL = busy.URL
+	c.mu.Unlock()
+	if err := c.leaveCommunity("id-famille"); err == nil {
+		t.Fatal("a lockout must not drop the community")
+	}
+	c.mu.RLock()
+	left = len(c.config.Communities)
+	c.mu.RUnlock()
+	if left != 1 {
+		t.Fatalf("community should stay during lockout, got %d", left)
+	}
+}
+
 // TestWallFileSurvivesRestart checks that a wall written by this client is reloaded
 // by the next process from the same data directory.
 func TestWallFileSurvivesRestart(t *testing.T) {

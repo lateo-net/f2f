@@ -8,22 +8,27 @@ import (
 // TestEmbeddedGuidesMatchTheProject checks that the binary contains the user guide
 // and that a parent path cannot be read.
 func TestEmbeddedGuidesMatchTheProject(t *testing.T) {
-	body, err := Files.ReadFile("docs/USER-GUIDE.md")
+	body, err := Files.ReadFile("docs/utilisateurs/USER-GUIDE.md")
 	if err != nil || !strings.Contains(string(body), "# Guide utilisateur") {
 		t.Fatalf("embedded user guide: %v", err)
 	}
-	if _, ok := Read("../docs/USER-GUIDE.md"); ok {
+	if _, ok := Read("../docs/utilisateurs/USER-GUIDE.md"); ok {
 		t.Fatal("parent path was accepted")
 	}
 	ids := IDs()
 	found := false
 	for _, id := range ids {
-		if id == "docs/ADMIN-GUIDE.md" {
+		if id == "docs/administrateurs/ADMIN-GUIDE.md" {
 			found = true
 		}
 	}
 	if !found {
 		t.Fatal("admin guide should be embedded for the documentation tab")
+	}
+	for _, id := range ids {
+		if strings.Contains(id, "SHARED-HOSTING.md") || strings.Contains(id, "/archives/") {
+			t.Fatalf("archived guide should stay out of the binary: %s", id)
+		}
 	}
 }
 

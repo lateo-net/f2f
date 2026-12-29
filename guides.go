@@ -18,7 +18,7 @@ const maxGuideBytes = 1 << 20
 
 // Files is the documentation compiled into this binary.
 //
-//go:embed docs/*.md README.md README-FR.md README-EN.md LICENSE
+//go:embed docs/utilisateurs/*.md docs/moderateurs/*.md docs/administrateurs/*.md docs/architecture/*.md docs/developpement/*.md README.md README-FR.md README-EN.md LICENSE
 var Files embed.FS
 
 // iconPNG is docs/f2f_alt.png. It is separate from Files so the guide list
@@ -60,7 +60,7 @@ func Root() (string, bool) {
 // findRoot walks dir and up to five parents looking for the user guide.
 func findRoot(dir string) (string, bool) {
 	for i := 0; i < 6; i++ {
-		info, err := os.Stat(filepath.Join(dir, "docs", "USER-GUIDE.md"))
+		info, err := os.Stat(filepath.Join(dir, "docs", "utilisateurs", "USER-GUIDE.md"))
 		if err == nil && !info.IsDir() {
 			return dir, true
 		}
@@ -91,7 +91,7 @@ func IDs() []string {
 
 // Read returns one guide. A file inside the on-disk project is used when that
 // project is found. Otherwise the copy compiled into the binary is used.
-// id is a relative path such as docs/USER-GUIDE.md or LICENSE.
+// id is a relative path such as docs/utilisateurs/USER-GUIDE.md or LICENSE.
 func Read(id string) (string, bool) {
 	cleaned, ok := cleanID(id)
 	if !ok {

@@ -3,7 +3,7 @@
 Les templates personnalisent l’apparence de l’interface client.  
 Ils sont **globaux** sur le serveur (non liés à une communauté) et strictement filtrés.
 
-> **Pages liées :** [index de la documentation](../README.md) · [guide utilisateur](USER-GUIDE.md) · [guide du modérateur](MODERATOR-GUIDE.md) · [protocole](PROTOCOL.md)
+> **Pages liées :** [index de la documentation](../../README.md) · [guide utilisateur](USER-GUIDE.md) · [guide du modérateur](../moderateurs/MODERATOR-GUIDE.md) · [protocole](../architecture/PROTOCOL.md)
 
 ## Séparation langue / template
 

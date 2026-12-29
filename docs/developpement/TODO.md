@@ -7,7 +7,7 @@ Légende :
 > [ ] = à faire. \
 > [?] = peut-être. 
 
-> **Pages liées :** [index de la documentation](../README.md) · [guide administrateur](ADMIN-GUIDE.md) · [guide utilisateur](USER-GUIDE.md) · [build](BUILD.md)
+> **Pages liées :** [index de la documentation](../../README.md) · [guide administrateur](../administrateurs/ADMIN-GUIDE.md) · [guide utilisateur](../utilisateurs/USER-GUIDE.md) · [build](BUILD.md)
 
 ## Fait
 
@@ -37,6 +37,7 @@ Légende :
 - [x] Mise à jour du serveur : manifeste signé, `update check`, `update apply` et `update rollback`, sans redémarrage automatique
 - [x] Synchronisation du JSON serveur : ajout des paramètres manquants, clés disparues conservées et journalisées
 - [x] Mise à jour du serveur en hébergement mutualisé : même `-config` que le wrapper, arrêt admin, sauvegarde de la base, `apply`, puis redémarrage par la visite suivante ou le cron
+- [x] Procédure de mise à jour validée en hébergement mutualisé : `update check`, arrêt du wrapper (arrête `f2f-server`), `update apply`, sauvegarde SQLite manuelle, redémarrage du wrapper
 - [x] `community_items` paramétrable par l’admin (JSON et environnement), avec routes, onglets et compteurs conditionnels
 - [x] Plateformes du serveur documentées : Linux
 - [x] Logs à la réception d’un index, à la connexion d’un client et aux changements de présence
@@ -56,6 +57,7 @@ Légende :
 - [x] Verrous de reload et arrêt gracieux pour éviter les courses avec le wrapper
 - [x] Tests unitaires Python du wrapper (8 tests).
 - [x] Mise à jour du binaire documentée : même `-config` que le wrapper, `stop`, sauvegarde, `apply`, puis redémarrage par la visite suivante ou le cron.
+- [x] Mise à jour du binaire validée en hébergement mutualisé : `update check`, arrêt du wrapper, `update apply`, sauvegarde SQLite, redémarrage du wrapper.
 
 ### Client
 - [x] Daemon + tray + UI localhost:1337 (token)
@@ -112,18 +114,13 @@ Légende :
 
 ### Wrapper WSGI
 
-- [ ] **Proxies de confiance** : ne pas considérer toute adresse RFC1918 comme un proxy de confiance ; définir explicitement les proxies autorisés à fournir `X-Forwarded-For`.
-- [ ] **Arrêt ciblé du backend** : limiter `stop_server()` au processus lancé par le wrapper ou au propriétaire de la socket, au lieu de tuer tous les processus exécutant le binaire.
-- [~] **Intégration hébergement mutualisé** : le wrapper démarre le binaire, utilise une socket Unix privée et transmet l’adresse du visiteur avec un jeton. Documenter le comportement lorsque `PassengerMaxPoolSize` est refusé et le fallback de polling.
-- [ ] **Test Passenger de bout en bout** : valider les validations transverses et les contraintes Passenger sur un hébergeur réel.
-- [ ] **CI Python** : intégrer les tests du wrapper au workflow ForgeJo (le workflow exécute actuellement Go vet et Go test).
-- [?] **Concurrence inter-processus du wrapper WSGI** : synchroniser la lecture/écriture du jeton et de la configuration avec le verrou inter-processus, et revérifier le backend/jeton avant de proxyer une requête.
+- [x] **Hébergement mutualisé archivé** : la preuve de concept fonctionne, mais elle n’est pas applicable. L’exécution de `f2f-server` n’est pas conforme aux conditions générales de vente de la plupart des fournisseurs d’hébergement mutualisé. Il n’y aura plus de travail dessus. Le texte annoté est dans `docs/archives/SHARED-HOSTING.md`.
 
 ## À faire — Validations transverses
 
 - [~] **Validation navigateur de la description** : formulaire, persistance et propagation HTTP validés ; affichage dans les cartes de pairs à valider dans un navigateur.
 - [~] **Validation de bout en bout du mode `community_items` désactivé** : routes absentes, annonce `/v1/info`, état client et absence de refresh validés ; masquage des onglets à valider dans un navigateur.
-- [~] **Validation de bout en bout du `rm` d’une communauté active** : retour terrain sur l’hébergement mutualisé hors `--force`, `stop` et `reload` ; ces trois cas restent à tester. Les tests automatisés couvrent déjà `--force` et l’isolation avec deux communautés.
+- [~] **Validation de bout en bout du `rm` d’une communauté active** : hors `--force`, `stop` et `reload` restent à tester. Les tests automatisés couvrent déjà `--force` et l’isolation avec deux communautés.
 
 - [~] **Index après une mise à jour ou un merge** : les passes incomplètes et en pause sont bloquées par les tests ; le scénario de mise à jour/fusion et les messages associés restent à investiguer.
 - [x] **Présence et `peer-events`** : renouvellement avant le TTL, indicateur `/v1/info`, réponse immédiate en hébergement mutualisé et reset de curseur couverts par les tests.

@@ -4,12 +4,12 @@ Serveur de découverte, signaling, rôles, bot optionnel et blocklist. f2f signi
 
 > **Plateformes du serveur :** le serveur est prévu pour Linux. Les workflows de forge publient les serveurs Linux. Cette restriction concerne uniquement le serveur ; les clients Windows, FreeBSD et macOS sont documentés séparément.
 
-> **Pages liées :** [index de la documentation](../README.md) · [installation du client](INSTALL-CLIENT.md) · [guide administrateur](ADMIN-GUIDE.md) · [protocole](PROTOCOL.md)
+> **Pages liées :** [index de la documentation](../../README.md) · [installation du client](../utilisateurs/INSTALL-CLIENT.md) · [guide administrateur](ADMIN-GUIDE.md) · [protocole](../architecture/PROTOCOL.md)
 
 ## Prérequis
 
 - Linux + systemd (recommandé)
-- Go 1.26.0+ pour compiler sur une machine de build (pas nécessaire sur l’hébergement mutualisé)
+- Go 1.26.0+ pour compiler sur une machine de build
 - Optionnel : endpoint compatible Ollama (bot LLM), local ou distant
 - Optionnel : `smartctl` pour les informations SMART de `/status`
 
@@ -40,7 +40,7 @@ sudo nano /etc/f2f/server.json
 ```
 
 Principaux champs :
-- `listen` : adresse d’écoute (défaut `:8080`). `unix:/chemin/f2f.sock` ouvre une socket privée, utilisée par l’hébergement mutualisé
+- `listen` : adresse d’écoute (défaut `:8080`). `unix:/chemin/f2f.sock` ouvre une socket privée
 - `db` : chemin SQLite. `listen`, `db` et `blocklist` acceptent `$VAR` et `~`
 - `ollama_url` : vide = bot sans génération LLM. L’URL peut pointer vers une machine locale ou distante (proxy, load-balancer ou service LLM tel qu’Olla), joignable depuis f2f-server
 - `ollama_model` : nom du modèle connu de l’endpoint compatible Ollama. Sans cette clé, le serveur prend `ministral-3:3b`. En production, l’administrateur peut choisir `gemma4:e4b` ou un modèle plus grand (jusqu’à environ 20 milliards de paramètres). L’endpoint compatible Ollama alloue la fenêtre de contexte au chargement ; pour l’élargir, utilise les paramètres de cet endpoint (par exemple `OLLAMA_CONTEXT_LENGTH` lorsqu’il est pris en charge).
@@ -137,8 +137,6 @@ Le pair dont l’identifiant est le plus petit ouvre la connexion vers le port a
 | `11434/tcp` | local | Non. Ollama reste sur la machine du serveur, ou sur un réseau d’administration. |
 | sortant `80` et `443` | sortant | Oui, si le serveur télécharge des listes de blocage, ou si le proxy renouvelle un certificat. |
 
-En hébergement mutualisé, le binaire écoute une socket Unix ou `127.0.0.1`. Le port public est celui du site de l’hébergeur, en général `443`. Le détail est dans [Hébergement mutualisé](#hébergement-mutualisé).
-
 ### Ports des clients, vus depuis le serveur
 
 | Port | Sens | À ouvrir |
@@ -155,11 +153,11 @@ Le guide d’installation du client reprend ces règles côté machine cliente.
 - Filtrage IP : bogons intégrés et blocklists configurées ; whitelist CIDR facultative, décrite dans le [guide administrateur](ADMIN-GUIDE.md#whitelist-dadresses-ip)
 - Limitation progressive des échecs de signature
 - Index de fichiers et mur conservés chiffrés
-- Les avis de workflow en attente sont temporairement lisibles par le serveur jusqu’à leur publication sur le mur ; voir le [guide des webhooks](WEBHOOKS.md)
+- Les avis de workflow en attente sont temporairement lisibles par le serveur jusqu’à leur publication sur le mur ; voir le [guide des webhooks](../moderateurs/WEBHOOKS.md)
 
 ## Mise à jour
 
-Le serveur peut télécharger un binaire Linux signé avec `update check` et `update apply`. Arrête le service, sauvegarde la base, applique, puis redémarre. Le détail systemd et le retour à `.prev` sont dans le [guide administrateur](ADMIN-GUIDE.md#mise-à-jour-du-serveur). En hébergement mutualisé, suis [SHARED-HOSTING.md](SHARED-HOSTING.md#mise-à-jour-du-binaire) : même `-config` que le wrapper, arrêt par la commande admin, puis redémarrage par la visite suivante ou le cron.
+Le serveur peut télécharger un binaire Linux signé avec `update check` et `update apply`. Arrête le service, sauvegarde la base, applique, puis redémarre. Le détail systemd et le retour à `.prev` sont dans le [guide administrateur](ADMIN-GUIDE.md#mise-à-jour-du-serveur).
 
 ```bash
 f2f-server -config /etc/f2f/server.json update check
@@ -185,54 +183,4 @@ La base SQLite conserve créateurs et bans. Au démarrage, les migrations manqua
 
 ## Hébergement mutualisé
 
-Le déroulé, les droits et les messages du wrapper sont dans [SHARED-HOSTING.md](SHARED-HOSTING.md). La mise à jour du binaire sur ce compte est dans [Mise à jour du binaire](SHARED-HOSTING.md#mise-à-jour-du-binaire).
-
-Quand le compte n’a pas systemd et n’écoute pas sur un port public, le serveur web du compte (Passenger, mod_wsgi, ou un équivalent) exécute `examples/shared-hosting/wrapper_wsgi.py`. Le chargement du module démarre `f2f-server` s’il est arrêté. Chaque requête vérifie à nouveau qu’il répond, puis lui est transmise.
-
-Le binaire n’est pas exposé. L’exemple `f2f-hosted-server.json` écoute sur `unix:$HOME/f2f/f2f.sock` (mode `0600`). Le loopback est un bogon : une connexion directe du wrapper, sans adresse visiteur, serait refusée. Le wrapper envoie donc `REMOTE_ADDR` dans `X-F2F-Client-IP`, avec le jeton `F2F_PROXY_TOKEN`.
-
-Le serveur n’honore ces en-têtes que si les trois conditions sont vraies :
-
-- `F2F_PROXY_TOKEN` est défini et identique
-- la connexion arrive par la socket Unix, ou par `127.0.0.1` / `::1`
-- `X-F2F-Client-IP` est une adresse IP
-
-Une connexion venue d’ailleurs ignore les en-têtes, même si le jeton est présent. Sans jeton, le comportement ne change pas : l’adresse TCP reste la seule source, et le loopback IPv4 reste bloqué. Un jeton configuré avec `listen` sur toutes les interfaces empêche le démarrage.
-
-Le jeton n’est pas journalisé. S’il n’est pas dans l’environnement, le wrapper le crée dans `$HOME/f2f/proxy.token` (mode `0600`). Le cron et le processus WSGI lisent ce fichier, donc ils démarrent le binaire avec le même secret.
-
-Si `REMOTE_ADDR` est déjà une adresse de visiteur, elle est utilisée telle quelle : le client ne peut pas la forger. Si le pair WSGI est le proxy local de l’hébergeur (loopback ou RFC1918), le wrapper prend la dernière valeur de `X-Forwarded-For`, celle que ce proxy a ajoutée.
-
-Limites utiles pour les tests :
-
-- Derrière le proxy, `GET /v1/peer-events` répond tout de suite. Sur un serveur dédié, cette lecture reste ouverte jusqu’à 16 secondes. Une génération experte peut durer 8 minutes. `F2F_PROXY_TIMEOUT` vaut 8 minutes par défaut (au plus 10).
-- Le corps d’une requête est plafonné à 32 Mio (`F2F_MAX_BODY`, au plus 64 Mio).
-- Les réponses sont transmises par morceaux. Un hébergeur qui les met en mémoire tampon les délivre d’un bloc, ce qui suffit pour les tests.
-- `auto_bluetack_level1` est laissé à `false` : le téléchargement bloquerait l’ouverture de la socket. On peut l’activer ensuite.
-
-```bash
-mkdir -p "$HOME/f2f"
-cp examples/shared-hosting/wrapper_wsgi.py \
-   examples/shared-hosting/f2f-hosted-server.json \
-   examples/shared-hosting/f2f_cron.sh \
-   "$HOME/f2f/"
-cp /chemin/vers/builds/linux-amd64/f2f-server "$HOME/f2f/f2f-server"
-chmod 711 "$HOME/f2f"
-chmod 700 "$HOME/f2f/f2f_cron.sh" "$HOME/f2f/f2f-server"
-```
-
-Le binaire est précompilé sur une machine de build ou fourni par la CI ; Go n’est pas nécessaire sur l’hébergeur. Choisis la cible Linux correspondant à l’architecture du compte (voir [BUILD.md](BUILD.md)).
-
-L’hébergeur réécrit `passenger_wsgi.py`. Laisse sa copie : elle charge `wrapper_wsgi.py`. Le détail est dans [SHARED-HOSTING.md](SHARED-HOSTING.md).
-
-Le dossier doit rester traversable (`711`). Un dossier en `700` produit l’erreur Passenger #2, même sans `Passengerfile.json` : Apache ne peut pas entrer, et Passenger cite ce nom quand même. Les commandes et les autres pièges sont dans [SHARED-HOSTING.md](SHARED-HOSTING.md). Le jeton, le journal et la base restent en `0600` : le serveur web n’a pas besoin de les lire.
-
-Pointe l’application vers ce dossier. Avec Passenger, `htaccess.example` se copie en `.htaccess` (remplace `USER`) seulement si le panneau ne définit pas déjà l’application. Certains hébergeurs répondent `500` dès que ce fichier fixe `PassengerMaxRequestTime` ou `PassengerMaxPoolSize` : laisse alors ces directives de côté. Le callable WSGI s’appelle `application`. `Passengerfile.json` est facultatif. L’URL publique inclut le préfixe du dossier (`https://le-domaine/f2f`).
-
-Le client f2f utilise cette URL publique comme adresse de serveur, préfixe compris. La tâche suivante remet le binaire en route si l’hébergeur le tue entre deux visites :
-
-```cron
-* * * * * $HOME/f2f/f2f_cron.sh
-```
-
-Journal : `$HOME/f2f/f2f.log`. Un `502` indique que le binaire est absent, non exécutable, ou qu’il ignore le jeton. `allow_private` est `false` dans l’exemple : les visiteurs doivent avoir une adresse publique routable. Les bogons, dont le loopback, restent refusés.
+Une preuve de concept a permis de faire tourner le serveur derrière le site d’un compte mutualisé. Elle est archivée dans `docs/archives/SHARED-HOSTING.md`. Il n’y aura plus de travail dessus. Elle fonctionne, mais elle n’est pas applicable : l’exécution de `f2f-server` n’est pas conforme aux conditions générales de vente de la plupart des fournisseurs d’hébergement mutualisé.

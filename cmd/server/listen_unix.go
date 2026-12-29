@@ -3,12 +3,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // listenAddr opens cfg.Listen. A unix: path is a mode-0600 socket so other
@@ -61,10 +63,15 @@ func prepareUnixPath(path string) error {
 	if st.Mode()&os.ModeSocket == 0 {
 		return fmt.Errorf("listen path %s exists and is not a socket", path)
 	}
-	conn, err := net.Dial("unix", path)
+	// A live listener accepts at once. Any other dial error can mean the
+	// process is still alive but busy, so the socket file must stay.
+	conn, err := net.DialTimeout("unix", path, time.Second)
 	if err == nil {
 		conn.Close()
 		return fmt.Errorf("unix socket %s is already in use", path)
+	}
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		return fmt.Errorf("unix socket %s: %w", path, err)
 	}
 	return os.Remove(path)
 }

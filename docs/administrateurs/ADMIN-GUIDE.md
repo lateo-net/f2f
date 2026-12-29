@@ -2,7 +2,7 @@
 
 Ce document s’adresse à la personne qui déploie et administre le serveur f2f.
 
-> **Pages liées :** [index de la documentation](../README.md) · [installation du serveur](INSTALL-SERVER.md) · [guide utilisateur](USER-GUIDE.md) · [protocole](PROTOCOL.md)
+> **Pages liées :** [index de la documentation](../../README.md) · [installation du serveur](INSTALL-SERVER.md) · [guide utilisateur](../utilisateurs/USER-GUIDE.md) · [protocole](../architecture/PROTOCOL.md)
 
 ## Rôle de l’admin
 
@@ -98,7 +98,7 @@ Comportement :
 
 La configuration est relue au démarrage. Après une modification, redémarre le serveur puis le client.
 
-`community_items` contrôle les sondages et la boîte à idées. Il est **activé par défaut**. Avec `"community_items": false`, le serveur n’expose pas leurs routes et le client masque leurs onglets. Tu peux aussi écrire `F2F_COMMUNITY_ITEMS=0` ou `F2F_COMMUNITY_ITEMS=false` pour désactiver la fonctionnalité, ou `1`/`true` pour la réactiver. Le [guide Community items](COMMUNITY-ITEMS.md) décrit leur utilisation.
+`community_items` contrôle les sondages et la boîte à idées. Il est **activé par défaut**. Avec `"community_items": false`, le serveur n’expose pas leurs routes et le client masque leurs onglets. Tu peux aussi écrire `F2F_COMMUNITY_ITEMS=0` ou `F2F_COMMUNITY_ITEMS=false` pour désactiver la fonctionnalité, ou `1`/`true` pour la réactiver. Le [guide Community items](../utilisateurs/COMMUNITY-ITEMS.md) décrit leur utilisation.
 
 ### Variables d’environnement (surchargent le fichier)
 
@@ -132,7 +132,7 @@ La configuration est relue au démarrage. Après une modification, redémarre le
 | `OLLAMA_MODEL` | Modèle de l’endpoint compatible Ollama |
 | `OLLAMA_EXPERT_MODEL` | Modèle expert optionnel, proposé aux membres dans le chat privé du bot |
 
-Les métriques sont historisées dans un fichier séparé (`*.metrics`). Un échantillon est enregistré selon `metrics_interval_minutes` (défaut **16**, multiple de **8**), même sans endpoint compatible Ollama. Le premier échantillon est écrit au démarrage. Chaque échantillon journalise aussi une ligne `resources:` avec le RSS et le CPU du serveur Go, et ceux du wrapper Python lorsqu’il est présent. L’analyse LLM des échecs d’authentification n’a lieu que si cet endpoint est configuré.  
+Les métriques sont historisées dans un fichier séparé (`*.metrics`). Un échantillon est enregistré selon `metrics_interval_minutes` (défaut **16**, multiple de **8**), même sans endpoint compatible Ollama. Le premier échantillon est écrit au démarrage. Chaque échantillon journalise aussi une ligne `resources:` avec le RSS et le CPU du serveur Go, et ceux du wrapper Python lorsqu’il est présent. Le wrapper est identifié par `wrapper.pid`, ou par le processus parent s’il est le frontal WSGI. Le serveur ne parcourt pas `/proc`. Derrière le proxy mutualisé, `SIGHUP` est ignoré et journalisé ; `SIGTERM` et l’interruption journalisent `shutdown:` puis arrêtent le serveur. Le wrapper détache ce processus de Passenger ; le journal indique alors `parent=1`, ou le pid du récupérateur de l’hébergeur. Arrêter l’application Python n’arrête plus le serveur : la commande `stop` reste nécessaire. L’analyse LLM des échecs d’authentification n’a lieu que si cet endpoint est configuré.  
 Les échantillons de plus de **30 jours** sont purgés automatiquement (toutes les 6 h).  
 `GET /v1/metrics` et `GET /v1/alert` ne répondent qu’à une connexion locale (boucle locale, ou le proxy local).  
 `f2f-server metrics` affiche ces échantillons en tableaux.
@@ -265,7 +265,6 @@ sudo systemctl start f2f-server
 - Sauvegarde la base avant `apply`. Les migrations s’appliquent au démarrage. Un ancien binaire peut refuser une base déjà migrée.
 - `update rollback` remet le fichier `.prev`. Ne le fais que si le schéma n’a pas changé ; sinon restaure aussi la sauvegarde de la base.
 - L’unité systemd d’exemple a `ProtectSystem=strict` et n’écrit que dans `/var/lib/f2f`. Le service en cours ne peut donc pas remplacer `/usr/local/bin/f2f-server`. Lance `update apply` hors de ce service, avec les droits d’écriture sur le binaire.
-- En hébergement mutualisé, le binaire est `$HOME/f2f/f2f-server`, ou `F2F_BIN`. Utilise le même `-config` que le wrapper. `update check` peut tourner pendant que le site répond. Arrête le serveur avec `f2f-server -config … stop`, sauvegarde la base, lance `update apply`, puis laisse la visite suivante, Passenger ou le cron redémarrer le binaire avec `F2F_PROXY_TOKEN`. Ne le relance pas à la main. Si une visite ou le cron relance l’ancien processus avant `apply`, la commande refuse et il faut arrêter à nouveau. Vérifie ensuite `/health`. Le wrapper Python n’est pas dans le manifeste. Le déroulé est dans [Hébergement mutualisé](SHARED-HOSTING.md#mise-à-jour-du-binaire).
 - Un binaire lancé par `go run` est refusé : le fichier temporaire disparaît au prochain démarrage.
 - Les téléchargements restent bornés : délai, taille maximale, peu de redirections, source personnalisée limitée au LAN.
 
@@ -285,7 +284,7 @@ Quand elle est active, toute requête HTTP dont l’adresse TCP source n’appar
 - `F2F_IP_WHITELIST` accepte des CIDR séparés par des virgules.
 - Une variable vide ou `none` désactive la liste du fichier JSON.
 - Les en-têtes `X-Forwarded-For` ne sont pas utilisés. Derrière un proxy qui peut conserver l’adresse source, préserve cette adresse ou autorise l’adresse du proxy avec prudence.
-- L’hébergement mutualisé ne peut pas conserver l’adresse TCP : le wrapper est toujours en local. Avec `F2F_PROXY_TOKEN`, le serveur lit `X-F2F-Client-IP` seulement sur une socket Unix ou un loopback, et seulement si le jeton correspond. Le détail est dans [Hébergement mutualisé](INSTALL-SERVER.md#hébergement-mutualisé).
+- Un proxy local ne conserve pas l’adresse TCP du visiteur. Avec `F2F_PROXY_TOKEN`, le serveur lit `X-F2F-Client-IP` seulement sur une socket Unix ou un loopback, et seulement si le jeton correspond.
 
 Les exemples de configuration sont dans le dossier `examples/` :
 
@@ -293,15 +292,13 @@ Les exemples de configuration sont dans le dossier `examples/` :
 - `examples/self-hosted/nginx.conf` (air-gap / mTLS)
 - `examples/self-hosted/Caddyfile` (Internet)
 - `examples/self-hosted/f2f-server.service.example.txt`
-- `examples/shared-hosting/` (wrapper WSGI, cron, configuration socket Unix)
-
 ### Templates d’interface
 
 Les utilisateurs choisissent une apparence dans la liste renvoyée par `GET /v1/templates`. `light` (apparence d’origine) et `dark` sont toujours disponibles. Les utilisateurs peuvent aussi soumettre un template avec `POST /v1/templates`. Le client conserve une copie des thèmes déjà récupérés : tant que la version du serveur correspond, le thème est appliqué depuis cette copie, sans nouveau téléchargement ; une version absente ou différente déclenche une vérification du stylesheet, même si la date reste inchangée. Sans serveur, ces thèmes restent sélectionnables. Un thème retiré du serveur disparaît de cette copie dès que le client revoit la liste. `GET /v1/info` publie `themes_rev`, et la présence acceptée publie `X-F2f-Themes` : la révision des thèmes envoyés. Elle change à l’ajout, à un nouvel enregistrement, à un renommage ou à un retrait. Tant que cette révision ne change pas, le client ne relit pas la liste. Lorsqu’elle change, il lit les versions et met à jour le thème actif si besoin. `light` et `dark` n’entrent pas dans cette révision. Au démarrage, le client journalise `template list requested` et `template revision` suivi de la révision reçue. Un téléchargement de feuille de style journalise `template <id> downloaded` côté client et `template <id> downloaded by <adresse>` côté serveur. Un envoi ou une mise à jour journalise `template <id> added` ou `updated`, avec la nouvelle révision.
 
 Les templates sont **globaux**, sans lien avec une communauté, et filtrés à l’ingestion : pas de script ni d’événement, balises limitées à une liste autorisée. Les images doivent être incluses dans l’archive (PNG, JPEG ou GIF) ; les adresses distantes ne sont pas acceptées. L’archive fait au plus 1024 Ko et huit fichiers. Le thème stocké, images intégrées, fait au plus 2048 Ko. Le nom est capitalisé. `POST /v1/templates/drop` retire une copie plus ancienne du même nom ; `light` et `dark` ne sont pas concernés. La requête doit porter une signature `template-drop|id1,id2,...` sous la portée `templates`, couvrant la liste exacte des identifiants ; elle est refusée sans signature. L’adresse est limitée à quelques appels. `GET /v1/templates` inclut `history` : pour chaque nom capitalisé, les 25 derniers envois (`id`, date unix `at`, `add` ou `update`). `add` est le premier enregistrement de cet identifiant. `update` est un nouvel envoi du même identifiant. L’ancienne feuille de style n’est pas conservée. Le même GET inclut `reported`, les identifiants signalés. `POST /v1/templates/report` enregistre un signalement signé. `POST /v1/templates/remove` ne retire un thème que pour un modérateur, et seulement si ce thème a été signalé. `POST /v1/templates/ignore` efface les signalements d’un thème et le conserve. `light` et `dark` restent. `GET /v1/template/preview` sert un JPEG d’au plus 480 pixels, aux proportions de l’image. Il est créé au dépôt, puis toutes les 24 heures pour les thèmes qui n’en ont pas. Un dépôt signé (`template-upload|id`) enregistre le pair dans `uploader`. `POST /v1/templates/reports` renvoie ce pair. Le champ `author` reste un libellé.
 
-Voir `TEMPLATE-GUIDE.md`.
+Voir `../utilisateurs/TEMPLATE-GUIDE.md`.
 
 ### Bloquer la création de communautés
 
@@ -412,7 +409,7 @@ Le client transmet le texte de mur au serveur dès qu’un endpoint LLM est conf
 ### Prompt personnalisé (`mod_prompt`)
 
 L’admin décrit la politique attendue. Le LLM (si activé) utilise ce texte pour évaluer les messages. La consigne ajoutée ensuite précise que YES signifie « autorisé », que le modèle ne doit pas inventer d’autre interdiction, et qu’un doute laisse passer le message. Sans `mod_prompt`, la règle par défaut refuse le sexe explicite, la violence, les menaces et la haine, et laisse passer le reste, y compris une annonce.  
-Exemples dans `MODERATOR-GUIDE.md`.
+Exemples dans `../moderateurs/MODERATOR-GUIDE.md`.
 
 ### Règle la plus stricte
 
@@ -442,7 +439,7 @@ La whitelist CIDR décrite dans [Whitelist d’adresses IP](#whitelist-dadresses
 - Anti-bruteforce : 8 échecs de signature → lockout progressif (5 min → 24 h)
 - Index de fichiers et mur stockés **chiffrés** (AES-GCM dérivé du secret)
 - Aucun secret de communauté n’est conservé par le serveur
-- Les avis de workflow en attente font exception : leur texte reste lisible par le serveur jusqu’à leur publication sur le mur (voir [Webhooks](WEBHOOKS.md))
+- Les avis de workflow en attente font exception : leur texte reste lisible par le serveur jusqu’à leur publication sur le mur (voir [Webhooks](../moderateurs/WEBHOOKS.md))
 - Configure `ip_whitelist` pour limiter les adresses sources, en particulier si le service est exposé.
 - Place le serveur derrière un reverse proxy TLS et fais écouter le backend sur une interface contrôlée.
 
@@ -450,8 +447,6 @@ La whitelist CIDR décrite dans [Whitelist d’adresses IP](#whitelist-dadresses
 
 Le serveur f2f écoute par défaut sur `:8080`.  
 En production, place-le derrière un reverse proxy.
-
-Pour un déploiement sur un compte mutualisé avec Passenger ou mod_wsgi, consultez le [guide d’hébergement mutualisé](SHARED-HOSTING.md).
 
 > **Attention — configurations indicatives et non testées :** Les configurations Nginx/Caddy et le fichier `f2f-server-proxy.json` fournis sont **indicatifs et non testés**. Adaptez les chemins, le jeton, les en-têtes et la topologie réseau, puis validez-les avec `nginx -t` ou `caddy validate` dans votre environnement.
 
@@ -649,7 +644,7 @@ sudo cp /var/lib/f2f/f2f.db /var/lib/f2f/f2f.db.bak
 
 ### Mise à jour
 
-La voie signée est décrite dans [Mise à jour du serveur](#mise-à-jour-du-serveur). En hébergement mutualisé, suis [SHARED-HOSTING.md](SHARED-HOSTING.md#mise-à-jour-du-binaire). Pour reconstruire à la main :
+La voie signée est décrite dans [Mise à jour du serveur](#mise-à-jour-du-serveur). Pour reconstruire à la main :
 
 ```bash
 go build -ldflags="-s -w $(bash scripts/version-ldflags.sh)" -o f2f-server ./cmd/server
@@ -661,7 +656,7 @@ sudo systemctl start f2f-server
 
 La base SQLite conserve les créateurs, exclusions de communauté, restrictions de publication au mur, paramètres, templates et le mur chiffré. Au démarrage, les migrations manquantes sont appliquées et journalisées (`database migration N applied`). Les anciennes bases sont mises à niveau sans être recréées.
 
-Les avis GitHub / Forgejo en attente sont stockés dans SQLite. Le serveur ne conserve que l’empreinte du jeton, mais le texte d’un avis reste lisible jusqu’à sa publication par le client du modérateur sur le mur chiffré. Voir [Webhooks](WEBHOOKS.md).
+Les avis GitHub / Forgejo en attente sont stockés dans SQLite. Le serveur ne conserve que l’empreinte du jeton, mais le texte d’un avis reste lisible jusqu’à sa publication par le client du modérateur sur le mur chiffré. Voir [Webhooks](../moderateurs/WEBHOOKS.md).
 
 Les rechargements fréquents du mur sont limités dans les logs : au plus une ligne `wall reload` par adresse, communauté et minute. Au-delà de 12 lectures par minute, la ligne devient `wall reload spam`. Aucun contenu chiffré n’est journalisé.
 
@@ -677,8 +672,8 @@ Les rechargements fréquents du mur sont limités dans les logs : au plus une li
 ## Références
 
 - `INSTALL-SERVER.md` — installation
-- `PROTOCOL.md` — protocole et isolation
-- `USER-GUIDE.md` — guide utilisateurs
-- `MODERATOR-GUIDE.md` — guide du modérateur de communauté
-- `BUILD.md` — build et CI
+- `../architecture/PROTOCOL.md` — protocole et isolation
+- `../utilisateurs/USER-GUIDE.md` — guide utilisateurs
+- `../moderateurs/MODERATOR-GUIDE.md` — guide du modérateur de communauté
+- `../developpement/BUILD.md` — build et CI
 - `f2f-server.json.example` — exemple de configuration

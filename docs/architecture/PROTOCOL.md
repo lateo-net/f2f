@@ -1,6 +1,6 @@
 # Protocole f2f
 
-> **Pages liées :** [index de la documentation](../README.md) · [guide administrateur](ADMIN-GUIDE.md) · [guide utilisateur](USER-GUIDE.md) · [webhooks](WEBHOOKS.md)
+> **Pages liées :** [index de la documentation](../../README.md) · [guide administrateur](../administrateurs/ADMIN-GUIDE.md) · [guide utilisateur](../utilisateurs/USER-GUIDE.md) · [webhooks](../moderateurs/WEBHOOKS.md)
 
 ## Identité
 
@@ -96,7 +96,7 @@ Le modérateur ou l’auteur peut retirer un enregistrement. Si le mur est rése
 
 ### Sondages et boîte à idées
 
-Le guide utilisateur dédié se trouve dans [Community items](COMMUNITY-ITEMS.md).
+Le guide utilisateur dédié se trouve dans [Community items](../utilisateurs/COMMUNITY-ITEMS.md).
 
 Les corps de sondages et d’idées sont chiffrés par le client avec la clé de communauté. Le serveur stocke le ciphertext opaque, sa taille, ses métadonnées de cycle de vie et les identifiants nécessaires aux droits ; il ne déchiffre ni ne journalise le texte. Un corps chiffré est limité à 64 Kio et le texte déchiffré à 60 Kio. La création signe `community-item-create-v1`, qui contient le type, l’anonymat et le SHA-256 du ciphertext, plutôt que le texte en clair.
 
@@ -177,7 +177,7 @@ Une réaction de mur est un code d’emoji (`lol`, `smile`, …) associé aux id
 
 ## Avis de workflow (GitHub, Forgejo)
 
-Le guide pas à pas (Actions, webhook natif, secret) est dans `docs/WEBHOOKS.md`. Le créateur active une adresse dans les paramètres du client. Le serveur répond une fois avec le jeton (`enable` ou `rotate`). `rotate` remplace l’empreinte : l’ancienne adresse ne marche plus, les avis déjà en file restent. `disable` retire l’empreinte et la file. `status` dit seulement si une adresse existe. `pull` renvoie les avis et les efface. Un pair qui n’est pas le créateur, ou qui est banni, reçoit 403.
+Le guide pas à pas (Actions, webhook natif, secret) est dans `docs/moderateurs/WEBHOOKS.md`. Le créateur active une adresse dans les paramètres du client. Le serveur répond une fois avec le jeton (`enable` ou `rotate`). `rotate` remplace l’empreinte : l’ancienne adresse ne marche plus, les avis déjà en file restent. `disable` retire l’empreinte et la file. `status` dit seulement si une adresse existe. `pull` renvoie les avis et les efface. Un pair qui n’est pas le créateur, ou qui est banni, reçoit 403.
 
 `POST /v1/hook/{token}` ne demande pas le secret de communauté. Le chemin est de l’hexadécimal minuscule (64 caractères). Le corps fait au plus 64 Ko.
 

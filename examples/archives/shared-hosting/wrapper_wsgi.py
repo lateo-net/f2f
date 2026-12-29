@@ -174,6 +174,25 @@ def expand_path(value):
     return prefix + os.path.expanduser(rest)
 
 
+def write_wrapper_pid(st):
+    """Record this WSGI pid so f2f-server can read the front without scanning /proc.
+
+    The file stays mode 0600 in the application directory. A write failure is
+    ignored: the server can still recognise its Passenger parent.
+    """
+    try:
+        os.makedirs(st.app_dir, mode=0o711, exist_ok=True)
+        path = os.path.join(st.app_dir, "wrapper.pid")
+        fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, str(os.getpid()).encode("ascii"))
+        finally:
+            os.close(fd)
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
 def log_line(message):
     """Append one line to the server log. Failures here are ignored."""
     try:
@@ -331,11 +350,24 @@ def open_backend(st, timeout):
 
 
 def can_connect(st):
-    """Report whether the backend socket accepts a connection."""
+    """Report whether the backend socket accepts a connection.
+
+    One failed probe is retried: a single slow accept must not look like a
+    dead server and start a second f2f-server.
+    """
+    if _probe_backend(st):
+        return True
+    time.sleep(0.2)
+    return _probe_backend(st)
+
+
+def _probe_backend(st):
+    """Try one local connection to the backend. A failure returns false."""
     try:
         kind = describe_backend(st.listen)
     except ProxyError:
         return False
+    sock = None
     try:
         if kind[0] == "unix":
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -343,10 +375,12 @@ def can_connect(st):
             sock.connect(kind[1])
         else:
             sock = socket.create_connection((kind[1], kind[2]), 0.4)
-        sock.close()
         return True
     except OSError:
         return False
+    finally:
+        if sock is not None:
+            sock.close()
 
 
 def token_accepted(st):
@@ -459,7 +493,13 @@ def stop_server(st):
 
 
 def spawn_server(st):
-    """Start f2f-server in its own session so a recycled WSGI worker does not kill it."""
+    """Start f2f-server detached from the WSGI worker.
+
+    ``start_new_session`` alone leaves the server as a child of Passenger.
+    A double fork reparents it, so a host that kills the worker's children
+    does not take the backend down with them. The lock file stays in this
+    process: the grandchild closes every descriptor it inherited.
+    """
     if reload_in_progress(st):
         raise ProxyError("503 Service Unavailable", "Rechargement du serveur en cours.")
     if not os.path.isfile(st.binary) or not os.access(st.binary, os.X_OK):
@@ -473,6 +513,28 @@ def spawn_server(st):
         os.chmod(st.log_path, 0o600)
         env = os.environ.copy()
         env["F2F_PROXY_TOKEN"] = st.token
+        _detach_server(st, log_handle, env)
+    finally:
+        log_handle.close()
+    log_line("starting " + st.binary)
+    deadline = time.time() + st.start_timeout
+    while time.time() < deadline:
+        if can_connect(st):
+            return
+        time.sleep(0.2)
+    raise ProxyError("502 Bad Gateway", "f2f-server ne répond pas. Voir le journal à côté du binaire.")
+
+
+def _detach_server(st, log_handle, env):
+    """Fork twice and exec f2f-server in the grandchild.
+
+    The intermediate child exits at once. The grandchild calls ``setsid``,
+    closes inherited descriptors, and replaces itself with the server. If
+    ``fork`` is refused, the server is started as a direct child instead.
+    """
+    try:
+        pid = os.fork()
+    except OSError:
         subprocess.Popen(
             [st.binary, "-config", st.config],
             cwd=st.app_dir,
@@ -483,15 +545,53 @@ def spawn_server(st):
             start_new_session=True,
             close_fds=True,
         )
-    finally:
-        log_handle.close()
-    log_line("starting " + st.binary)
-    deadline = time.time() + st.start_timeout
-    while time.time() < deadline:
-        if can_connect(st):
-            return
-        time.sleep(0.2)
-    raise ProxyError("502 Bad Gateway", "f2f-server ne répond pas. Voir le journal à côté du binaire.")
+        return
+    if pid > 0:
+        os.waitpid(pid, 0)
+        return
+    try:
+        os.setsid()
+        pid2 = os.fork()
+        if pid2 > 0:
+            os._exit(0)
+        _exec_server(st, log_handle, env)
+    except Exception:
+        os._exit(127)
+    os._exit(127)
+
+
+def _exec_server(st, log_handle, env):
+    """Replace this grandchild with f2f-server, keeping only the log output."""
+    devnull = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(devnull, 0)
+    os.dup2(log_handle.fileno(), 1)
+    os.dup2(log_handle.fileno(), 2)
+    _close_fds_except((0, 1, 2))
+    os.chdir(st.app_dir)
+    os.execve(st.binary, [st.binary, "-config", st.config], env)
+
+
+def _close_fds_except(keep):
+    """Close every descriptor except the ones the server still needs.
+
+    The wrapper lock is one of those inherited descriptors. Leaving it open
+    would keep ``ensure_server`` blocked for the life of f2f-server.
+    """
+    kept = set(keep)
+    try:
+        names = os.listdir("/proc/self/fd")
+    except OSError:
+        names = []
+    for name in names:
+        if not name.isdigit():
+            continue
+        fd = int(name)
+        if fd in kept:
+            continue
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 def ensure_server(restart_on_token_failure=False, st=None):
@@ -506,6 +606,7 @@ def ensure_server(restart_on_token_failure=False, st=None):
     global _RESTARTED_FOR_TOKEN
     if st is None:
         st = Settings()
+    write_wrapper_pid(st)
     with _THREAD_LOCK:
         read_listen(st)
         if reload_in_progress(st):

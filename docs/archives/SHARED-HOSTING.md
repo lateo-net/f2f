@@ -1,14 +1,16 @@
 # Hébergement mutualisé
 
+> **Archive.**  
+> Ce texte décrit une preuve de concept fonctionnelle. Il n’y aura plus de travail sur cette méthode de déploiement qui n’est pas applicable puisque l’exécution de `f2f-server` n’est pas conforme aux conditions générales de vente de la plupart des fournisseurs d’hébergement mutualisé.  
+> La présente documentation est conservée pour référence.
+
 Ce guide décrit le déploiement de f2f sur un compte sans `systemd` et sans port public,
-par exemple avec [o2switch](https://www.o2switch.fr/) et [Passenger](https://www.phusionpassenger.com/).
+qui utilise par exemple [Passenger](https://www.phusionpassenger.com/).
 
 Les configurations et exemples fournis sont **indicatifs et non testés** ; adaptez-les à votre environnement et validez-les avant utilisation.
 
 > **Note :** Le serveur web reste exposé par l’hébergeur. Le binaire f2f est joint uniquement
 > en local, par une socket Unix ou `127.0.0.1`.
-
-> **Pages liées :** [index de la documentation](../README.md) · [installation du serveur](INSTALL-SERVER.md) · [guide administrateur](ADMIN-GUIDE.md) · [protocole](PROTOCOL.md)
 
 ## Sommaire
 
@@ -31,7 +33,7 @@ Le wrapper WSGI de l’hébergeur charge `wrapper_wsgi.py`. Celui-ci :
 3. transmet chaque requête HTTP au serveur local ;
 4. ajoute l’adresse du visiteur au transit avec `X-F2F-Client-IP`.
 
-Le détail du jeton est documenté dans [Installation du serveur](INSTALL-SERVER.md).
+Le détail du jeton est documenté dans [Installation du serveur](../administrateurs/INSTALL-SERVER.md).
 
 ```text
 Navigateur
@@ -58,7 +60,7 @@ f2f-server
 ## 1. Installer les fichiers
 
 Sur une machine de build, produis le binaire pour l’architecture de l’hébergeur
-(par exemple `linux-amd64` ou `linux-arm64`, voir [BUILD.md](BUILD.md)) :
+(par exemple `linux-amd64` ou `linux-arm64`, voir [BUILD.md](../developpement/BUILD.md)) :
 
 ```bash
 scripts/build.sh linux-amd64
@@ -215,8 +217,8 @@ Un seul processus Python sert normalement une requête à la fois. Le paramètre
 
 ## 4. Programmer le redémarrage
 
-La tâche cron est facultative pour le premier démarrage. Elle relance f2f si
-l’hébergeur tue le processus entre deux visites :
+La tâche cron est inutile si le wrapper WSGI est en place. 
+Elle permet de relancer f2f si le processus est interrompu :
 
 ```cron
 * * * * * $HOME/f2f/f2f_cron.sh
@@ -249,9 +251,11 @@ Adapte `-config` au fichier du compte. `stop` passe par le endpoint admin local 
 
 La commande écrit le nouveau binaire, conserve l’ancien sous `.prev`, et ne redémarre pas le processus. Elle demande ensuite au nouveau binaire d’ajouter les paramètres manquants dans le JSON. `config sync` refait cette écriture si besoin. Les clés disparues restent dans le fichier. Ne relance pas `./f2f-server` à la main : sans `F2F_PROXY_TOKEN`, le wrapper répond `502` et le texte `f2f-server ignore le jeton proxy`. La prochaine visite, le chargement Passenger, ou le cron relance le binaire avec le jeton. Vérifie ensuite `https://le-domaine/f2f/health`.
 
+Le serveur détaché survit à l’arrêt de l’application Python. `update apply` refuse tant que ce processus répond encore. Arrête-le avec `stop` avant de remplacer le binaire.
+
 Entre l’arrêt et `apply`, une visite ou le cron peut relancer l’ancien binaire. `apply` refuse alors avec `arrête le serveur avant de remplacer le binaire`. Arrête-le à nouveau et réapplique tout de suite.
 
-Sauvegarde la base avant `apply` : les migrations s’appliquent au démarrage, et un ancien binaire peut refuser une base déjà migrée. Pour revenir en arrière, arrête le serveur, lance `update rollback`, puis restaure `f2f.db.bak` si le nouveau binaire a déjà migré la base. `rollback` remet `.prev` seulement si le schéma n’a pas changé. Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#mise-à-jour-du-serveur).
+Sauvegarde la base avant `apply` : les migrations s’appliquent au démarrage, et un ancien binaire peut refuser une base déjà migrée. Pour revenir en arrière, arrête le serveur, lance `update rollback`, puis restaure `f2f.db.bak` si le nouveau binaire a déjà migré la base. `rollback` remet `.prev` seulement si le schéma n’a pas changé. Le détail est dans le [guide administrateur](../administrateurs/ADMIN-GUIDE.md#mise-à-jour-du-serveur).
 
 ## 5. Vérifier le déploiement
 
@@ -298,7 +302,7 @@ Après l’arrêt, la prochaine requête doit démarrer le binaire avec le jeton
 Deux processus ne peuvent pas utiliser la même socket ou le même port. Ne lancez
 pas non plus deux instances actives avec le même `db` : la présence et les
 limites d’admission sont propres à chaque processus (voir
-[INSTALL-SERVER.md](INSTALL-SERVER.md#une-instance-active-par-base)).
+[INSTALL-SERVER.md](../administrateurs/INSTALL-SERVER.md#une-instance-active-par-base)).
 
 ### Comportement derrière le proxy
 
@@ -337,16 +341,24 @@ sondes, mais peut attendre plus longtemps pour les appels ouvrant une lecture.
 
 Le journal est `F2F_LOG`, sinon `$HOME/f2f/f2f.log`.
 
+Le wrapper écrit son pid dans `wrapper.pid`, mode `0600`, dans le répertoire de l’application. Le serveur lit ce fichier, ou son processus parent, pour mesurer le frontal. Il ne parcourt pas `/proc`.
+
+Le wrapper démarre `f2f-server` par un double fork. Le serveur n’est plus un enfant de Passenger : son parent devient le processus 1, ou le récupérateur de l’hébergeur. La ligne `f2f server pid=… parent=…` du journal le montre. Arrêter l’application Python ne suffit plus à arrêter le serveur. Avant de remplacer le binaire, utilisez `./f2f-server -config … stop`.
+
 | Ligne | Signification |
 | --- | --- |
 | `gateway: …` | Erreur produite par le wrapper |
 | `starting …/f2f-server` | Démarrage du binaire |
+| `f2f server pid=… parent=…` | Pid du serveur, pid parent, et version |
 | `[config] listen …` | Configuration lue par f2f |
 | `[config] forwarded client IP on` | Jeton proxy accepté |
 | `database …` | Chemin SQLite réellement ouvert |
 | `peer … joined` | Présence reçue |
 | `index received` | Index accepté |
 | `resources: server … \| wrapper …` | RSS et CPU du serveur Go et du wrapper Python |
+| `ignoring hangup` | `SIGHUP` reçu derrière le proxy ; le serveur continue |
+| `shutdown: …` | Signal qui arrête le serveur |
+| `f2f server stopped` | Le serveur a quitté la boucle d’écoute |
 
 `gateway:` affiche la même phrase que le corps HTTP renvoyé.
 Si aucune ligne `[config] listen` n’apparaît, le binaire n’a pas démarré.

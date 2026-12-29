@@ -4,26 +4,34 @@
 
 > Ce fichier est un index. Les versions localisées de la présentation du projet sont disponibles en [français](README-FR.md) et en [anglais](README-EN.md).
 
-## Guides
+## Utilisateurs
 
-- [Guide utilisateur](docs/USER-GUIDE.md) — utilisation, communautés, chat et fichiers.
-- [Community items : sondages et boîte à idées](docs/COMMUNITY-ITEMS.md) — création, vote, archives et confidentialité.
-- [Installation du client](docs/INSTALL-CLIENT.md) — compilation, lancement et configuration du client.
-- [Installation du serveur](docs/INSTALL-SERVER.md) — déploiement du serveur sur Linux.
-- [Guide administrateur](docs/ADMIN-GUIDE.md) — configuration, administration et sécurité.
-- [Guide du modérateur](docs/MODERATOR-GUIDE.md) — modération d’une communauté.
+- [Guide utilisateur](docs/utilisateurs/USER-GUIDE.md) — utilisation, communautés, chat et fichiers.
+- [Installation du client](docs/utilisateurs/INSTALL-CLIENT.md) — compilation, lancement et configuration du client.
+- [Community items : sondages et boîte à idées](docs/utilisateurs/COMMUNITY-ITEMS.md) — création, vote, archives et confidentialité.
+- [Templates d’interface](docs/utilisateurs/TEMPLATE-GUIDE.md) — création et ingestion des templates.
+- [Captures d’écran](docs/utilisateurs/SCREENSHOTS.md) — interface et configuration.
 
-## Référence et exploitation
+## Modérateurs
 
-- [Protocole f2f](docs/PROTOCOL.md) — endpoints, authentification et chiffrement.
-- [Hébergement mutualisé](docs/SHARED-HOSTING.md) — Passenger et wrapper WSGI.
-- [Templates d’interface](docs/TEMPLATE-GUIDE.md) — création et ingestion des templates.
-- [Webhooks de forge](docs/WEBHOOKS.md) — notifications GitHub et Forgejo.
-- [Build et intégration continue](docs/BUILD.md) — cibles et artifacts.
-- [Captures d’écran](docs/SCREENSHOTS.md) — interface et configuration.
-- [TODO](docs/TODO.md) — travaux terminés et à faire.
+- [Guide du modérateur](docs/moderateurs/MODERATOR-GUIDE.md) — modération d’une communauté.
+- [Webhooks de forge](docs/moderateurs/WEBHOOKS.md) — notifications GitHub et Forgejo.
+
+## Administrateurs
+
+- [Installation du serveur](docs/administrateurs/INSTALL-SERVER.md) — déploiement du serveur sur Linux.
+- [Guide administrateur](docs/administrateurs/ADMIN-GUIDE.md) — configuration, administration et sécurité.
+
+## Architecture
+
+- [Protocole f2f](docs/architecture/PROTOCOL.md) — endpoints, authentification et chiffrement.
+
+## Développement
+
+- [Build et intégration continue](docs/developpement/BUILD.md) — cibles et artifacts.
+- [TODO](docs/developpement/TODO.md) — travaux terminés et à faire.
 
 ## Liens utiles
 
 - [Licence](LICENSE)
-- [Configuration du serveur (exemples)](docs/ADMIN-GUIDE.md#configuration)
+- [Configuration du serveur (exemples)](docs/administrateurs/ADMIN-GUIDE.md#configuration)

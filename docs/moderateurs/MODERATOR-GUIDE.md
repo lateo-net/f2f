@@ -1,8 +1,8 @@
 # Guide du modérateur
 
-Ce guide décrit ce que voit et règle le modérateur d’une communauté. Le parcours d’un membre (rejoindre, partager, chercher, discuter) reste dans le [Guide utilisateur](USER-GUIDE.md).
+Ce guide décrit ce que voit et règle le modérateur d’une communauté. Le parcours d’un membre (rejoindre, partager, chercher, discuter) reste dans le [Guide utilisateur](../utilisateurs/USER-GUIDE.md).
 
-> **Pages liées :** [index de la documentation](../README.md) · [guide administrateur](ADMIN-GUIDE.md) · [protocole](PROTOCOL.md) · [templates](TEMPLATE-GUIDE.md)
+> **Pages liées :** [index de la documentation](../../README.md) · [guide administrateur](../administrateurs/ADMIN-GUIDE.md) · [protocole](../architecture/PROTOCOL.md) · [templates](../utilisateurs/TEMPLATE-GUIDE.md)
 
 La personne qui crée la communauté en est le modérateur. Il n’y en a qu’un à la fois. L’interface dit **modérateur**. Dans les journaux et dans la base, le rôle enregistré reste `creator`.
 
@@ -20,7 +20,7 @@ Dans le chat du bot, le modérateur utilise les commandes slash ci-dessous avec 
 
 `/peers` affiche le pseudonyme renseigné, l’identifiant court et la version des pairs en ligne. Pour `/unban`, réutilise le préfixe d’identifiant affiché avant le bannissement. Si un préfixe correspond à plusieurs pairs, rallonge-le. Les commandes de modération n’apparaissent dans les suggestions slash que pour le modérateur.
 
-`/mute` et `/unmute` sont disponibles à tous les membres et acceptent aussi un pseudonyme unique. Voir le [Guide utilisateur](USER-GUIDE.md).
+`/mute` et `/unmute` sont disponibles à tous les membres et acceptent aussi un pseudonyme unique. Voir le [Guide utilisateur](../utilisateurs/USER-GUIDE.md).
 
 Le serveur n’accepte ces actions que de la part du modérateur, et jamais contre le modérateur lui-même. Un modérateur banni ne peut plus les utiliser.
 
@@ -56,7 +56,7 @@ Le client garde les 50 signalements les plus récents de chaque communauté. Un 
 
 Si la file locale des opérations du mur est pleine, une réaction, un signalement, une suppression ou un ignore est refusé sans modifier la vue locale ; l’utilisateur peut réessayer après le vidage de la file.
 
-La relecture d’un message signalé par l’assistant du serveur se règle sur le serveur (`review_reported`), pas dans le client. Le détail est dans le [Guide administrateur](ADMIN-GUIDE.md).
+La relecture d’un message signalé par l’assistant du serveur se règle sur le serveur (`review_reported`), pas dans le client. Le détail est dans le [Guide administrateur](../administrateurs/ADMIN-GUIDE.md).
 
 ## Thèmes
 
@@ -106,7 +106,7 @@ Dans le chat avec le bot, `/status` présente la version du serveur et les pourc
 - la mémoire vive du serveur, au même format que la charge et le disque (`ok`, `warn` ou `crit` ; le chiffre n’est écrit qu’en `crit`) ;
 - l’espace pris par les index quand ils sont en mémoire.
 
-Près de la limite, le bot rappelle que l’administrateur peut activer les index permanents (`persist_indexes`) pour les sortir de la mémoire vive. Le serveur l’écrit aussi dans ses logs. Les seuils et la configuration sont dans le [Guide administrateur](ADMIN-GUIDE.md).
+Près de la limite, le bot rappelle que l’administrateur peut activer les index permanents (`persist_indexes`) pour les sortir de la mémoire vive. Le serveur l’écrit aussi dans ses logs. Les seuils et la configuration sont dans le [Guide administrateur](../administrateurs/ADMIN-GUIDE.md).
 
 `/status` ajoute un résumé SMART lorsque `smartctl` est disponible, ou une ligne « SMART : indisponible » sinon. Les détails par disque sont réservés au créateur et n'exposent ni chemin, ni numéro de série, ni modèle.
 
@@ -152,7 +152,7 @@ Le badge **LLM** à côté du bot est vert lorsque le service répond. La relect
 
 Si l’administrateur a défini un niveau plus strict ou une règle dans `mod_prompt`, c’est la règle la plus stricte qui s’applique. Le modèle répond `YES` si le message respecte la règle, `NO` ou `NON` s’il la viole. Seul le premier mot compte ; une réponse floue laisse passer le message.
 
-Sans endpoint compatible Ollama, une relecture de message signalé utilise une courte liste de mots-clés. Le salon et le chat privé utilisent le filtre local du client (`filters/badwords-fr` ou `filters/badwords-en`), selon la langue de l’interface. Voir le [Guide utilisateur](USER-GUIDE.md).
+Sans endpoint compatible Ollama, une relecture de message signalé utilise une courte liste de mots-clés. Le salon et le chat privé utilisent le filtre local du client (`filters/badwords-fr` ou `filters/badwords-en`), selon la langue de l’interface. Voir le [Guide utilisateur](../utilisateurs/USER-GUIDE.md).
 
 Dans la liste des communautés, **Filtrer les grossièretés** concerne les chats, pas le mur. La case est cochée quand le filtre s’applique. Le serveur l’active par défaut, mais ton choix enregistré l’emporte, y compris si l’administrateur a configuré `"filter_words": false`.
 
@@ -204,7 +204,7 @@ Réponds uniquement YES ou NO.
 
 ### Où les définir
 
-- **Administrateur** : champ `mod_prompt` dans `f2f-server.json` (voir le [Guide administrateur](ADMIN-GUIDE.md))
+- **Administrateur** : champ `mod_prompt` dans `f2f-server.json` (voir le [Guide administrateur](../administrateurs/ADMIN-GUIDE.md))
 - **Modérateur** : **Paramètres**, section **Modération du mur**
 
 ## Bonnes pratiques

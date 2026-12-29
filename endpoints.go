@@ -16,7 +16,7 @@ type Endpoint struct {
 // MainEndpoints reads the "Endpoints principaux" table from PROTOCOL.md.
 // Disk wins over the embedded copy, the same way the other guides do.
 func MainEndpoints() []Endpoint {
-	text, ok := Read("docs/PROTOCOL.md")
+	text, ok := Read("docs/architecture/PROTOCOL.md")
 	if !ok {
 		return nil
 	}

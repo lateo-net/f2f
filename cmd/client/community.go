@@ -373,10 +373,23 @@ func (c *Client) leaveCommunity(communityID string) error {
 		c.pushWall(communityID, secret)
 	}
 	if err := client.Leave(server, communityID, c.identity); err != nil {
-		return err
+		// Presence never creates a community. After a server change, this
+		// address has no row to leave, and repeating the request only adds
+		// authentication failures. Forget the local copy so the client stops
+		// announcing it. Any other refusal keeps the community.
+		if !communityMissingOnServer(err) {
+			return err
+		}
 	}
 	c.forgetCommunity(communityID, name)
 	return nil
+}
+
+// communityMissingOnServer reports a leave refused because this server has
+// no approved community for the signed request.
+func communityMissingOnServer(err error) bool {
+	status, ok := client.HTTPStatus(err)
+	return ok && status == http.StatusBadRequest && err.Error() == "community not found"
 }
 
 // forgetCommunity removes a community from this client: config, restricted shares, and local wall.

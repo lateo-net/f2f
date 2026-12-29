@@ -3,7 +3,7 @@
 Client f2f (friend to friend, d’ami à ami), multi-communautés.  
 Tourne en arrière-plan, UI web sur localhost.
 
-> **Pages liées :** [index de la documentation](../README.md) · [guide utilisateur](USER-GUIDE.md) · [installation du serveur](INSTALL-SERVER.md) · [build](BUILD.md)
+> **Pages liées :** [index de la documentation](../../README.md) · [guide utilisateur](USER-GUIDE.md) · [installation du serveur](../administrateurs/INSTALL-SERVER.md) · [build](../developpement/BUILD.md)
 
 ## Prérequis
 
@@ -114,7 +114,7 @@ Pendant une panne du serveur, les sessions P2P déjà établies peuvent continue
 
 Après un redémarrage du serveur, la présence tenue en mémoire est vide jusqu’au prochain `POST /v1/presence`. Si une action reçoit `403` et le texte `not a member`, le client renvoie tout de suite la présence de cette communauté, puis rejoue la même action une seule fois. Un bannissement, un silence ou une adresse bloquée ne sont pas rejoués. Dès que la sonde `GET /v1/info` revoit le serveur, la présence est aussi renvoyée sans attendre le battement suivant. Redémarrer le client pour appliquer ce comportement.
 
-Le schéma complet, avec les ports du serveur, est dans [Installation du serveur](INSTALL-SERVER.md#réseau-et-pare-feu).
+Le schéma complet, avec les ports du serveur, est dans [Installation du serveur](../administrateurs/INSTALL-SERVER.md#réseau-et-pare-feu).
 
 ## Fonctionnalités
 
