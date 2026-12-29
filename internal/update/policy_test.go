@@ -83,6 +83,16 @@ func TestManifestURLBySource(t *testing.T) {
 	if err != nil || got != "https://192.168.1.8/f2f/stable/manifest.json" {
 		t.Fatalf("custom: %q %v", got, err)
 	}
+	forgejo := Policy{Enabled: true, Source: SourceForge, Forge: ForgeForgejo, Channel: ChannelStable, URL: "https://git.example/lateo/f2f"}
+	got, err = forgejo.ManifestURL()
+	if err != nil || got != "https://git.example/lateo/f2f/releases/download/latest/manifest.json" {
+		t.Fatalf("stable forgejo: %q %v", got, err)
+	}
+	forgejo.Channel = ChannelUnstable
+	got, err = forgejo.ManifestURL()
+	if err != nil || got != "https://git.example/lateo/f2f/releases/download/unstable/manifest.json" {
+		t.Fatalf("unstable forgejo: %q %v", got, err)
+	}
 }
 
 func TestServerOnLANUsesServerAddress(t *testing.T) {

@@ -1,0 +1,64 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  test:
+    runs-on: self-hosted
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify
+        run: |
+          go vet ./...
+          go test ./...
+
+  release:
+    needs: test
+    runs-on: self-hosted
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build
+        run: scripts/build.sh
+
+      - name: Sign stable manifest
+        env:
+          F2F_RELEASE_KEY_HEX: ${{ secrets.F2F_RELEASE_KEY }}
+        run: |
+          if [ -z "$F2F_RELEASE_KEY_HEX" ]; then
+            echo "secret F2F_RELEASE_KEY manquant" >&2
+            exit 1
+          fi
+          umask 077
+          key="${RUNNER_TEMP:-/tmp}/release-ed25519.key"
+          printf '%s\n' "$F2F_RELEASE_KEY_HEX" > "$key"
+          export F2F_RELEASE_KEY="$key"
+          go run scripts/sign-release.go -channel stable -dir builds
+          rm -f "$key"
+
+      - name: Add server binaries
+        run: |
+          for platform in linux-amd64 linux-arm64 windows-amd64 freebsd-amd64 freebsd-arm64; do
+            ext=""
+            if [ "$platform" = "windows-amd64" ]; then
+              ext=".exe"
+            fi
+            cp "builds/${platform}/f2f-server${ext}" "builds/release-stable/f2f-server-${platform}${ext}"
+          done
+          cp builds/SHA256SUMS builds/release-stable/SHA256SUMS
+
+      - name: Publish stable release
+        env:
+          FORGEJO_TOKEN: ${{ github.token }}
+        run: |
+          go run ./scripts/forgejo-release \
+            -tag "$GITHUB_REF_NAME" \
+            -title "$GITHUB_REF_NAME" \
+            -notes "Release stable $GITHUB_REF_NAME." \
+            -dir builds/release-stable

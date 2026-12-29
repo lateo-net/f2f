@@ -180,6 +180,7 @@ Le serveur publie seulement la politique. Il ne sert pas les binaires, et les pa
 - Sur un serveur en LAN (`allow_private`), la forge par défaut est ForgeJo et l’URL reste vide. Les mises à jour restent inactives tant que l’administrateur n’a pas fourni l’adresse. Le client ne choisit pas une source publique d’après son propre réseau.
 - `source` vaut `forge` ou `custom`. Les deux sources ne sont jamais interrogées ensemble.
 - `channel` omis laisse le client choisir `stable`, `unstable` ou `dev`. Tant que l’utilisateur n’a rien choisi, le client utilise `stable`. Une valeur présente impose ce canal et le verrouille. `dev` demande la source `forge` et lit le dépôt git. `unstable` et `stable` lisent un manifeste signé.
+- L’URL d’une forge est la page du dépôt. GitHub sert `stable` sous `/releases/latest/download/`. ForgeJo sert `stable` sous `/releases/download/latest/`. Les deux servent `unstable` sous `/releases/download/unstable/`.
 - `custom` accepte un dépôt brut, par exemple Nexus, ou un simple serveur web. L’adresse doit être privée ou LAN, y compris la boucle locale, le lien-local, l’unique-local IPv6 et un préfixe déjà présent sur la machine.
 - `http` est accepté seulement avec `"allow_http": true`. Le client affiche alors un avertissement. La signature et l’empreinte restent exigées.
 - `auto_check` et `auto_install` omis laissent le choix à l’utilisateur, décoché par défaut. `true` ou `false` imposent la case et la verrouillent. `"auto_install": true` demande `"auto_check": true`.

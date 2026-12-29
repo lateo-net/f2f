@@ -211,6 +211,9 @@ func (p Policy) Active() bool {
 }
 
 // ManifestURL is the signed manifest for a binary channel.
+// GitHub serves the latest stable file at /releases/latest/download/.
+// ForgeJo serves it at /releases/download/latest/. Both serve unstable
+// at /releases/download/unstable/.
 func (p Policy) ManifestURL() (string, error) {
 	if p.Channel != ChannelStable && p.Channel != ChannelUnstable {
 		return "", fmt.Errorf("canal binaire attendu")
@@ -219,10 +222,13 @@ func (p Policy) ManifestURL() (string, error) {
 	if p.Source == SourceCustom {
 		return base + "/" + p.Channel + "/manifest.json", nil
 	}
-	if p.Channel == ChannelStable {
-		return base + "/releases/latest/download/manifest.json", nil
+	if p.Channel == ChannelUnstable {
+		return base + "/releases/download/unstable/manifest.json", nil
 	}
-	return base + "/releases/download/unstable/manifest.json", nil
+	if p.Forge == ForgeForgejo {
+		return base + "/releases/download/latest/manifest.json", nil
+	}
+	return base + "/releases/latest/download/manifest.json", nil
 }
 
 // GitRemote is the repository URL used by the dev channel.
