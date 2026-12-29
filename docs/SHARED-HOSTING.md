@@ -232,7 +232,7 @@ Le binaire à remplacer est `$HOME/f2f/f2f-server`, ou `F2F_BIN` s’il est déf
 
 Utilise le même fichier de configuration que le wrapper. Sans `F2F_CONFIG`, c’est `$HOME/f2f/f2f-hosted-server.json`. Si le compte utilise déjà un autre nom, par exemple `$HOME/f2f/f2f-server.json`, garde ce fichier. Un autre `-config` lit une autre politique, et `apply` peut croire que le serveur est arrêté alors qu’il tourne encore.
 
-Le compte doit pouvoir sortir en HTTPS vers la forge. `apply` a besoin d’une release signée qui contient déjà les binaires serveur Unix. Si le manifeste publié ne liste que les clients, `apply` s’arrête avec `binaire absent pour cette plateforme`.
+Le compte doit pouvoir sortir en HTTPS vers la forge. `apply` a besoin d’une release signée qui contient déjà les binaires serveur Linux. Si le manifeste publié ne liste que les clients, `apply` s’arrête avec `binaire absent pour cette plateforme`.
 
 `update check` peut tourner pendant que le site répond. `update apply` et `update rollback` refusent tant que le serveur répond encore.
 
@@ -346,6 +346,7 @@ Le journal est `F2F_LOG`, sinon `$HOME/f2f/f2f.log`.
 | `database …` | Chemin SQLite réellement ouvert |
 | `peer … joined` | Présence reçue |
 | `index received` | Index accepté |
+| `resources: server … \| wrapper …` | RSS et CPU du serveur Go et du wrapper Python |
 
 `gateway:` affiche la même phrase que le corps HTTP renvoyé.
 Si aucune ligne `[config] listen` n’apparaît, le binaire n’a pas démarré.

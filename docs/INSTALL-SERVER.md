@@ -2,7 +2,7 @@
 
 Serveur de découverte, signaling, rôles, bot optionnel et blocklist. f2f signifie friend to friend (d’ami à ami).
 
-> **Plateformes du serveur :** le serveur est prévu pour fonctionner sur les systèmes de type UNIX/Linux (Linux et FreeBSD notamment), pas sur Windows. La possibilité de compiler `f2f-server.exe` pour Windows ne signifie pas que ce binaire fonctionne : le support du serveur sous Windows n’est pas un objectif du projet et son binaire n’est jamais testé. Cette restriction concerne uniquement le serveur ; le client Windows est documenté séparément.
+> **Plateformes du serveur :** le serveur est prévu pour Linux. Les workflows de forge publient les serveurs Linux. Cette restriction concerne uniquement le serveur ; les clients Windows, FreeBSD et macOS sont documentés séparément.
 
 > **Pages liées :** [index de la documentation](../README.md) · [installation du client](INSTALL-CLIENT.md) · [guide administrateur](ADMIN-GUIDE.md) · [protocole](PROTOCOL.md)
 
@@ -55,6 +55,7 @@ Principaux champs :
 - `blocklists` : URLs HTTPS supplémentaires (optionnel) ; redirections refusées, taille bornée
 - `ip_whitelist` : plages CIDR IPv4/IPv6 autorisées uniquement ; vide ou absent désactive la restriction
 - `client_ports` : ports pair-à-pair que les clients peuvent annoncer. Vide ou absent : tous les ports autorisés (1025–65535). Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#ports-des-clients)
+- `metrics_interval_minutes` : intervalle des métriques et de la ligne `resources:` du journal. Multiple de 8, défaut 16. `F2F_METRICS_INTERVAL_MINUTES` le surcharge
 - `client_updates` : politique de mise à jour imposée aux clients. Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#mise-à-jour-des-clients)
 - `server_updates` : source locale des mises à jour du serveur. Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#mise-à-jour-du-serveur)
 
@@ -71,6 +72,7 @@ Les variables d’environnement (surchargent le fichier) :
 - `F2F_IP_WHITELIST` — plages CIDR séparées par des virgules ; `none` désactive la whitelist
 - `F2F_AUTO_BLUETACK=1`
 - `F2F_ALLOW_LOOPBACK=true` — exception IPv4 loopback pour un test local direct
+- `F2F_METRICS_INTERVAL_MINUTES` — intervalle des métriques, multiple de 8, défaut 16
 - `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_EXPERT_MODEL`
 - `F2F_SERVER_UPDATES`, `F2F_SERVER_UPDATE_SOURCE`, `F2F_SERVER_UPDATE_CHANNEL`, `F2F_SERVER_UPDATE_FORGE`, `F2F_SERVER_UPDATE_URL`, `F2F_SERVER_UPDATE_ALLOW_HTTP`
 
@@ -80,7 +82,7 @@ Aucune option en ligne de commande n’est nécessaire (sauf `-config`).
 
 Ne lancez pas deux processus `f2f-server` actifs avec le même fichier `db` (ni deux réplicas derrière un équilibreur). La présence, l’admission courante, les kick/ban en mémoire, les quotas et les limites de membres sont propres à un processus : SQLite ne les transforme pas en un système distribué. Utilisez une seule instance active et redémarrez-la pour changer sa configuration. Deux processus ne doivent pas non plus partager la même socket ou le même port.
 
-## Service systemd (Linux)
+## Service systemd
 
 ```bash
 sudo cp examples/self-hosted/f2f-server.service.example.txt /etc/systemd/system/f2f-server.service
@@ -88,22 +90,10 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now f2f-server
 ```
 
-## Service rc.d (FreeBSD)
-
-```bash
-sudo cp examples/self-hosted/f2f-server.rc.example.txt /usr/local/etc/rc.d/f2f
-sudo chmod +x /usr/local/etc/rc.d/f2f
-sudo pw useradd f2f -s /usr/sbin/nologin -d /nonexistent
-sudo mkdir -p /usr/local/etc/f2f /var/lib/f2f
-sudo chown f2f:f2f /var/lib/f2f
-sudo sysrc f2f_enable=YES
-sudo service f2f start
-```
-
 Vérification :
 
 ```bash
-sudo service f2f status
+sudo systemctl status f2f-server
 curl http://127.0.0.1:8080/health
 ```
 
@@ -169,7 +159,7 @@ Le guide d’installation du client reprend ces règles côté machine cliente.
 
 ## Mise à jour
 
-Le serveur peut télécharger un binaire Unix signé avec `update check` et `update apply`. Arrête le service, sauvegarde la base, applique, puis redémarre. Le détail systemd et le retour à `.prev` sont dans le [guide administrateur](ADMIN-GUIDE.md#mise-à-jour-du-serveur). En hébergement mutualisé, suis [SHARED-HOSTING.md](SHARED-HOSTING.md#mise-à-jour-du-binaire) : même `-config` que le wrapper, arrêt par la commande admin, puis redémarrage par la visite suivante ou le cron.
+Le serveur peut télécharger un binaire Linux signé avec `update check` et `update apply`. Arrête le service, sauvegarde la base, applique, puis redémarre. Le détail systemd et le retour à `.prev` sont dans le [guide administrateur](ADMIN-GUIDE.md#mise-à-jour-du-serveur). En hébergement mutualisé, suis [SHARED-HOSTING.md](SHARED-HOSTING.md#mise-à-jour-du-binaire) : même `-config` que le wrapper, arrêt par la commande admin, puis redémarrage par la visite suivante ou le cron.
 
 ```bash
 f2f-server -config /etc/f2f/server.json update check

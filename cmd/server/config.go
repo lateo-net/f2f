@@ -1,3 +1,5 @@
+//go:build linux
+
 package main
 
 import (
@@ -23,7 +25,8 @@ type Config struct {
 	ModLevel               string         `json:"mod_level"`
 	ModPrompt              string         `json:"mod_prompt"`
 	IndexTTLHours          int            `json:"index_ttl_hours"`
-	MaxClients             int            `json:"max_clients"` // clients, and therefore indexes, allowed in one community
+	MaxClients             int            `json:"max_clients"`              // clients, and therefore indexes, allowed in one community
+	MetricsIntervalMinutes int            `json:"metrics_interval_minutes"` // sample period; must be a positive multiple of 8
 	AllowCreate            bool           `json:"allow_create"`
 	CommunityItems         bool           `json:"community_items"`
 	SilenceMinutes         int            `json:"silence_minutes"`
@@ -48,18 +51,19 @@ type Config struct {
 // loadConfig reads the server JSON, or returns the defaults when the path is empty.
 func loadConfig(path string) Config {
 	cfg := Config{
-		Listen:         ":8080",
-		DB:             "f2f.db",
-		OllamaModel:    "ministral-3:3b",
-		IndexTTLHours:  defaultIndexTTLHours,
-		MaxClients:     defaultMaxClients,
-		ModPrompt:      "Refuse only explicit sex, violence, threats, and hate. Everything else is allowed, including announcements and jokes.",
-		AllowPrivate:   false, // RFC1918 ranges are blocked unless explicitly enabled
-		CommunityItems: true,  // polls and the idea box are enabled unless the admin disables them
-		SilenceMinutes: 30,    // kick and silence share this duration unless the admin changes it
-		AutoBluetackL1: false, // off by default (air-gap friendly)
-		Terms:          defaultTerms,
-		FilterWords:    true, // omitted key stays on; "filter_words": false is the off switch
+		Listen:                 ":8080",
+		DB:                     "f2f.db",
+		OllamaModel:            "ministral-3:3b",
+		IndexTTLHours:          defaultIndexTTLHours,
+		MaxClients:             defaultMaxClients,
+		MetricsIntervalMinutes: defaultMetricsIntervalMinutes,
+		ModPrompt:              "Refuse only explicit sex, violence, threats, and hate. Everything else is allowed, including announcements and jokes.",
+		AllowPrivate:           false, // RFC1918 ranges are blocked unless explicitly enabled
+		CommunityItems:         true,  // polls and the idea box are enabled unless the admin disables them
+		SilenceMinutes:         30,    // kick and silence share this duration unless the admin changes it
+		AutoBluetackL1:         false, // off by default (air-gap friendly)
+		Terms:                  defaultTerms,
+		FilterWords:            true, // omitted key stays on; "filter_words": false is the off switch
 	}
 	if path == "" {
 		return cfg
@@ -77,8 +81,25 @@ func loadConfig(path string) Config {
 		return defaults
 	}
 	expandConfigPaths(&cfg)
+	cfg.MetricsIntervalMinutes = normalizeMetricsIntervalMinutes(cfg.MetricsIntervalMinutes)
 	log.Printf("loaded config from %s", path)
 	return cfg
+}
+
+// defaultMetricsIntervalMinutes is the sample period when the key is omitted.
+const defaultMetricsIntervalMinutes = 16
+
+// normalizeMetricsIntervalMinutes keeps a positive multiple of 8.
+// Any other value, including 0, falls back to the default. An unusable
+// non-zero value is logged; an omitted or zero value is silent.
+func normalizeMetricsIntervalMinutes(minutes int) int {
+	if minutes > 0 && minutes%8 == 0 {
+		return minutes
+	}
+	if minutes != 0 && minutes != defaultMetricsIntervalMinutes {
+		log.Printf("metrics interval %d min ignored: use a positive multiple of 8", minutes)
+	}
+	return defaultMetricsIntervalMinutes
 }
 
 // applyCommunityItemsEnv applies the optional F2F_COMMUNITY_ITEMS override.
@@ -178,6 +199,7 @@ func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, 
 	log.Printf("[config] peer events %s", peerHold)
 	log.Printf("[config] database %s", cfg.DB)
 	log.Printf("[config] metrics %s.metrics", cfg.DB)
+	log.Printf("[config] metrics interval %d min", cfg.MetricsIntervalMinutes)
 	log.Printf("[config] %s", moderation)
 	log.Printf("[config] community creation %s", create)
 	communityItems := "enabled"

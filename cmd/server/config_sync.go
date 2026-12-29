@@ -1,3 +1,5 @@
+//go:build linux
+
 package main
 
 import (
@@ -205,6 +207,7 @@ func configFileDefaults(lan bool) *orderedObject {
 	obj.set("mod_prompt", cfg.ModPrompt)
 	obj.set("index_ttl_hours", cfg.IndexTTLHours)
 	obj.set("max_clients", cfg.MaxClients)
+	obj.set("metrics_interval_minutes", cfg.MetricsIntervalMinutes)
 	obj.set("allow_create", cfg.AllowCreate)
 	obj.set("community_items", cfg.CommunityItems)
 	obj.set("silence_minutes", cfg.SilenceMinutes)

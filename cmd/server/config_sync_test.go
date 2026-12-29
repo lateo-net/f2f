@@ -1,3 +1,5 @@
+//go:build linux
+
 package main
 
 import (
@@ -20,7 +22,7 @@ func TestSyncConfigAddsMissingKeysAndKeepsUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.Wrote || !containsAll(result.Added, "server_updates", "filter_words", "terms") {
+	if !result.Wrote || !containsAll(result.Added, "server_updates", "filter_words", "terms", "metrics_interval_minutes") {
 		t.Fatalf("added %+v", result)
 	}
 	if len(result.Unknown) != 1 || result.Unknown[0] != "legacy_option" {

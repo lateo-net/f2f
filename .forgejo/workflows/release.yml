@@ -44,7 +44,6 @@ jobs:
 
       - name: Add unsigned stable extras
         run: |
-          cp builds/windows-amd64/f2f-server.exe builds/release-stable/f2f-server-windows-amd64.exe
           cp builds/SHA256SUMS builds/release-stable/SHA256SUMS
 
       - name: Publish stable release

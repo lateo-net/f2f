@@ -16,6 +16,7 @@
   "ollama_expert_model": "",
   "ollama_decision_model": "",
   "max_clients": 32,
+  "metrics_interval_minutes": 16,
   "community_items": true,
   "silence_minutes": 30,
   "review_reported": false,

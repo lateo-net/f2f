@@ -100,12 +100,10 @@ func ClientFile(goos, goarch string) string {
 	return name
 }
 
-// ServerFile is the published Unix server name for this platform.
-// Windows is outside this update path: the server is not supported there.
+// ServerFile is the published Linux server name for this platform.
+// FreeBSD and Windows are outside this update path: the server is intended for Linux.
 func ServerFile(goos, goarch string) (string, error) {
-	switch goos {
-	case "linux", "freebsd":
-	default:
+	if goos != "linux" {
 		return "", fmt.Errorf("mise à jour du serveur indisponible sur cette plateforme")
 	}
 	switch goarch {

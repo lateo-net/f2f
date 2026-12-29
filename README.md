@@ -9,7 +9,7 @@
 - [Guide utilisateur](docs/USER-GUIDE.md) — utilisation, communautés, chat et fichiers.
 - [Community items : sondages et boîte à idées](docs/COMMUNITY-ITEMS.md) — création, vote, archives et confidentialité.
 - [Installation du client](docs/INSTALL-CLIENT.md) — compilation, lancement et configuration du client.
-- [Installation du serveur](docs/INSTALL-SERVER.md) — déploiement du serveur sur UNIX/Linux.
+- [Installation du serveur](docs/INSTALL-SERVER.md) — déploiement du serveur sur Linux.
 - [Guide administrateur](docs/ADMIN-GUIDE.md) — configuration, administration et sécurité.
 - [Guide du modérateur](docs/MODERATOR-GUIDE.md) — modération d’une communauté.
 

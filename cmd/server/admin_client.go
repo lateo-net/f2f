@@ -1,3 +1,5 @@
+//go:build linux
+
 package main
 
 import (
@@ -24,6 +26,7 @@ const adminHelp = `Commandes admin :
   update apply       Télécharger et remplacer ce binaire, sans redémarrer
   update rollback    Revenir au binaire .prev
   config sync        Ajouter les paramètres manquants au fichier JSON
+  metrics            Afficher les métriques de la dernière heure, 24 h, semaine et mois
   help               Afficher cette aide
 
 Options globales : -config <fichier>, -debug. Place-les avant la sous-commande.
@@ -48,6 +51,9 @@ func runAdminCommand(args []string, configPath string) (bool, error) {
 	}
 	if command == "config" {
 		return true, runConfigSync(args[1:], configPath)
+	}
+	if command == "metrics" {
+		return true, runMetricsCommand(args[1:], configPath)
 	}
 	if command != "ls" && command != "ps" && command != "rm" && command != "stop" && command != "reload" {
 		return true, fmt.Errorf("unknown admin command %q", command)
@@ -134,8 +140,8 @@ func runAdminCommand(args []string, configPath string) (bool, error) {
 		}
 		err = execServer(serverArgs)
 		if err == nil {
-			// Unix exec never returns on success; Windows starts the replacement.
-			// In both cases the new server removes the marker during startup.
+			// Linux exec never returns on success. The new server removes the
+			// marker during startup.
 			keepMarker = true
 		}
 		return true, err

@@ -1,3 +1,5 @@
+//go:build linux
+
 package main
 
 import (
@@ -613,12 +615,13 @@ func TestStartupConfigIsLogged(t *testing.T) {
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	cfg := Config{
-		Listen:       ":8080",
-		DB:           "f2f.db",
-		ModPrompt:    "secret policy text",
-		AllowCreate:  true,
-		AllowPrivate: true,
-		Blocklists:   []string{"http://example.invalid/list"},
+		Listen:                 ":8080",
+		DB:                     "f2f.db",
+		MetricsIntervalMinutes: defaultMetricsIntervalMinutes,
+		ModPrompt:              "secret policy text",
+		AllowCreate:            true,
+		AllowPrivate:           true,
+		Blocklists:             []string{"http://example.invalid/list"},
 	}
 	logStartupConfig(cfg, "off", 32, nil, false)
 	got := buf.String()
@@ -627,6 +630,7 @@ func TestStartupConfigIsLogged(t *testing.T) {
 		"[config] peer events 20s",
 		"[config] database f2f.db",
 		"[config] metrics f2f.db.metrics",
+		"[config] metrics interval 16 min",
 		"[config] text moderation off",
 		"[config] community creation allowed",
 		"[config] reported-wall review off",

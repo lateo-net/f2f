@@ -42,6 +42,7 @@ Aucun flag métier n’est nécessaire (seul `-config` ou `F2F_CONFIG`).
   "mod_level": "warn",
   "index_ttl_hours": 128,
   "max_clients": 32,
+  "metrics_interval_minutes": 16,
   "allow_create": true,
   "community_items": true,
   "allow_private": false,
@@ -71,6 +72,7 @@ f2f-server update check
 f2f-server update apply
 f2f-server update rollback
 f2f-server config sync
+f2f-server metrics
 ```
 
 - `help` affiche les commandes sans ouvrir SQLite ni démarrer le serveur.
@@ -79,6 +81,7 @@ f2f-server config sync
 - `stop` et `reload` utilisent le endpoint admin local protégé par jeton. `reload` attend la fin gracieuse de l’ancien processus avant de lancer le nouveau avec les mêmes options globales.
 - `update check`, `update apply` et `update rollback` lisent la configuration locale. Ils n’ouvrent pas le endpoint admin pour télécharger, et ils ne démarrent pas le serveur. Le détail est dans [Mise à jour du serveur](#mise-à-jour-du-serveur).
 - `config sync` ajoute au JSON les paramètres connus qui manquent, avec leur valeur par défaut. Il laisse les clés disparues. Le détail est dans [Synchronisation du fichier](#synchronisation-du-fichier).
+- `metrics` lit `*.metrics` et affiche des tableaux Markdown pour la dernière heure, les dernières 24 heures, la dernière semaine et le dernier mois. Il ne démarre pas le serveur.
 - Le endpoint admin écoute uniquement sur loopback et utilise un jeton aléatoire stocké dans un fichier mode `0600` à côté de la base (`<db>.admin`). Il n’est jamais journalisé.
 
 ### Conditions d’utilisation
@@ -108,6 +111,7 @@ La configuration est relue au démarrage. Après une modification, redémarre le
 | `F2F_MOD_PROMPT` | Prompt de politique personnalisé |
 | `F2F_INDEX_TTL_HOURS` | Durée de vie des copies d’index conservées par le serveur, en heures (défaut 128). N’efface ni les index sur les clients ni les fichiers partagés. |
 | `F2F_MAX_CLIENTS` | Clients autorisés dans une communauté (défaut 32). Un index de fichiers par client. |
+| `F2F_METRICS_INTERVAL_MINUTES` | Intervalle des métriques et du journal de ressources, en minutes. Multiple de 8. Défaut 16 |
 | `F2F_ALLOW_CREATE` | `0` ou `false` pour interdire la création de communautés |
 | `F2F_BLOCKLIST` | Fichier blocklist local |
 | `F2F_IP_WHITELIST` | Plages CIDR IPv4/IPv6 autorisées, séparées par des virgules ; `none` désactive la whitelist |
@@ -128,9 +132,10 @@ La configuration est relue au démarrage. Après une modification, redémarre le
 | `OLLAMA_MODEL` | Modèle de l’endpoint compatible Ollama |
 | `OLLAMA_EXPERT_MODEL` | Modèle expert optionnel, proposé aux membres dans le chat privé du bot |
 
-Les métriques sont historisées dans un fichier séparé (`*.metrics`).  
+Les métriques sont historisées dans un fichier séparé (`*.metrics`). Un échantillon est enregistré selon `metrics_interval_minutes` (défaut **16**, multiple de **8**), même sans endpoint compatible Ollama. Le premier échantillon est écrit au démarrage. Chaque échantillon journalise aussi une ligne `resources:` avec le RSS et le CPU du serveur Go, et ceux du wrapper Python lorsqu’il est présent. L’analyse LLM des échecs d’authentification n’a lieu que si cet endpoint est configuré.  
 Les échantillons de plus de **30 jours** sont purgés automatiquement (toutes les 6 h).  
-`GET /v1/metrics` et `GET /v1/alert` ne répondent qu’à une connexion locale (boucle locale, ou le proxy local).
+`GET /v1/metrics` et `GET /v1/alert` ne répondent qu’à une connexion locale (boucle locale, ou le proxy local).  
+`f2f-server metrics` affiche ces échantillons en tableaux.
 
 ### Persistance des index chiffrés
 
@@ -255,7 +260,7 @@ sudo systemctl start f2f-server
 ```
 
 - `update check` compare le commit du manifeste à la version de ce binaire. Cette version reste un indice de journal, pas une preuve.
-- `update apply` télécharge le binaire Unix de cette plateforme, vérifie la signature et l’empreinte, écrit le nouveau fichier, et conserve l’ancien sous le suffixe `.prev`. La commande ne redémarre pas le serveur. Elle demande ensuite au nouveau binaire d’ajouter les paramètres manquants dans le JSON.
+- `update apply` télécharge le binaire Linux de cette plateforme, vérifie la signature et l’empreinte, écrit le nouveau fichier, et conserve l’ancien sous le suffixe `.prev`. La commande ne redémarre pas le serveur. Elle demande ensuite au nouveau binaire d’ajouter les paramètres manquants dans le JSON.
 - Arrête le serveur avant `apply` ou `rollback`. Une seule instance doit tourner. Le redémarrage vide la présence, le relais et l’état en mémoire.
 - Sauvegarde la base avant `apply`. Les migrations s’appliquent au démarrage. Un ancien binaire peut refuser une base déjà migrée.
 - `update rollback` remet le fichier `.prev`. Ne le fais que si le schéma n’a pas changé ; sinon restaure aussi la sauvegarde de la base.

@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-// main writes the signed manifest and the flat client and Unix server binaries.
+// main writes the signed manifest and the flat client and Linux server binaries.
 func main() {
 	channel := flag.String("channel", "stable", "stable or unstable")
 	dir := flag.String("dir", "builds", "directory produced by scripts/build.sh")
@@ -99,17 +99,17 @@ func clientBins() []clientBin {
 		{"windows-amd64", "f2f-client.exe", "f2f-client-windows-amd64.exe"},
 		{"freebsd-amd64", "f2f-client", "f2f-client-freebsd-amd64"},
 		{"freebsd-arm64", "f2f-client", "f2f-client-freebsd-arm64"},
+		{"darwin-amd64", "f2f-client", "f2f-client-darwin-amd64"},
+		{"darwin-arm64", "f2f-client", "f2f-client-darwin-arm64"},
 	}
 }
 
-// serverBins lists the Unix server files copied under the flat release names.
-// The Windows server stays out of the signed manifest.
+// serverBins lists the Linux server files copied under the flat release names.
+// Only Linux servers are published. The server is supported on Linux.
 func serverBins() []clientBin {
 	return []clientBin{
 		{"linux-amd64", "f2f-server", "f2f-server-linux-amd64"},
 		{"linux-arm64", "f2f-server", "f2f-server-linux-arm64"},
-		{"freebsd-amd64", "f2f-server", "f2f-server-freebsd-amd64"},
-		{"freebsd-arm64", "f2f-server", "f2f-server-freebsd-arm64"},
 	}
 }
 

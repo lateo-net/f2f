@@ -1,3 +1,5 @@
+//go:build linux
+
 package main
 
 import (
@@ -32,7 +34,7 @@ var readUptime = detectUptime
 var readCPUTemps = detectCPUTemps
 
 // readCPUUsage returns the host CPU busy percentage over a short sampling interval.
-// Unsupported operating systems return ok=false.
+// A failed kernel read returns ok=false.
 var readCPUUsage = detectCPUUsage
 
 var resourceStatusCache struct {

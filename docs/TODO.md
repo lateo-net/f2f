@@ -32,13 +32,13 @@ Légende :
 - [x] Limiter les risques de malveillance sur le mur : plafonds mémoire (48 Mio / 4 096 enregistrements), chaînes et files de signaux bornés, rate limits
 - [x] Purge automatique des métriques (> 30 jours)
 - [x] Reverse proxy documenté (Nginx air-gap / Caddy Internet)
-- [x] Service systemd (Linux) + rc.d (FreeBSD) + config JSON/env
+- [x] Service systemd (Linux) + config JSON/env
 - [x] Commandes admin locales (`ls`, `ps`, `rm`, `stop`, `reload`, `help`) avec endpoint loopback authentifié
 - [x] Mise à jour du serveur : manifeste signé, `update check`, `update apply` et `update rollback`, sans redémarrage automatique
 - [x] Synchronisation du JSON serveur : ajout des paramètres manquants, clés disparues conservées et journalisées
 - [x] Mise à jour du serveur en hébergement mutualisé : même `-config` que le wrapper, arrêt admin, sauvegarde de la base, `apply`, puis redémarrage par la visite suivante ou le cron
 - [x] `community_items` paramétrable par l’admin (JSON et environnement), avec routes, onglets et compteurs conditionnels
-- [x] Plateformes du serveur documentées : UNIX/Linux ; le support du serveur Windows n’est pas un objectif et son build est seulement une compilation, jamais un test
+- [x] Plateformes du serveur documentées : Linux
 - [x] Logs à la réception d’un index, à la connexion d’un client et aux changements de présence
 - [x] Modifications de statut des pairs poussées aux clients
 - [x] Migration de la base SQLite
@@ -93,13 +93,13 @@ Légende :
 ### Commun
 - [x] Protocole Ed25519 + AES-GCM
 - [x] Tests automatisés (protocol, blocklist) + workflows ForgeJo et GitHub
-- [x] Builds : linux (amd64/arm64), windows (client amd64 ; serveur seulement compilé, sans support ni tests), freebsd (amd64/arm64)
+- [x] Builds : linux (amd64/arm64, client et serveur), windows (client amd64), freebsd (client amd64/arm64), darwin (client amd64/arm64)
 - [x] Docstrings sur les fonctions principales
 - [x] Documentation (README, docs/, examples/)
 - [x] Licence YOLO
 - [x] Annonce de version, identification des versions custom/sales (non fiable mais mieux que rien) 
 - [x] Mise à jour des clients : canaux `dev`, `unstable` et `stable`, source forge ou personnalisée, politique imposée par l’administrateur
-- [x] Mise à jour du serveur Unix : binaires signés, commandes locales, sauvegarde de la base avant application
+- [x] Mise à jour du serveur Linux : binaires signés, commandes locales, sauvegarde de la base avant application
 - [x] Documentation de la mise à jour du serveur sur systemd et en hébergement mutualisé avec wrapper WSGI
 - [x] Synchronisation du JSON serveur : `config sync` ajoute les paramètres manquants
 

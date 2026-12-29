@@ -166,3 +166,44 @@ func TestMetricsDatabaseUsesWAL(t *testing.T) {
 		t.Fatalf("journal_mode %q", mode)
 	}
 }
+
+// TestMetricsDatabaseAddsProcessColumns checks that an older metrics file gains
+// the process-usage columns without losing its existing rows.
+func TestMetricsDatabaseAddsProcessColumns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.metrics")
+	db, err := openSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE samples (
+		ts INTEGER NOT NULL, communities INTEGER, peers INTEGER, auth_failures INTEGER,
+		goroutines INTEGER, alloc_mb INTEGER, alert TEXT
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO samples (ts, communities, peers, auth_failures, goroutines, alloc_mb, alert) VALUES (1, 1, 2, 0, 3, 4, '')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	m, err := OpenMetrics(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	samples, err := m.Since(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(samples) != 1 || samples[0].Peers != 2 || samples[0].GoRSSKB != -1 {
+		t.Fatalf("migrated %#v", samples)
+	}
+	m.Record(Sample{Communities: 1, Peers: 1, GoRSSKB: 1024, GoCPUPct: 2, WrapProcs: 0, WrapRSSKB: 0, WrapCPUPct: -1})
+	samples, err = m.Since(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(samples) != 2 || samples[1].GoRSSKB != 1024 {
+		t.Fatalf("recorded %#v", samples)
+	}
+}

@@ -1,4 +1,4 @@
-//go:build windows || darwin
+//go:build windows || (darwin && cgo)
 
 package main
 
@@ -10,8 +10,9 @@ import (
 )
 
 // runTray shows the notification-area icon until the user quits.
-// Only Windows and macOS build this file. Linux and FreeBSD keep the daemon
-// without an icon.
+// Windows always builds this file. macOS builds it only with cgo, because
+// the menu-bar backend needs Cocoa. Linux, FreeBSD, and a cgo-free macOS
+// build keep the daemon without an icon.
 func runTray(c *Client) {
 	systray.Run(c.onTrayReady, c.onTrayExit)
 }

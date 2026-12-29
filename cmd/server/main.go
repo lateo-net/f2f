@@ -1,3 +1,5 @@
+//go:build linux
+
 package main
 
 import (
@@ -141,6 +143,10 @@ type Server struct {
 	verSeen                map[string]time.Time   // rejected presence already logged this minute
 	infoNext               map[string]time.Time   // peer -> next time /info may read the host
 	indexAsk               map[string]indexAsk    // community|peer -> next ask when that member has no index
+	metricsInterval        time.Duration          // sample and resource-log period; a multiple of 8 minutes
+	prevGoTicks            int64                  // previous server CPU ticks, or -1 before the first sample
+	prevWrapTicks          int64                  // previous wrapper CPU ticks, or -1 before the first sample
+	prevUsageAt            time.Time              // time of the previous process reading
 }
 
 // NewServer creates a server with the given configuration.
@@ -214,9 +220,8 @@ func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, bloc
 	go s.previewLoop()
 	go s.cleanup()
 	go s.purgeMetrics()
-	if s.ollama.Enabled() {
-		go s.monitorLoop()
-	}
+	s.prevGoTicks = -1
+	s.prevWrapTicks = -1
 	return s
 }
 

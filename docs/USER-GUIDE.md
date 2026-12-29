@@ -19,7 +19,7 @@ Bienvenue dans f2f. Ce nom signifie friend to friend (d’ami à ami). C’est u
 
 Le bandeau indique si le serveur répond. Sans serveur, la découverte des membres, la création de communautés et les publications sur le mur sont indisponibles. Si l’administrateur a configuré des conditions d’utilisation, le client demande de les accepter à la première ouverture, puis après chaque changement du texte.
 
-Sous Windows et macOS, `-daemon` place le signe `docs/f2f_alt.png` dans la zone de notification et ajoute **Open UI** à son menu. Sous Linux et FreeBSD, l’URL des logs ou le fichier `f2f-ui.url` permet de rouvrir l’interface.
+Sous Windows, `-daemon` place le signe `docs/f2f_alt.png` dans la zone de notification et ajoute **Open UI** à son menu. Sous macOS, une compilation locale avec CGO place ce signe dans la barre de menus. Les binaires macOS publiés par les workflows, ainsi que Linux et FreeBSD, rouvrent l’interface par l’URL des logs ou le fichier `f2f-ui.url`.
 
 L’onglet **Documentation** affiche les guides du projet. Il utilise les fichiers Markdown présents à côté du client ou, à défaut, la copie compilée dans le programme.
 

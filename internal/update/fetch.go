@@ -52,7 +52,7 @@ func FetchClient(ctx context.Context, p Policy, m Manifest, goos, goarch string)
 	return fetchNamed(ctx, p, m, ClientFile(goos, goarch))
 }
 
-// FetchServer downloads the Unix server binary named by the manifest.
+// FetchServer downloads the Linux server binary named by the manifest.
 func FetchServer(ctx context.Context, p Policy, m Manifest, goos, goarch string) ([]byte, error) {
 	name, err := ServerFile(goos, goarch)
 	if err != nil {

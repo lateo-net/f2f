@@ -1,3 +1,5 @@
+//go:build linux
+
 package main
 
 import (
@@ -18,68 +20,100 @@ import (
 	"f2f/internal/blocklist"
 	"f2f/internal/bot"
 	"f2f/internal/protocol"
+	"f2f/internal/storage"
 )
 
-// monitorLoop periodically records metrics and asks the LLM (if enabled)
-// to assess whether recent auth failures indicate an attack.
+// monitorLoop periodically records metrics. When an LLM connector is enabled,
+// the same tick also asks it whether recent auth failures look like an attack.
+// Recording itself does not depend on that connector. The first sample is
+// written immediately so the resource log is not empty until the first interval.
 func (s *Server) monitorLoop() {
-	ticker := time.NewTicker(5 * time.Minute)
+	interval := s.metricsInterval
+	if interval <= 0 {
+		interval = time.Duration(defaultMetricsIntervalMinutes) * time.Minute
+	}
+	s.monitorTick()
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for range ticker.C {
-		// One reachability check per tick, not one per /status, so members cannot hammer Ollama.
-		// When startup already found Ollama up, watchOllama does this check more often.
-		if !s.ollamaWatched.Load() {
-			s.ollama.Healthy()
-		}
-		s.mu.RLock()
-		var summary []string
-		total := 0
-		communities := len(s.communities)
-		peers := 0
-		for _, c := range s.communities {
-			c.mu.RLock()
-			peers += len(c.peers)
-			c.mu.RUnlock()
-		}
-		for key, lo := range s.lockouts {
-			if lo.failures > 0 {
-				summary = append(summary, fmt.Sprintf("%s: %d failures (level %d)", key, lo.failures, lo.level))
-				total += lo.failures
-			}
-		}
-		s.mu.RUnlock()
+		s.monitorTick()
+	}
+}
 
-		var m runtime.MemStats
-		runtime.ReadMemStats(&m)
-		s.metrics.Record(communities, peers, total, runtime.NumGoroutine(), int(m.Alloc/1024/1024), "")
-
-		if total == 0 {
-			s.store.SetSetting("last_alert", "")
-			continue
+// monitorTick stores one metrics sample and, when needed, updates the auth alert.
+// A missing LLM connector still records the sample. The connector is asked only
+// when it is configured, and only after a failure is already counted.
+func (s *Server) monitorTick() {
+	// One reachability check per tick, not one per /status, so members cannot hammer Ollama.
+	// When startup already found Ollama up, watchOllama does this check more often.
+	if s.ollama != nil && s.ollama.Enabled() && !s.ollamaWatched.Load() {
+		s.ollama.Healthy()
+	}
+	s.mu.RLock()
+	var summary []string
+	total := 0
+	communities := len(s.communities)
+	peers := 0
+	for _, c := range s.communities {
+		c.mu.RLock()
+		peers += len(c.peers)
+		c.mu.RUnlock()
+	}
+	for key, lo := range s.lockouts {
+		if lo.failures > 0 {
+			summary = append(summary, fmt.Sprintf("%s: %d failures (level %d)", key, lo.failures, lo.level))
+			total += lo.failures
 		}
+	}
+	s.mu.RUnlock()
 
-		log.Printf("client auth anomalies: %d total failures", total)
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	usage := s.sampleProcessUsage()
+	s.metrics.Record(storage.Sample{
+		Communities:  communities,
+		Peers:        peers,
+		AuthFailures: total,
+		Goroutines:   runtime.NumGoroutine(),
+		AllocMB:      int(m.Alloc / 1024 / 1024),
+		GoRSSKB:      usage.GoRSSKB,
+		GoCPUPct:     usage.GoCPUPct,
+		WrapProcs:    usage.WrapProcs,
+		WrapRSSKB:    usage.WrapRSSKB,
+		WrapCPUPct:   usage.WrapCPUPct,
+	})
+	log.Print(usage.logLine())
 
-		if !s.ollama.Enabled() {
-			if total > 50 {
-				s.store.SetSetting("last_alert", fmt.Sprintf("High auth failure rate: %d", total))
-			}
-			continue
+	if s.store == nil {
+		return
+	}
+	if total == 0 {
+		s.store.SetSetting("last_alert", "")
+		return
+	}
+
+	log.Printf("client auth anomalies: %d total failures", total)
+
+	if s.ollama == nil || !s.ollama.Enabled() {
+		if total > 50 {
+			s.store.SetSetting("last_alert", fmt.Sprintf("High auth failure rate: %d", total))
 		}
+		return
+	}
 
-		// fetch history for context
-		recent, _ := s.metrics.Recent(12) // last hour
-		anomalies, _ := s.metrics.Anomalies(24, 5)
-		var hist []string
-		for _, r := range recent {
-			hist = append(hist, fmt.Sprintf("ts=%v fails=%v peers=%v", r["ts"], r["auth_failures"], r["peers"]))
-		}
-		var anom []string
-		for _, a := range anomalies {
-			anom = append(anom, fmt.Sprintf("ts=%v fails=%v", a["ts"], a["auth_failures"]))
-		}
+	// fetch history for context
+	recent, _ := s.metrics.Recent(12) // last hour
+	anomalies, _ := s.metrics.Anomalies(24, 5)
+	var hist []string
+	for _, r := range recent {
+		hist = append(hist, fmt.Sprintf("ts=%v fails=%v peers=%v", r["ts"], r["auth_failures"], r["peers"]))
+	}
+	var anom []string
+	for _, a := range anomalies {
+		anom = append(anom, fmt.Sprintf("ts=%v fails=%v", a["ts"], a["auth_failures"]))
+	}
 
-		prompt := fmt.Sprintf(`Tu es un analyste sécurité pour un serveur f2f.
+	prompt := fmt.Sprintf(`Tu es un analyste sécurité pour un serveur f2f.
 État actuel : communautés=%d pairs=%d échecs=%d goroutines=%d
 Échecs en cours :
 %s
@@ -93,16 +127,15 @@ Anomalies des dernières 24h :
 En t'appuyant sur l'évolution historique, y a-t-il une tendance anormale ou une attaque ?
 Réponds uniquement par : OK, SUSPECT ou ATTAQUE
 Puis une phrase courte.`, communities, peers, total, runtime.NumGoroutine(),
-			strings.Join(summary, "\n"), strings.Join(hist, "\n"), strings.Join(anom, "\n"))
+		strings.Join(summary, "\n"), strings.Join(hist, "\n"), strings.Join(anom, "\n"))
 
-		if reply, err := s.ollama.Generate(prompt); err == nil {
-			upper := strings.ToUpper(reply)
-			if strings.Contains(upper, "ATTAQUE") || strings.Contains(upper, "SUSPECT") {
-				log.Printf("BOT ALERT: %s", reply)
-				s.store.SetSetting("last_alert", reply)
-			} else {
-				s.store.SetSetting("last_alert", "")
-			}
+	if reply, err := s.ollama.Generate(prompt); err == nil {
+		upper := strings.ToUpper(reply)
+		if strings.Contains(upper, "ATTAQUE") || strings.Contains(upper, "SUSPECT") {
+			log.Printf("BOT ALERT: %s", reply)
+			s.store.SetSetting("last_alert", reply)
+		} else {
+			s.store.SetSetting("last_alert", "")
 		}
 	}
 }
@@ -236,6 +269,17 @@ func main() {
 			cfg.IndexTTLHours = n
 		}
 	}
+	if v := os.Getenv("F2F_METRICS_INTERVAL_MINUTES"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			log.Printf("metrics interval %q ignored: use a positive multiple of 8", v)
+			cfg.MetricsIntervalMinutes = defaultMetricsIntervalMinutes
+		} else {
+			cfg.MetricsIntervalMinutes = normalizeMetricsIntervalMinutes(n)
+		}
+	} else {
+		cfg.MetricsIntervalMinutes = normalizeMetricsIntervalMinutes(cfg.MetricsIntervalMinutes)
+	}
 	expandConfigPaths(&cfg)
 	cfg.ProxyToken = strings.TrimSpace(cfg.ProxyToken)
 	if cfg.ProxyToken != "" && !listenIsLocalOnly(cfg.Listen) {
@@ -265,6 +309,7 @@ func main() {
 		cfg.IndexTTLHours = defaultIndexTTLHours
 	}
 	s.indexTTLHours = cfg.IndexTTLHours
+	s.metricsInterval = time.Duration(cfg.MetricsIntervalMinutes) * time.Minute
 	s.cleanupIndexes(s.indexTTLHours)
 	s.ipWhitelist = ipWhitelist
 	s.ollamaDecisionModel = cfg.OllamaDecisionModel
@@ -290,6 +335,9 @@ func main() {
 		s.maxClients = defaultMaxClients
 	}
 	logStartupConfig(cfg, s.modLevel, s.maxClients, s.ollama, termsTooLong)
+	// Metrics run even when no LLM connector is configured. The same loop
+	// asks the connector about auth failures only when that connector exists.
+	go s.monitorLoop()
 	if s.ollama.Enabled() {
 		s.ollamaWatched.Store(true)
 		go s.watchOllama(nil)

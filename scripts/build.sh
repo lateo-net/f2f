@@ -19,11 +19,13 @@ targets=(
 	"windows amd64 windows-amd64"
 	"freebsd amd64 freebsd-amd64"
 	"freebsd arm64 freebsd-arm64"
+	"darwin amd64 darwin-amd64"
+	"darwin arm64 darwin-arm64"
 )
 
 # usage explique comment lancer le script.
 usage() {
-	echo "usage: scripts/build.sh [linux-amd64 linux-arm64 windows-amd64 freebsd-amd64 freebsd-arm64 ...]" >&2
+	echo "usage: scripts/build.sh [linux-amd64 linux-arm64 windows-amd64 freebsd-amd64 freebsd-arm64 darwin-amd64 darwin-arm64 ...]" >&2
 }
 
 # ext_for ajoute .exe aux binaires Windows.
@@ -45,7 +47,8 @@ known_target() {
 	return 1
 }
 
-# build_target compile le serveur et le client pour une plateforme.
+# build_target compile le client, et le serveur seulement pour Linux.
+# Le serveur est prévu pour Linux.
 # Le dossier de sortie est recréé, donc une ancienne adresse ou un binaire
 # périmé ne reste pas à côté du résultat.
 build_target() {
@@ -58,8 +61,10 @@ build_target() {
 	echo "==> $name"
 	local ldflags
 	ldflags="-s -w $(bash "$root/scripts/version-ldflags.sh")"
-	GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 \
-		go build -ldflags="$ldflags" -o "$dir/f2f-server$ext" ./cmd/server
+	if [[ "$goos" == "linux" ]]; then
+		GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 \
+			go build -ldflags="$ldflags" -o "$dir/f2f-server$ext" ./cmd/server
+	fi
 	GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 \
 		go build -ldflags="$ldflags" -o "$dir/f2f-client$ext" ./cmd/client
 }

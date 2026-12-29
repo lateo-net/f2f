@@ -26,7 +26,7 @@ La mise à jour du client suit la politique publiée par le serveur. Si le serve
 # Terminal
 ./f2f-client
 
-# Daemon. Sous Windows et macOS, une icône apparaît dans la zone de notification.
+# Daemon. Sous Windows, une icône apparaît dans la zone de notification.
 ./f2f-client -daemon
 
 # Diagnostics HTTP vers le serveur (sonde /v1/info et dépôts d’index)
@@ -38,7 +38,8 @@ La mise à jour du client suit la politique publiée par le serveur. Si le serve
 
 - UI : http://127.0.0.1:1337/?token=...
 - L’URL complète est affichée dans les logs et écrite dans `f2f-ui.url`
-- Sous Windows et macOS, `-daemon` place le signe `docs/f2f_alt.png` dans la zone de notification. Le clic ouvre un menu ; **Open UI** lance la page locale dans le navigateur. Le journal indique seulement `open UI`, sans le jeton.
+- Sous Windows, `-daemon` place le signe `docs/f2f_alt.png` dans la zone de notification. Le clic ouvre un menu ; **Open UI** lance la page locale dans le navigateur. Le journal indique seulement `open UI`, sans le jeton.
+- Sous macOS, une compilation locale avec CGO place ce signe dans la barre de menus, avec le même menu. Les binaires `f2f-client-darwin-amd64` et `f2f-client-darwin-arm64` publiés par les workflows sont compilés sans CGO : `-daemon` tourne alors sans icône, et la page s’ouvre par l’URL des logs ou par `f2f-ui.url`.
 - Sous Linux et FreeBSD, `-daemon` laisse le client tourner sans icône. La page s’ouvre par l’URL des logs ou par `f2f-ui.url`.
 - Au démarrage, la configuration effective forme un bloc entre deux rangées de `=`. Chaque ligne commence par `[config]` : dossier, serveur, écoute pair-à-pair, identité, langue, apparence, communautés (nom et identifiant court, sans le secret), partages, téléchargements, limites, index, cases de mise à jour. Le secret, la clé privée, le jeton de l’interface et l’image d’avatar n’y figurent pas.
 - Avant d’écouter, le client lit `GET /v1/info`. Le journal note `connected to` ou `disconnected from` suivi de l’adresse du serveur, seulement quand ce lien ou cette adresse change. Le client attend jusqu’à 16 secondes cette réponse, et les autres lectures courtes vers le serveur. Une seule lecture de la liste des thèmes part à la fois. Le client n’ouvre l’attente `GET /v1/peer-events` que si `GET /v1/info` publie `peer_events_hold`. Sinon le battement relit la liste des pairs. Une réponse plus lente marque le serveur comme injoignable. Si le serveur publie `client_ports`, le port pair-à-pair est choisi dans ces plages. Le port `1337` de l’interface locale ne change pas. Si le serveur est injoignable, l’écoute habituelle est conservée, puis le port est corrigé lorsque les plages deviennent connues.
@@ -171,6 +172,15 @@ systemctl --user enable --now f2f-client
 go build -ldflags="-s -w $(bash scripts/version-ldflags.sh)" -o f2f-client ./cmd/client
 sudo cp f2f-client /usr/local/bin/
 # Notifications : pkg install libnotify (optionnel, notify-send)
+```
+
+### macOS
+
+Le dossier de configuration est `~/Library/Application Support/f2f/`. Apple Silicon utilise `f2f-client-darwin-arm64`, un Mac Intel `f2f-client-darwin-amd64`. Une compilation locale avec CGO affiche l’icône de la barre de menus. Le binaire publié par les workflows, compilé sans CGO, se lance sans cette icône :
+
+```bash
+chmod +x f2f-client-darwin-arm64
+./f2f-client-darwin-arm64 -daemon
 ```
 
 ## Windows

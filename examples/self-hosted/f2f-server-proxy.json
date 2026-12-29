@@ -9,6 +9,7 @@
   "mod_prompt": "Refuse only explicit sex, violence, threats, and hate. Everything else is allowed, including announcements and jokes.",
   "index_ttl_hours": 128,
   "max_clients": 32,
+  "metrics_interval_minutes": 16,
   "allow_create": true,
   "community_items": true,
   "silence_minutes": 30,

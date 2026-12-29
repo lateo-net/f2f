@@ -28,7 +28,7 @@ go run ./cmd/client -daemon
 # Communities and shares: ~/.config/f2f/f2f-config.json
 ```
 
-> The server is intended for UNIX/Linux-type systems (including Linux and FreeBSD), not Windows. A Windows `f2f-server.exe` build only proves that it compiles; Windows server support is not a project goal, and the server binary is never tested.
+> The server is intended for Linux. Forge workflows publish the Linux servers. Windows, FreeBSD, and macOS clients remain separate targets.
 
 ## Maturity
 

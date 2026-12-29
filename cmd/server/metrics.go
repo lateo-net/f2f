@@ -1,13 +1,247 @@
+//go:build linux
+
 package main
 
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"strconv"
+	"strings"
 	"time"
+
+	"f2f/internal/markdown"
+	"f2f/internal/storage"
 )
+
+// processSample is one resource reading stored with the other metrics.
+type processSample struct {
+	GoPID      int
+	GoRSSKB    int
+	GoCPUPct   int
+	GoThreads  int
+	WrapProcs  int
+	WrapRSSKB  int
+	WrapCPUPct int
+}
+
+// sampleProcessUsage reads the Go server and the optional WSGI front, then
+// turns CPU ticks into a percent of one core since the previous sample.
+func (s *Server) sampleProcessUsage() processSample {
+	now := time.Now()
+	self := readSelfUsage()
+	wrapCount, wrapRSS, wrapTicks, wrapOK := readWrapperUsage(s.dataDir)
+	out := processSample{
+		GoPID:      self.PID,
+		GoRSSKB:    -1,
+		GoCPUPct:   -1,
+		GoThreads:  -1,
+		WrapProcs:  -1,
+		WrapRSSKB:  -1,
+		WrapCPUPct: -1,
+	}
+	if self.OK {
+		out.GoRSSKB = int(self.RSSKB)
+		out.GoThreads = self.Threads
+		out.GoCPUPct = cpuPercent(s.prevGoTicks, self.CPUTicks, s.prevUsageAt, now)
+		s.prevGoTicks = self.CPUTicks
+	}
+	if wrapOK {
+		out.WrapProcs = wrapCount
+		if wrapCount == 0 {
+			out.WrapRSSKB = 0
+			out.WrapCPUPct = -1
+			s.prevWrapTicks = 0
+		} else {
+			out.WrapRSSKB = int(wrapRSS)
+			out.WrapCPUPct = cpuPercent(s.prevWrapTicks, wrapTicks, s.prevUsageAt, now)
+			s.prevWrapTicks = wrapTicks
+		}
+	}
+	s.prevUsageAt = now
+	return out
+}
+
+// cpuPercent converts a tick delta into a percent of one CPU core.
+// The first sample, or a counter that moved backwards, stays unknown.
+func cpuPercent(prevTicks, ticks int64, prevAt, now time.Time) int {
+	if prevTicks < 0 || ticks < 0 || prevAt.IsZero() {
+		return -1
+	}
+	elapsed := now.Sub(prevAt).Seconds()
+	if elapsed <= 0 {
+		return -1
+	}
+	delta := ticks - prevTicks
+	if delta < 0 {
+		return -1
+	}
+	return int(float64(delta)/float64(clockTicks())/elapsed*100 + 0.5)
+}
+
+// logLine is the host-facing resource line. It names the Go server and the
+// Python wrapper separately so a shared host can tell the two apart.
+func (p processSample) logLine() string {
+	server := fmt.Sprintf("server pid=%d rss_kb=%s cpu_pct=%s threads=%s",
+		p.GoPID, metricText(p.GoRSSKB), metricText(p.GoCPUPct), metricText(p.GoThreads))
+	wrapper := "wrapper none"
+	switch {
+	case p.WrapProcs < 0:
+		wrapper = "wrapper unavailable"
+	case p.WrapProcs > 0:
+		wrapper = fmt.Sprintf("wrapper procs=%d rss_kb=%s cpu_pct=%s",
+			p.WrapProcs, metricText(p.WrapRSSKB), metricText(p.WrapCPUPct))
+	}
+	return "resources: " + server + " | " + wrapper
+}
+
+// metricText prints a missing reading as a dash.
+func metricText(n int) string {
+	if n < 0 {
+		return "-"
+	}
+	return strconv.Itoa(n)
+}
+
+// metricsWindows are the periods printed by the metrics command.
+var metricsWindows = []struct {
+	title string
+	age   time.Duration
+}{
+	{"Dernière heure", time.Hour},
+	{"Dernières 24 heures", 24 * time.Hour},
+	{"Dernière semaine", 7 * 24 * time.Hour},
+	{"Dernier mois", 30 * 24 * time.Hour},
+}
+
+// runMetricsCommand prints the metrics database as Markdown tables.
+// It reads the file beside the configured database and does not start the server.
+func runMetricsCommand(args []string, configPath string) error {
+	if len(args) != 0 {
+		return fmt.Errorf("metrics takes no arguments")
+	}
+	cfg := loadAdminConfig(configPath)
+	path := cfg.DB + ".metrics"
+	if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("metrics database %s: %w", path, err)
+	}
+	store, err := storage.OpenMetrics(path)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	text, err := formatMetricsReport(store, time.Now())
+	if err != nil {
+		return err
+	}
+	fmt.Print(text)
+	return nil
+}
+
+// formatMetricsReport builds one summary table per window, plus the last-hour samples.
+func formatMetricsReport(store *storage.MetricsStore, now time.Time) (string, error) {
+	var b strings.Builder
+	for i, window := range metricsWindows {
+		samples, err := store.Since(now.Add(-window.age).Unix())
+		if err != nil {
+			return "", err
+		}
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(window.title)
+		b.WriteByte('\n')
+		b.WriteString(metricsSummaryTable(samples))
+		b.WriteByte('\n')
+		if window.age == time.Hour {
+			b.WriteByte('\n')
+			b.WriteString(metricsSampleTable(samples))
+			b.WriteByte('\n')
+		}
+	}
+	return b.String(), nil
+}
+
+// metricsSummaryTable aggregates one window. An empty window still prints a row.
+func metricsSummaryTable(samples []storage.Sample) string {
+	rows := [][]string{{
+		strconv.Itoa(len(samples)),
+		metricText(maxSample(samples, func(s storage.Sample) int { return s.Peers })),
+		metricText(avgSample(samples, func(s storage.Sample) int { return s.GoRSSKB })),
+		metricText(maxSample(samples, func(s storage.Sample) int { return s.GoRSSKB })),
+		metricText(avgSample(samples, func(s storage.Sample) int { return s.GoCPUPct })),
+		metricText(maxSample(samples, func(s storage.Sample) int { return s.GoCPUPct })),
+		metricText(maxSample(samples, func(s storage.Sample) int { return s.WrapProcs })),
+		metricText(avgSample(samples, func(s storage.Sample) int { return s.WrapRSSKB })),
+		metricText(maxSample(samples, func(s storage.Sample) int { return s.WrapRSSKB })),
+		metricText(avgSample(samples, func(s storage.Sample) int { return s.WrapCPUPct })),
+		metricText(maxSample(samples, func(s storage.Sample) int { return s.WrapCPUPct })),
+	}}
+	return markdown.Table(
+		[]string{"Échantillons", "Pairs max", "RSS serveur moy", "RSS serveur max", "CPU serveur moy", "CPU serveur max", "Wrapper max", "RSS wrapper moy", "RSS wrapper max", "CPU wrapper moy", "CPU wrapper max"},
+		rows,
+	)
+}
+
+// metricsSampleTable lists the samples of the last hour, oldest first.
+func metricsSampleTable(samples []storage.Sample) string {
+	rows := make([][]string, 0, len(samples))
+	for _, sample := range samples {
+		rows = append(rows, []string{
+			time.Unix(sample.TS, 0).Local().Format("2006-01-02 15:04:05"),
+			strconv.Itoa(sample.Communities),
+			strconv.Itoa(sample.Peers),
+			strconv.Itoa(sample.AuthFailures),
+			metricText(sample.GoRSSKB),
+			metricText(sample.GoCPUPct),
+			metricText(sample.WrapProcs),
+			metricText(sample.WrapRSSKB),
+			metricText(sample.WrapCPUPct),
+		})
+	}
+	if len(rows) == 0 {
+		rows = append(rows, []string{"—", "—", "—", "—", "—", "—", "—", "—", "—"})
+	}
+	return markdown.Table(
+		[]string{"Heure", "Communautés", "Pairs", "Échecs auth", "RSS serveur", "CPU serveur", "Wrapper", "RSS wrapper", "CPU wrapper"},
+		rows,
+	)
+}
+
+// maxSample returns the highest non-negative reading, or -1 when none exists.
+func maxSample(samples []storage.Sample, pick func(storage.Sample) int) int {
+	best := -1
+	for _, sample := range samples {
+		n := pick(sample)
+		if n < 0 {
+			continue
+		}
+		if n > best {
+			best = n
+		}
+	}
+	return best
+}
+
+// avgSample returns the rounded mean of non-negative readings, or -1 when none exists.
+func avgSample(samples []storage.Sample, pick func(storage.Sample) int) int {
+	sum, count := 0, 0
+	for _, sample := range samples {
+		n := pick(sample)
+		if n < 0 {
+			continue
+		}
+		sum += n
+		count++
+	}
+	if count == 0 {
+		return -1
+	}
+	return (sum + count/2) / count
+}
 
 // purgeMetrics drops old metric rows.
 func (s *Server) purgeMetrics() {

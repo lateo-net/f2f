@@ -28,40 +28,45 @@ which go
 |-----|------|--------|-------|-------|
 | `linux-amd64` | linux | amd64 | x86_64 | Serveurs et postes Linux x86_64 |
 | `linux-arm64` | linux | arm64 | aarch64 | DGX Spark, Raspberry Pi 4/5, serveurs ARM |
-| `windows-amd64` | windows | amd64 | x86_64 | Client Windows 10/11 ; le serveur Windows est seulement compilé, sans support ni tests |
-| `freebsd-amd64` | freebsd | amd64 | x86_64 | FreeBSD x86_64 |
-| `freebsd-arm64` | freebsd | arm64 | aarch64 | FreeBSD ARM64 |
+| `windows-amd64` | windows | amd64 | x86_64 | Client Windows 10/11 |
+| `freebsd-amd64` | freebsd | amd64 | x86_64 | Client FreeBSD x86_64 |
+| `freebsd-arm64` | freebsd | arm64 | aarch64 | Client FreeBSD ARM64 |
+| `darwin-amd64` | darwin | amd64 | x86_64 | Client macOS Intel |
+| `darwin-arm64` | darwin | arm64 | aarch64 | Client macOS Apple Silicon |
 
-> **Serveur Windows :** la compilation de `f2f-server.exe` est possible, mais elle ne valide pas son exécution. Le serveur est prévu pour les systèmes de type UNIX/Linux, pas pour Windows ; le support du serveur sous Windows n’est pas un objectif du projet et le binaire serveur Windows n’est jamais testé. La partie client Windows reste une cible distincte.
+> **Serveur :** le serveur est prévu pour Linux. Les workflows de forge construisent uniquement les serveurs Linux. Les clients Windows, FreeBSD et macOS restent des cibles distinctes.
+
+> **Client macOS :** les workflows compilent sans CGO, donc le binaire publié tourne sans icône dans la barre de menus. Une compilation sur Mac avec CGO conserve cette icône.
 
 ## Ajouter une cible
 
 Dans `scripts/build.sh`, ajoute une ligne `GOOS GOARCH nom-du-dossier`. Les workflows GitHub et ForgeJo appellent ce script, donc la nouvelle cible est construite sans autre liste.
 
 ```bash
-"darwin arm64 darwin-arm64"
+"linux 386 linux-386"
 ```
 
 Puis commit. Les workflows produiront automatiquement les nouveaux binaires.
 
 ## Build local (hors CI)
 
-`scripts/build.sh` compile le client et le serveur pour les cibles du tableau, avec `CGO_ENABLED=0`, comme le workflow. Les options `-ldflags` combinent `-s -w` et `scripts/version-ldflags.sh` (commit court, date du commit, `clean` ou `dirty`). Chaque plateforme a son dossier :
+`scripts/build.sh` compile le client pour les cibles du tableau, et le serveur seulement pour Linux, avec `CGO_ENABLED=0`, comme le workflow. Les options `-ldflags` combinent `-s -w` et `scripts/version-ldflags.sh` (commit court, date du commit, `clean` ou `dirty`). Chaque plateforme a son dossier :
 
 ```text
 builds/linux-amd64/f2f-client
 builds/linux-amd64/f2f-server
 builds/windows-amd64/f2f-client.exe
-builds/windows-amd64/f2f-server.exe
+builds/freebsd-amd64/f2f-client
+builds/darwin-arm64/f2f-client
 builds/SHA256SUMS
 ```
 
 ```bash
 scripts/build.sh
-scripts/build.sh linux-amd64 freebsd-arm64
+scripts/build.sh linux-amd64 darwin-arm64
 ```
 
-Sans argument, les cinq cibles sont construites. Un nom limite la construction à cette plateforme. Le dossier de la plateforme est recréé à chaque fois. `builds/` est ignoré par git.
+Sans argument, les sept cibles sont construites. Un nom limite la construction à cette plateforme. Le dossier de la plateforme est recréé à chaque fois. `builds/` est ignoré par git.
 
 ## Manifeste de mise à jour
 
@@ -73,7 +78,7 @@ go run scripts/sign-release.go -channel stable -dir builds
 go run scripts/sign-release.go -channel unstable -dir builds
 ```
 
-Le script écrit `builds/release-<canal>/` : `manifest.json`, `manifest.json.sig`, les binaires client sous les noms plats `f2f-client-linux-amd64`, `f2f-client-windows-amd64.exe`, etc., et les serveurs Unix `f2f-server-linux-amd64`, `f2f-server-linux-arm64`, `f2f-server-freebsd-amd64` et `f2f-server-freebsd-arm64`. Le serveur Windows reste hors de ce manifeste. Une forge publie ces fichiers comme pièces jointes de release. Le canal `stable` utilise la dernière release. Le canal `unstable` utilise la release étiquetée `unstable`. Une source personnalisée sert `{url}/stable/` et `{url}/unstable/`.
+Le script écrit `builds/release-<canal>/` : `manifest.json`, `manifest.json.sig`, les binaires client sous les noms plats `f2f-client-linux-amd64`, `f2f-client-windows-amd64.exe`, `f2f-client-freebsd-amd64`, `f2f-client-darwin-arm64`, etc., et les serveurs Linux `f2f-server-linux-amd64` et `f2f-server-linux-arm64`. Le manifeste ne contient que les serveurs Linux. Une forge publie ces fichiers comme pièces jointes de release. Le canal `stable` utilise la dernière release. Le canal `unstable` utilise la release étiquetée `unstable`. Une source personnalisée sert `{url}/stable/` et `{url}/unstable/`.
 
 Sur GitHub, le canal `stable` lit `/releases/latest/download/manifest.json`. Sur ForgeJo, il lit `/releases/download/latest/manifest.json`. Les deux forges servent `unstable` sous `/releases/download/unstable/manifest.json`. GitHub répond par une redirection vers une adresse signée ; le client et le serveur la suivent. Un binaire publié peut atteindre 64 Mio.
 
@@ -86,7 +91,7 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-Le workflow de release teste, compile, signe le manifeste `stable`, puis crée la release de ce tag. Elle n’est pas une préversion. Les pièces jointes sont le manifeste, sa signature, les clients, les serveurs Unix déjà couverts par le manifeste, le serveur Windows `f2f-server-windows-amd64.exe` hors manifeste, et `SHA256SUMS`. Une release déjà publiée n’est pas remplacée. Le tag doit pointer vers un commit qui contient déjà ce workflow. La préversion `unstable` publie le même manifeste signé, donc aussi les serveurs Unix.
+Le workflow de release teste, compile, signe le manifeste `stable`, puis crée la release de ce tag. Elle n’est pas une préversion. Les pièces jointes sont le manifeste, sa signature, les clients, les serveurs Linux déjà couverts par le manifeste, et `SHA256SUMS`. Une release déjà publiée n’est pas remplacée. Le tag doit pointer vers un commit qui contient déjà ce workflow. La préversion `unstable` publie le même manifeste signé, donc aussi les serveurs Linux. Les workflows ne construisent pas de serveur hors Linux.
 
 ## Artifacts
 
