@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// TestUnixListenIsPrivateAndReplacesAStaleSocket checks the shared-hosting
+// TestUnixListenIsPrivateAndReplacesAStaleSocket checks the private unix
 // socket: mode 0600, a second process cannot bind it, and a dead socket file
 // does not block the next start. A regular file at the same path is refused.
 func TestUnixListenIsPrivateAndReplacesAStaleSocket(t *testing.T) {

@@ -2,7 +2,8 @@
 
 > **Archive.**  
 > Ce texte décrit une preuve de concept fonctionnelle. Il n’y aura plus de travail sur cette méthode de déploiement qui n’est pas applicable puisque l’exécution de `f2f-server` n’est pas conforme aux conditions générales de vente de la plupart des fournisseurs d’hébergement mutualisé.  
-> La présente documentation est conservée pour référence.
+> La présente documentation est conservée pour référence.  
+> Le serveur actuel conserve le reverse proxy local (`proxy_token`, socket Unix, en-tête `X-F2F-Proxy`, ignorance de `SIGHUP` derrière ce frontal). Il n’inclut plus la réponse immédiate de `peer-events` ni la mesure de `wrapper.pid`.
 
 Ce guide décrit le déploiement de f2f sur un compte sans `systemd` et sans port public,
 qui utilise par exemple [Passenger](https://www.phusionpassenger.com/).
@@ -71,9 +72,9 @@ Puis, sur le compte d’hébergement, copie les fichiers et le binaire précompi
 
 ```bash
 mkdir -p "$HOME/f2f"
-cp examples/shared-hosting/wrapper_wsgi.py \
-   examples/shared-hosting/f2f-hosted-server.json \
-   examples/shared-hosting/f2f_cron.sh \
+cp examples/archives/shared-hosting/wrapper_wsgi.py \
+   examples/archives/shared-hosting/f2f-hosted-server.json \
+   examples/archives/shared-hosting/f2f_cron.sh \
    "$HOME/f2f/"
 cp /chemin/vers/builds/linux-amd64/f2f-server "$HOME/f2f/f2f-server"
 chmod 711 "$HOME/f2f"
@@ -107,7 +108,7 @@ construit son chemin depuis `__file__` et ne dépend pas du répertoire courant.
 
 ## 2. Configurer f2f
 
-Partir de `examples/shared-hosting/f2f-hosted-server.json`.
+Partir de `examples/archives/shared-hosting/f2f-hosted-server.json`.
 Le champ principal est `listen` :
 
 ```json
@@ -263,7 +264,7 @@ Depuis votre machine :
 
 ```bash
 curl -si https://le-domaine/f2f/health
-python3 examples/shared-hosting/debug_wsgi.py https://le-domaine/f2f
+python3 examples/archives/shared-hosting/debug_wsgi.py https://le-domaine/f2f
 ```
 
 Interprétez les réponses ainsi :

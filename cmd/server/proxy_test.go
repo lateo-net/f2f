@@ -16,7 +16,7 @@ import (
 )
 
 // TestForwardedClientIPRequiresTheLocalToken checks that the visitor address
-// is taken from the wrapper only on a local connection that presents the token.
+// is taken from the local reverse proxy only on a local connection that presents the token.
 // A remote client cannot choose the address, and a local connection without
 // the token is rejected instead of inheriting the loopback identity.
 func TestForwardedClientIPRequiresTheLocalToken(t *testing.T) {
@@ -101,7 +101,7 @@ func TestForwardedClientIPRequiresTheLocalToken(t *testing.T) {
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden || rec.Header().Get("X-F2F-Proxy") != "accepted" {
-		t.Fatalf("blocked visitor through the wrapper: %d %q", rec.Code, rec.Header().Get("X-F2F-Proxy"))
+		t.Fatalf("blocked visitor through the proxy: %d %q", rec.Code, rec.Header().Get("X-F2F-Proxy"))
 	}
 
 	// Without a token the header is ignored and loopback stays a bogon.
@@ -160,7 +160,7 @@ func TestAllowLoopbackKeepsProxyAuthentication(t *testing.T) {
 	}
 }
 
-// TestProxyTokenIsNotLogged checks that enabling the wrapper records the
+// TestProxyTokenIsNotLogged checks that enabling the local reverse proxy records the
 // mode and never the token itself.
 func TestProxyTokenIsNotLogged(t *testing.T) {
 	var buf bytes.Buffer
@@ -181,7 +181,7 @@ func TestProxyTokenIsNotLogged(t *testing.T) {
 	if !strings.Contains(got, "[config] forwarded client IP on for the local reverse proxy") {
 		t.Fatalf("missing proxy line: %q", got)
 	}
-	if !strings.Contains(got, "[config] peer events immediate") {
+	if !strings.Contains(got, "[config] peer events 16s") {
 		t.Fatalf("missing peer-event line: %q", got)
 	}
 }
@@ -209,25 +209,6 @@ func TestExpandConfigPathsAndLocalListen(t *testing.T) {
 		if listenIsLocalOnly(addr) {
 			t.Fatalf("should not be local-only: %s", addr)
 		}
-	}
-
-	example, err := os.ReadFile(filepath.Join("..", "..", "examples", "shared-hosting", "f2f-hosted-server.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "server.json")
-	if err := os.WriteFile(path, example, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	loaded := loadConfig(path)
-	if loaded.Listen != "unix:/srv/acct/f2f/f2f.sock" || loaded.DB != "/srv/acct/f2f/f2f.db" {
-		t.Fatalf("hosted example: listen=%q db=%q", loaded.Listen, loaded.DB)
-	}
-	if strings.TrimSpace(loaded.ProxyToken) != "" {
-		t.Fatal("the example must not contain a proxy token")
-	}
-	if !listenIsLocalOnly(loaded.Listen) {
-		t.Fatal("hosted example is not local-only")
 	}
 }
 

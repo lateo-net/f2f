@@ -221,13 +221,6 @@ func (s *Server) allowPeerWall(peer string) bool {
 	return s.allowNamed(&s.wallPeerLimiter, peer, 2, 32)
 }
 
-// allowPeerEvents is the shared-hosting budget for one member in one community.
-// One immediate read every two seconds leaves the only Python worker free
-// for presence. A second read inside that gap is refused.
-func (s *Server) allowPeerEvents(key string) bool {
-	return s.allowNamed(&s.peerEventLimiter, key, 0.5, 1)
-}
-
 // allowNamed takes one token from a lazily created limiter map.
 // The map pointer is the Server field, so each budget stays separate. A full
 // map refuses new keys without replacing any existing limiter.

@@ -246,8 +246,8 @@ func (c *Client) fetchClientPorts() {
 }
 
 // notePeerEventsHold records whether the server keeps a peer-event read open.
-// A missing flag is an older server, or shared hosting: the client then
-// leaves that read closed and the heartbeat reloads the peer list.
+// A missing flag is an older server: the client then leaves that read closed
+// and the heartbeat reloads the peer list.
 func (c *Client) notePeerEventsHold(hold bool) {
 	c.mu.Lock()
 	c.peerEventsHold = hold

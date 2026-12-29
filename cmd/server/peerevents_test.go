@@ -33,27 +33,31 @@ func getPeerEvents(s *Server, cid string, id *protocol.PeerIdentity, since int64
 	return rec
 }
 
-// TestSharedHostAnswersPeerEventsWithoutWaiting checks that a server behind
-// the proxy returns at once, and that a second read inside two seconds is refused.
-func TestSharedHostAnswersPeerEventsWithoutWaiting(t *testing.T) {
+// TestServerHoldsPeerEvents checks that the server keeps the 16-second wait
+// and tells clients to long-poll.
+func TestServerHoldsPeerEvents(t *testing.T) {
+	s := &Server{}
+	if !s.peerEventsHold() || peerEventHold != 16*time.Second {
+		t.Fatalf("hold %v wait %s", s.peerEventsHold(), peerEventHold)
+	}
+}
+
+// TestPeerEventsReturnsWhenAnEventIsAlreadyQueued checks that a read does not
+// wait when the retained log already has a newer event.
+func TestPeerEventsReturnsWhenAnEventIsAlreadyQueued(t *testing.T) {
 	s, cid := wallChainFixture(t)
 	id, err := protocol.NewPeerIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
 	announcePresence(t, s, cid, id)
-	s.proxyFront = true
-	if s.peerEventsHold() || s.peerEventWait() != 0 {
-		t.Fatal("shared hosting should not hold the peer-event read")
-	}
 	started := time.Now()
-	// The join event is already in the retained log; ask for events after it.
-	rec := getPeerEvents(s, cid, id, 1)
+	rec := getPeerEvents(s, cid, id, 0)
 	if time.Since(started) > time.Second {
-		t.Fatalf("shared hosting waited %s", time.Since(started))
+		t.Fatalf("queued event waited %s", time.Since(started))
 	}
 	if rec.Code != http.StatusOK {
-		t.Fatalf("first read: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("read: %d %s", rec.Code, rec.Body.String())
 	}
 	var page struct {
 		Events []peerEvent `json:"events"`
@@ -61,21 +65,8 @@ func TestSharedHostAnswersPeerEventsWithoutWaiting(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Events) != 0 {
-		t.Fatalf("events %+v", page.Events)
-	}
-	again := getPeerEvents(s, cid, id, 1)
-	if again.Code != http.StatusTooManyRequests {
-		t.Fatalf("tight read: %d %s", again.Code, again.Body.String())
-	}
-}
-
-// TestDedicatedServerStillHoldsPeerEvents checks that a server without the
-// proxy still keeps the 16-second wait and tells clients to long-poll.
-func TestDedicatedServerStillHoldsPeerEvents(t *testing.T) {
-	s := &Server{}
-	if !s.peerEventsHold() || s.peerEventWait() != 16*time.Second {
-		t.Fatalf("hold %v wait %s", s.peerEventsHold(), s.peerEventWait())
+	if len(page.Events) == 0 {
+		t.Fatal("expected the join event")
 	}
 }
 
@@ -91,16 +82,7 @@ func TestServerInfoPublishesPeerEventHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !held.PeerEventsHold {
-		t.Fatal("dedicated server should publish peer_events_hold")
-	}
-	s.proxyFront = true
-	info = httptest.NewRecorder()
-	s.handleServerInfo(info, httptest.NewRequest(http.MethodGet, "/v1/info", nil))
-	if err := json.Unmarshal(info.Body.Bytes(), &held); err != nil {
-		t.Fatal(err)
-	}
-	if held.PeerEventsHold {
-		t.Fatal("shared hosting should not ask the client to long-poll")
+		t.Fatal("server should publish peer_events_hold")
 	}
 }
 

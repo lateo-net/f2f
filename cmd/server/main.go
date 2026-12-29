@@ -134,8 +134,7 @@ type Server struct {
 	wallFetches            map[string]*wallFetch
 	writeLimiter           map[string]*rate.Limiter // wall, relay, and signal writes; not the index budget
 	wallPeerLimiter        map[string]*rate.Limiter // wall appends per signing key
-	peerEventLimiter       map[string]*rate.Limiter // shared-hosting peer-event reads, per member and community
-	proxyFront             bool                     // true when the WSGI wrapper is the only public entry
+	proxyFront             bool                     // true when a local reverse proxy is the public entry
 	ollamaWatched          atomic.Bool              // true while the periodic availability watcher is active
 	hookMu                 sync.Mutex
 	hookOK                 map[string][]time.Time // community -> accepted workflow notices, last hour
@@ -145,7 +144,6 @@ type Server struct {
 	indexAsk               map[string]indexAsk    // community|peer -> next ask when that member has no index
 	metricsInterval        time.Duration          // sample and resource-log period; a multiple of 8 minutes
 	prevGoTicks            int64                  // previous server CPU ticks, or -1 before the first sample
-	prevWrapTicks          int64                  // previous wrapper CPU ticks, or -1 before the first sample
 	prevUsageAt            time.Time              // time of the previous process reading
 }
 
@@ -221,7 +219,6 @@ func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, bloc
 	go s.cleanup()
 	go s.purgeMetrics()
 	s.prevGoTicks = -1
-	s.prevWrapTicks = -1
 	return s
 }
 
@@ -431,7 +428,7 @@ func (s *Server) clearFailures(ip, cid string) {
 
 // clientIP returns the visitor address used for blocklists and rate limits.
 // guardRequests stores a forwarded address in the request context when the
-// local WSGI wrapper proved it holds the proxy token. Every other caller
+// local reverse proxy proved it holds the proxy token. Every other caller
 // still sees the TCP peer, so a header alone never changes the address.
 func clientIP(r *http.Request) string {
 	if r != nil {

@@ -126,15 +126,15 @@ func runAdminCommand(args []string, configPath string) (bool, error) {
 		if _, err := callAdmin(controlPath, adminRequest{Command: "reload"}); err != nil {
 			return true, err
 		}
-		// Once shutdown has been requested, keep the marker if waiting fails:
-		// the wrapper must not start a competing backend during the transition.
+		// Once shutdown has been requested, keep the marker if waiting fails
+		// so a second reload cannot start during the transition.
 		keepMarker = true
 		if err := waitForAdminFileRemoval(adminInfoPath(controlPath), 15*time.Second); err != nil {
 			return true, err
 		}
 		serverArgs, err := serverArgsWithoutReload(os.Args[1:])
 		if err != nil {
-			// The old server is stopped, so the wrapper may start a replacement.
+			// The old server is stopped, so the marker can be cleared.
 			keepMarker = false
 			return true, err
 		}

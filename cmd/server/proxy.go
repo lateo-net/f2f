@@ -31,7 +31,7 @@ func tcpPeerIP(r *http.Request) string {
 }
 
 // localProxyPeer reports a connection that can only come from this machine:
-// loopback TCP, or the private unix socket used by the WSGI wrapper.
+// loopback TCP, or a private unix socket used by a local reverse proxy.
 // An empty RemoteAddr is how Go names an unnamed unix peer.
 func localProxyPeer(r *http.Request) bool {
 	if r == nil {
@@ -59,7 +59,7 @@ func tokenMatches(got, want string) bool {
 }
 
 // resolveClientIP chooses the address that blocklists and rate limits see.
-// trusted is set only when the local wrapper presented the configured token
+// trusted is set only when the local reverse proxy presented the configured token
 // and a usable visitor address. reject is set when a token is configured and
 // this local connection did not prove it: falling back to the socket address
 // would treat every visitor as loopback, and ::1 is not in the bogon list.
@@ -98,8 +98,8 @@ func observedPublicIP(r *http.Request) string {
 
 // guardRequests applies the whitelist and the blocklist before any route.
 // On /health it sets X-F2F-Proxy: accepted when the token matched, including
-// when the forwarded address is itself blocked. The wrapper uses that header
-// to tell a token mismatch from a blocked visitor. The token is never logged.
+// when the forwarded address is itself blocked. A local reverse proxy can
+// hide that header from visitors. The token is never logged.
 func guardRequests(s *Server, token string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip, trusted, reject := resolveClientIP(r, token)
@@ -160,7 +160,7 @@ func expandConfigPaths(cfg *Config) {
 // listenIsLocalOnly reports whether addr cannot accept a connection from
 // another machine. A proxy token is refused on any wider listen address:
 // the header is only meaningful for a peer that is already local, and a
-// public listen would expose the process beside the WSGI wrapper.
+// public listen would expose the process beside the reverse proxy.
 func listenIsLocalOnly(addr string) bool {
 	if strings.HasPrefix(addr, "unix:") {
 		return strings.TrimPrefix(addr, "unix:") != ""

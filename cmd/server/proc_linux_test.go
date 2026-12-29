@@ -3,9 +3,6 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
-	"strconv"
 	"testing"
 )
 
@@ -32,37 +29,5 @@ func TestReadSelfUsageSeesThisProcess(t *testing.T) {
 	usage := readSelfUsage()
 	if !usage.OK || usage.RSSKB <= 0 || usage.PID <= 0 {
 		t.Fatalf("self usage %+v", usage)
-	}
-}
-
-// TestReadWrapperPIDFileReadsTheRecordedPid checks the pid file written by the wrapper.
-func TestReadWrapperPIDFileReadsTheRecordedPid(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "wrapper.pid"), []byte("4242\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := readWrapperPIDFile(dir); got != 4242 {
-		t.Fatalf("pid %d", got)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "wrapper.pid"), []byte("nope"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := readWrapperPIDFile(dir); got != 0 {
-		t.Fatalf("junk pid %d", got)
-	}
-}
-
-// TestWrapperPIDIgnoresAPidThatIsNotTheFront checks that a stale pid file is not sampled.
-func TestWrapperPIDIgnoresAPidThatIsNotTheFront(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "wrapper.pid"), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := wrapperPID(dir); got != 0 {
-		t.Fatalf("wrapper pid %d", got)
-	}
-	count, _, _, ok := readWrapperUsage(dir)
-	if !ok || count != 0 {
-		t.Fatalf("usage count=%d ok=%v", count, ok)
 	}
 }

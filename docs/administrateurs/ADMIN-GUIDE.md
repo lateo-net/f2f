@@ -115,7 +115,7 @@ La configuration est relue au démarrage. Après une modification, redémarre le
 | `F2F_ALLOW_CREATE` | `0` ou `false` pour interdire la création de communautés |
 | `F2F_BLOCKLIST` | Fichier blocklist local |
 | `F2F_IP_WHITELIST` | Plages CIDR IPv4/IPv6 autorisées, séparées par des virgules ; `none` désactive la whitelist |
-| `F2F_PROXY_TOKEN` | Jeton du wrapper d’hébergement mutualisé. Vide : aucun en-tête d’adresse visiteur n’est lu. Le jeton n’est pas journalisé |
+| `F2F_PROXY_TOKEN` | Jeton du reverse proxy local. Vide : aucun en-tête d’adresse visiteur n’est lu. Le jeton n’est pas journalisé |
 | `F2F_AUTO_BLUETACK` | `1` ou `true` pour activer Level1 |
 | `F2F_ALLOW_LOOPBACK` | `true` pour autoriser les sources IPv4 loopback (`127.0.0.0/8`) pour un test local direct ; `false` par défaut |
 | `F2F_CLIENT_UPDATES` | `false` pour couper les mises à jour des clients |
@@ -132,7 +132,7 @@ La configuration est relue au démarrage. Après une modification, redémarre le
 | `OLLAMA_MODEL` | Modèle de l’endpoint compatible Ollama |
 | `OLLAMA_EXPERT_MODEL` | Modèle expert optionnel, proposé aux membres dans le chat privé du bot |
 
-Les métriques sont historisées dans un fichier séparé (`*.metrics`). Un échantillon est enregistré selon `metrics_interval_minutes` (défaut **16**, multiple de **8**), même sans endpoint compatible Ollama. Le premier échantillon est écrit au démarrage. Chaque échantillon journalise aussi une ligne `resources:` avec le RSS et le CPU du serveur Go, et ceux du wrapper Python lorsqu’il est présent. Le wrapper est identifié par `wrapper.pid`, ou par le processus parent s’il est le frontal WSGI. Le serveur ne parcourt pas `/proc`. Derrière le proxy mutualisé, `SIGHUP` est ignoré et journalisé ; `SIGTERM` et l’interruption journalisent `shutdown:` puis arrêtent le serveur. Le wrapper détache ce processus de Passenger ; le journal indique alors `parent=1`, ou le pid du récupérateur de l’hébergeur. Arrêter l’application Python n’arrête plus le serveur : la commande `stop` reste nécessaire. L’analyse LLM des échecs d’authentification n’a lieu que si cet endpoint est configuré.  
+Les métriques sont historisées dans un fichier séparé (`*.metrics`). Un échantillon est enregistré selon `metrics_interval_minutes` (défaut **16**, multiple de **8**), même sans endpoint compatible Ollama. Le premier échantillon est écrit au démarrage. Chaque échantillon journalise aussi une ligne `resources:` avec le RSS et le CPU du serveur Go. Derrière le reverse proxy local, `SIGHUP` est ignoré et journalisé ; `SIGTERM` et l’interruption journalisent `shutdown:` puis arrêtent le serveur. L’analyse LLM des échecs d’authentification n’a lieu que si cet endpoint est configuré.  
 Les échantillons de plus de **30 jours** sont purgés automatiquement (toutes les 6 h).  
 `GET /v1/metrics` et `GET /v1/alert` ne répondent qu’à une connexion locale (boucle locale, ou le proxy local).  
 `f2f-server metrics` affiche ces échantillons en tableaux.
@@ -158,7 +158,7 @@ Par défaut, les ranges privés (RFC1918 : 10.0.0.0/8, 172.16.0.0/12, 192.168.0.
 
 Dans l'implémentation actuelle, cette option retire uniquement cette plage du blocklist embarqué. Elle ne modifie pas `listen`, les autres bogons, les blocklists locales ou distantes, ni l'authentification d'un proxy. Elle ne change pas non plus le traitement du loopback IPv6.
 
-Elle ne restreint pas `listen` et ne doit pas être utilisée pour exposer un serveur de test. Ne l'activez pas pour contourner les contrôles d'adresse des clients distants ni avec le wrapper WSGI d'hébergement mutualisé.
+Elle ne restreint pas `listen` et ne doit pas être utilisée pour exposer un serveur de test. Ne l'activez pas pour contourner les contrôles d'adresse des clients distants.
 
 ### Ports des clients
 

@@ -24,8 +24,8 @@ import (
 	"f2f/internal/version"
 )
 
-// proxyHangupIgnored reports a hangup that the shared-hosting front must not
-// treat as a stop. A dedicated server still exits on SIGHUP.
+// proxyHangupIgnored reports a hangup that a local reverse proxy must not
+// treat as a stop. A server without a proxy token still exits on SIGHUP.
 func proxyHangupIgnored(proxyFront bool, sig os.Signal) bool {
 	return proxyFront && sig == syscall.SIGHUP
 }
@@ -85,9 +85,6 @@ func (s *Server) monitorTick() {
 		AllocMB:      int(m.Alloc / 1024 / 1024),
 		GoRSSKB:      usage.GoRSSKB,
 		GoCPUPct:     usage.GoCPUPct,
-		WrapProcs:    usage.WrapProcs,
-		WrapRSSKB:    usage.WrapRSSKB,
-		WrapCPUPct:   usage.WrapCPUPct,
 	})
 	log.Print(usage.logLine())
 
@@ -334,8 +331,8 @@ func main() {
 	cfg.publishedUpdates = prepareClientUpdates(&cfg)
 	s.clientUpdates = cfg.publishedUpdates
 	cfg.publishedServerUpdates = prepareServerUpdates(&cfg)
-	// The wrapper is the shared-hosting front. One Python process often
-	// serves one request, so this process must not hold a peer-event read.
+	// A proxy token means this process is reached only through a local front.
+	// Hangup from that front must not stop the server.
 	s.proxyFront = cfg.ProxyToken != ""
 	s.maxClients = cfg.MaxClients
 	if s.maxClients <= 0 {
@@ -501,9 +498,8 @@ func main() {
 	defer signal.Stop(sigCh)
 	go func() {
 		for sig := range sigCh {
-			// Behind the shared-hosting proxy, hangup must not stop the server.
-			// The default action ends the process with no log line, and the
-			// wrapper then starts a replacement about every twenty seconds.
+			// Behind a local reverse proxy, hangup must not stop the server.
+			// SIGTERM and the interrupt still shut it down.
 			if proxyHangupIgnored(s.proxyFront, sig) {
 				log.Printf("ignoring %v", sig)
 				continue
@@ -517,7 +513,6 @@ func main() {
 	}()
 
 	log.Printf("f2f server on %s (mod=%s, db=%s)", cfg.Listen, s.modLevel, cfg.DB)
-	// Parent 1 means the wrapper detached this process from Passenger.
 	log.Printf("f2f server pid=%d parent=%d version=%s", os.Getpid(), os.Getppid(), version.Current())
 	serveErr := httpServer.Serve(ln)
 	if adminCleanup != nil {

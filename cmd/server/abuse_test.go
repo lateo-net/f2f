@@ -627,7 +627,7 @@ func TestStartupConfigIsLogged(t *testing.T) {
 	got := buf.String()
 	for _, want := range []string{
 		"[config] listen :8080",
-		"[config] peer events 20s",
+		"[config] peer events 16s",
 		"[config] database f2f.db",
 		"[config] metrics f2f.db.metrics",
 		"[config] metrics interval 16 min",

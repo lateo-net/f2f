@@ -46,8 +46,7 @@ type adminPeerRow struct {
 // configuration (or with the database when no config file is supplied).
 func adminInfoPath(controlPath string) string { return controlPath + ".admin" }
 
-// reloadMarkerPath returns the marker that tells the WSGI wrapper a graceful
-// reload is in progress and that it must not start a competing backend.
+// reloadMarkerPath returns the marker that records a graceful reload in progress.
 func reloadMarkerPath(controlPath string) string { return controlPath + ".reload" }
 
 // createReloadMarker atomically marks a reload in progress. An existing marker

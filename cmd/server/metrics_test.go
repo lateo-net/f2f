@@ -13,7 +13,7 @@ import (
 	"f2f/internal/storage"
 )
 
-// TestProxyHangupIsIgnored checks that shared hosting keeps the server alive on SIGHUP.
+// TestProxyHangupIsIgnored checks that a local reverse proxy keeps the server alive on SIGHUP.
 func TestProxyHangupIsIgnored(t *testing.T) {
 	if !proxyHangupIgnored(true, syscall.SIGHUP) {
 		t.Fatal("proxy hangup should be ignored")
@@ -138,13 +138,13 @@ func TestMetricsReportPrintsTheFourWindows(t *testing.T) {
 	now := time.Now()
 	metrics.Record(storage.Sample{
 		TS: now.Add(-30 * time.Minute).Unix(), Communities: 1, Peers: 2,
-		GoRSSKB: 4096, GoCPUPct: 3, WrapProcs: 1, WrapRSSKB: 2048, WrapCPUPct: 1,
+		GoRSSKB: 4096, GoCPUPct: 3,
 	})
 	text, err := formatMetricsReport(metrics, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Dernière heure", "Dernières 24 heures", "Dernière semaine", "Dernier mois", "RSS serveur", "RSS wrapper"} {
+	for _, want := range []string{"Dernière heure", "Dernières 24 heures", "Dernière semaine", "Dernier mois", "RSS serveur"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in %s", want, text)
 		}

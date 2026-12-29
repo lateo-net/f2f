@@ -65,7 +65,7 @@ Les variables d’environnement (surchargent le fichier) :
 - `F2F_CONFIG` — chemin du fichier JSON
 - `F2F_LISTEN`
 - `F2F_DB`
-- `F2F_PROXY_TOKEN` — jeton du wrapper WSGI. Vide : les en-têtes d’adresse visiteur sont ignorés
+- `F2F_PROXY_TOKEN` — jeton du reverse proxy local. Vide : les en-têtes d’adresse visiteur sont ignorés
 - `F2F_MOD` (off|warn|censor|ban)
 - `F2F_MOD_PROMPT` — prompt de politique personnalisé
 - `F2F_BLOCKLIST`

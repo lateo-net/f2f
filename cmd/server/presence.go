@@ -420,21 +420,10 @@ func peerEventsSince(c *Community, since int64) (events []peerEvent, reset bool)
 // peerEventHold is how long a dedicated server keeps GET /v1/peer-events open.
 const peerEventHold = 16 * time.Second
 
-// peerEventWait is how long this server keeps a peer-event read open.
-// Behind the shared-hosting proxy the reply is immediate: one Python
-// process often serves one request, and a 20-second wait hides presence.
-func (s *Server) peerEventWait() time.Duration {
-	if s.proxyFront {
-		return 0
-	}
-	return peerEventHold
-}
-
 // peerEventsHold reports whether /v1/info should tell clients to long-poll.
-// A missing flag on an older server is treated as false by the client, so
-// that client leaves the worker free until this process is replaced.
+// A missing flag on an older server is treated as false by the client.
 func (s *Server) peerEventsHold() bool {
-	return s.peerEventWait() > 0
+	return true
 }
 
 // writePeerEvents sends the events after since, or an empty page.
@@ -446,9 +435,8 @@ func writePeerEvents(w http.ResponseWriter, events []peerEvent, seq int64, reset
 	json.NewEncoder(w).Encode(map[string]any{"events": events, "seq": seq, "reset": reset})
 }
 
-// handlePeerEvents is a long poll on a dedicated server. It returns as soon
-// as a peer joins, leaves, or changes name or endpoint, and after 16 seconds
-// if nothing changed. Behind the shared-hosting proxy it returns at once.
+// handlePeerEvents is a long poll. It returns as soon as a peer joins, leaves,
+// or changes name or endpoint, and after 16 seconds if nothing changed.
 func (s *Server) handlePeerEvents(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -484,13 +472,6 @@ func (s *Server) handlePeerEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// An older client polls again as soon as the reply arrives. On one
-	// worker that tight loop would hide presence, so the second read
-	// inside two seconds is refused and that client waits.
-	if s.proxyFront && !s.allowPeerEvents(peerID+"|"+cid) {
-		http.Error(w, "rate limit", http.StatusTooManyRequests)
-		return
-	}
 
 	since := int64(0)
 	if rawSince := q.Get("since"); rawSince != "" {
@@ -502,22 +483,7 @@ func (s *Server) handlePeerEvents(w http.ResponseWriter, r *http.Request) {
 		since = parsed
 	}
 
-	wait := s.peerEventWait()
-	if wait <= 0 {
-		c.mu.Lock()
-		if reason, status := s.admissionErrorLocked(c, peerID, time.Now().Unix()); status != 0 {
-			c.mu.Unlock()
-			http.Error(w, reason, status)
-			return
-		}
-		events, reset := peerEventsSince(c, since)
-		seq := c.peerSeq
-		c.mu.Unlock()
-		writePeerEvents(w, events, seq, reset)
-		return
-	}
-
-	deadline := time.NewTimer(wait)
+	deadline := time.NewTimer(peerEventHold)
 	defer deadline.Stop()
 	for {
 		c.mu.Lock()

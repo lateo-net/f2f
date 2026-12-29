@@ -36,8 +36,7 @@ Légende :
 - [x] Commandes admin locales (`ls`, `ps`, `rm`, `stop`, `reload`, `help`) avec endpoint loopback authentifié
 - [x] Mise à jour du serveur : manifeste signé, `update check`, `update apply` et `update rollback`, sans redémarrage automatique
 - [x] Synchronisation du JSON serveur : ajout des paramètres manquants, clés disparues conservées et journalisées
-- [x] Mise à jour du serveur en hébergement mutualisé : même `-config` que le wrapper, arrêt admin, sauvegarde de la base, `apply`, puis redémarrage par la visite suivante ou le cron
-- [x] Procédure de mise à jour validée en hébergement mutualisé : `update check`, arrêt du wrapper (arrête `f2f-server`), `update apply`, sauvegarde SQLite manuelle, redémarrage du wrapper
+- [x] Verrous de reload et arrêt gracieux
 - [x] `community_items` paramétrable par l’admin (JSON et environnement), avec routes, onglets et compteurs conditionnels
 - [x] Plateformes du serveur documentées : Linux
 - [x] Logs à la réception d’un index, à la connexion d’un client et aux changements de présence
@@ -47,17 +46,6 @@ Légende :
 - [x] Bot avec endpoint compatible Ollama, local ou distant — assistance standard et experte, disponibilité du modèle vérifiée, délais bornés et reprise après indisponibilité.
 - [x] Templates UI globaux — sanitization, validation ZIP, CSS appliqué. Optionnel.
 - [x] **Mise à jour des clients pilotée par l’admin du serveur** : `client_updates` dans le JSON et les variables `F2F_CLIENT_UPDATE_*`, valeurs par défaut sûres, politique publiée par `GET /v1/info`.
-
-#### Wrapper WSGI
-- [x] Redémarrages pour jeton : réinitialisation après une sonde réussie, y compris après un redémarrage réussi.
-- [x] Corps de requête : cadrage ambigu refusé et lectures incomplètes détectées.
-- [x] Erreurs HTTP du backend : réponses gateway contrôlées.
-- [x] En-têtes internes : `X-F2F-Proxy` non exposé aux visiteurs.
-- [x] Configuration : instantané `Settings` réutilisé pour chaque requête.
-- [x] Verrous de reload et arrêt gracieux pour éviter les courses avec le wrapper
-- [x] Tests unitaires Python du wrapper (8 tests).
-- [x] Mise à jour du binaire documentée : même `-config` que le wrapper, `stop`, sauvegarde, `apply`, puis redémarrage par la visite suivante ou le cron.
-- [x] Mise à jour du binaire validée en hébergement mutualisé : `update check`, arrêt du wrapper, `update apply`, sauvegarde SQLite, redémarrage du wrapper.
 
 ### Client
 - [x] Daemon + tray + UI localhost:1337 (token)
@@ -102,7 +90,7 @@ Légende :
 - [x] Annonce de version, identification des versions custom/sales (non fiable mais mieux que rien) 
 - [x] Mise à jour des clients : canaux `dev`, `unstable` et `stable`, source forge ou personnalisée, politique imposée par l’administrateur
 - [x] Mise à jour du serveur Linux : binaires signés, commandes locales, sauvegarde de la base avant application
-- [x] Documentation de la mise à jour du serveur sur systemd et en hébergement mutualisé avec wrapper WSGI
+- [x] Documentation de la mise à jour du serveur sur systemd
 - [x] Synchronisation du JSON serveur : `config sync` ajoute les paramètres manquants
 
 ## À faire — Serveur
@@ -112,10 +100,6 @@ Légende :
 - [ ] Modèle décisionnel de l’endpoint compatible Ollama : accélérer les évaluations YES/NO existantes de la modération (`handleModerateText` / `GenerateShort`), sans changer leur politique ; définir l’intégration du tag réservé et mesurer le gain avant activation.
 - [ ] Envisager l'utilisation d'un modèle type Guard/Guardian dédié à la modération (ex : `granite3-guardian:2b`) : intégration, évaluation et calibrage avant activation. On pourrait ajouter un champ `ollama_guard_model` pour cette configuration.
 
-### Wrapper WSGI
-
-- [x] **Hébergement mutualisé archivé** : la preuve de concept fonctionne, mais elle n’est pas applicable. L’exécution de `f2f-server` n’est pas conforme aux conditions générales de vente de la plupart des fournisseurs d’hébergement mutualisé. Il n’y aura plus de travail dessus. Le texte annoté est dans `docs/archives/SHARED-HOSTING.md`.
-
 ## À faire — Validations transverses
 
 - [~] **Validation navigateur de la description** : formulaire, persistance et propagation HTTP validés ; affichage dans les cartes de pairs à valider dans un navigateur.
@@ -123,7 +107,7 @@ Légende :
 - [~] **Validation de bout en bout du `rm` d’une communauté active** : hors `--force`, `stop` et `reload` restent à tester. Les tests automatisés couvrent déjà `--force` et l’isolation avec deux communautés.
 
 - [~] **Index après une mise à jour ou un merge** : les passes incomplètes et en pause sont bloquées par les tests ; le scénario de mise à jour/fusion et les messages associés restent à investiguer.
-- [x] **Présence et `peer-events`** : renouvellement avant le TTL, indicateur `/v1/info`, réponse immédiate en hébergement mutualisé et reset de curseur couverts par les tests.
+- [x] **Présence et `peer-events`** : renouvellement avant le TTL, indicateur `/v1/info`, attente de 16 secondes et reset de curseur couverts par les tests.
 - [x] **Index** : le `POST /v1/index` signé aboutit à `index received` ; les snapshots incomplets ou en pause ne sont pas publiés.
 - [x] **Thèmes** : une lecture de liste en cours est réutilisée sans nouvelle requête concurrente.
 
@@ -171,3 +155,11 @@ Légende :
 - [?] Notifications tray plus riches (nouveau message, etc.)
 - [?] Internationaliser les messages d’erreur. Les textes de l’interface sont dans `fr_FR` / `en_US` ; les erreurs renvoyées par le client et le serveur restent en français en dur.
 - [?] Autres langues (après fr_FR / en_US)
+
+## Archivé
+
+- Hébergement mutualisé : preuve de concept fonctionnelle, mais non applicable. L’exécution de `f2f-server` n’est pas conforme aux conditions générales de vente de la plupart des fournisseurs d’hébergement mutualisé. Il n’y aura plus de travail dessus. Le texte annoté est dans `docs/archives/SHARED-HOSTING.md` ; les exemples sont dans `examples/archives/shared-hosting/`.
+- Mise à jour du serveur en hébergement mutualisé, y compris la procédure validée sur l’hôte.
+- Wrapper WSGI : redémarrages pour jeton, cadrage des corps, réponses gateway, instantané `Settings`, tests Python, documentation et validation de la mise à jour du binaire.
+- Réponse immédiate de `GET /v1/peer-events` derrière ce proxy, et limite d’une lecture toutes les 2 secondes.
+- Mesure du wrapper Python (`wrapper.pid`).

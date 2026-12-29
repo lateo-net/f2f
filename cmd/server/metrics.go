@@ -19,47 +19,28 @@ import (
 
 // processSample is one resource reading stored with the other metrics.
 type processSample struct {
-	GoPID      int
-	GoRSSKB    int
-	GoCPUPct   int
-	GoThreads  int
-	WrapProcs  int
-	WrapRSSKB  int
-	WrapCPUPct int
+	GoPID     int
+	GoRSSKB   int
+	GoCPUPct  int
+	GoThreads int
 }
 
-// sampleProcessUsage reads the Go server and the optional WSGI front, then
-// turns CPU ticks into a percent of one core since the previous sample.
+// sampleProcessUsage reads the Go server, then turns CPU ticks into a percent
+// of one core since the previous sample.
 func (s *Server) sampleProcessUsage() processSample {
 	now := time.Now()
 	self := readSelfUsage()
-	wrapCount, wrapRSS, wrapTicks, wrapOK := readWrapperUsage(s.dataDir)
 	out := processSample{
-		GoPID:      self.PID,
-		GoRSSKB:    -1,
-		GoCPUPct:   -1,
-		GoThreads:  -1,
-		WrapProcs:  -1,
-		WrapRSSKB:  -1,
-		WrapCPUPct: -1,
+		GoPID:     self.PID,
+		GoRSSKB:   -1,
+		GoCPUPct:  -1,
+		GoThreads: -1,
 	}
 	if self.OK {
 		out.GoRSSKB = int(self.RSSKB)
 		out.GoThreads = self.Threads
 		out.GoCPUPct = cpuPercent(s.prevGoTicks, self.CPUTicks, s.prevUsageAt, now)
 		s.prevGoTicks = self.CPUTicks
-	}
-	if wrapOK {
-		out.WrapProcs = wrapCount
-		if wrapCount == 0 {
-			out.WrapRSSKB = 0
-			out.WrapCPUPct = -1
-			s.prevWrapTicks = 0
-		} else {
-			out.WrapRSSKB = int(wrapRSS)
-			out.WrapCPUPct = cpuPercent(s.prevWrapTicks, wrapTicks, s.prevUsageAt, now)
-			s.prevWrapTicks = wrapTicks
-		}
 	}
 	s.prevUsageAt = now
 	return out
@@ -82,20 +63,10 @@ func cpuPercent(prevTicks, ticks int64, prevAt, now time.Time) int {
 	return int(float64(delta)/float64(clockTicks())/elapsed*100 + 0.5)
 }
 
-// logLine is the host-facing resource line. It names the Go server and the
-// Python wrapper separately so a shared host can tell the two apart.
+// logLine is the host-facing resource line for the Go server.
 func (p processSample) logLine() string {
-	server := fmt.Sprintf("server pid=%d rss_kb=%s cpu_pct=%s threads=%s",
+	return fmt.Sprintf("resources: server pid=%d rss_kb=%s cpu_pct=%s threads=%s",
 		p.GoPID, metricText(p.GoRSSKB), metricText(p.GoCPUPct), metricText(p.GoThreads))
-	wrapper := "wrapper none"
-	switch {
-	case p.WrapProcs < 0:
-		wrapper = "wrapper unavailable"
-	case p.WrapProcs > 0:
-		wrapper = fmt.Sprintf("wrapper procs=%d rss_kb=%s cpu_pct=%s",
-			p.WrapProcs, metricText(p.WrapRSSKB), metricText(p.WrapCPUPct))
-	}
-	return "resources: " + server + " | " + wrapper
 }
 
 // metricText prints a missing reading as a dash.
@@ -174,14 +145,9 @@ func metricsSummaryTable(samples []storage.Sample) string {
 		metricText(maxSample(samples, func(s storage.Sample) int { return s.GoRSSKB })),
 		metricText(avgSample(samples, func(s storage.Sample) int { return s.GoCPUPct })),
 		metricText(maxSample(samples, func(s storage.Sample) int { return s.GoCPUPct })),
-		metricText(maxSample(samples, func(s storage.Sample) int { return s.WrapProcs })),
-		metricText(avgSample(samples, func(s storage.Sample) int { return s.WrapRSSKB })),
-		metricText(maxSample(samples, func(s storage.Sample) int { return s.WrapRSSKB })),
-		metricText(avgSample(samples, func(s storage.Sample) int { return s.WrapCPUPct })),
-		metricText(maxSample(samples, func(s storage.Sample) int { return s.WrapCPUPct })),
 	}}
 	return markdown.Table(
-		[]string{"Échantillons", "Pairs max", "RSS serveur moy", "RSS serveur max", "CPU serveur moy", "CPU serveur max", "Wrapper max", "RSS wrapper moy", "RSS wrapper max", "CPU wrapper moy", "CPU wrapper max"},
+		[]string{"Échantillons", "Pairs max", "RSS serveur moy", "RSS serveur max", "CPU serveur moy", "CPU serveur max"},
 		rows,
 	)
 }
@@ -197,16 +163,13 @@ func metricsSampleTable(samples []storage.Sample) string {
 			strconv.Itoa(sample.AuthFailures),
 			metricText(sample.GoRSSKB),
 			metricText(sample.GoCPUPct),
-			metricText(sample.WrapProcs),
-			metricText(sample.WrapRSSKB),
-			metricText(sample.WrapCPUPct),
 		})
 	}
 	if len(rows) == 0 {
-		rows = append(rows, []string{"—", "—", "—", "—", "—", "—", "—", "—", "—"})
+		rows = append(rows, []string{"—", "—", "—", "—", "—", "—"})
 	}
 	return markdown.Table(
-		[]string{"Heure", "Communautés", "Pairs", "Échecs auth", "RSS serveur", "CPU serveur", "Wrapper", "RSS wrapper", "CPU wrapper"},
+		[]string{"Heure", "Communautés", "Pairs", "Échecs auth", "RSS serveur", "CPU serveur"},
 		rows,
 	)
 }

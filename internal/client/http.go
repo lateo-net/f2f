@@ -104,7 +104,7 @@ func RetryAfterDuration(header http.Header, now time.Time) (time.Duration, bool)
 }
 
 // serverHTTPTimeout is how long a short signed read waits for the server.
-// The public internet and shared hosting can take more than three seconds.
+// A distant server can take more than three seconds.
 const serverHTTPTimeout = 16 * time.Second
 
 // httpClient is a shared client with reasonable timeouts.
