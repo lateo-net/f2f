@@ -5,11 +5,12 @@ f2f-index.json
 /f2f-server
 *.part
 *.exe
+*.json.admin
+*.log
 .grok/
 .claude/
 .codex/
 .artifacts/
-*.json.admin
 *.tar.gz
 /walls/
 /downloads/
