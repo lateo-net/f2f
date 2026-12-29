@@ -36,7 +36,7 @@ The core (presence, chat, wall, files, moderation, blocklist, i18n) is considere
 
 The **distributed backup** feature is **experimental**: it can declare offers and requests, but does not yet replicate data.
 
-**Git update** is **experimental**. The button stays disabled. A checkbox, off by default, can only compare the declared repository with the local copy.
+Client **updates** follow the policy set by the server administrator. The automatic check and automatic install boxes stay off by default, unless the administrator sets them.
 
 The integration with a **local or remote Ollama-compatible endpoint** (bot) is **experimental** and optional. UI templates are optional.
 

@@ -278,6 +278,8 @@ func main() {
 		log.Printf("client ports: ignored %q", entry)
 	}
 	s.clientPorts = ranges
+	cfg.publishedUpdates = prepareClientUpdates(&cfg)
+	s.clientUpdates = cfg.publishedUpdates
 	// The wrapper is the shared-hosting front. One Python process often
 	// serves one request, so this process must not hold a peer-event read.
 	s.proxyFront = cfg.ProxyToken != ""

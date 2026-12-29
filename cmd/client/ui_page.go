@@ -552,15 +552,14 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
   <details class="dropdown" id="git-update" data-section="git">
     <summary><span data-t="git_title"></span> <button type="button" class="info" data-tip-key="git_help">i</button></summary>
     <div class="dropdown-body">
+      <p id="update-stale" class="help" hidden></p>
+      <p id="update-http" class="help" hidden></p>
+      <p><span data-t="update_source_label"></span><span id="update-source"></span></p>
+      <p><span data-t="update_channel_label"></span><span id="update-channel"></span><select id="update-channel-select" hidden><option value="stable" data-t="update_channel_stable"></option><option value="unstable" data-t="update_channel_unstable"></option><option value="dev" data-t="update_channel_dev"></option></select></p>
+      <p><span data-t="update_url_label"></span><code id="update-url"></code></p>
       <label><input type="checkbox" id="git-auto"> <span data-t="git_auto"></span> <button type="button" class="info" data-tip-key="git_auto_help">i</button></label>
       <label><input type="checkbox" id="git-auto-install" disabled> <span data-t="git_auto_install"></span> <button type="button" class="info" data-tip-key="git_auto_install_help">i</button></label>
       <p id="git-status" class="help"></p>
-      <p><span data-t="git_remote_label"></span> <button type="button" class="info" data-tip-key="git_remote_help">i</button></p>
-      <form id="form-git">
-        <input id="git-remote" name="remote" data-ph="git_remote_ph" value="https://github.com/lateo-net/f2f.git" style="width:min(100%,360px)">
-        <input id="git-branch" name="branch" data-ph="git_branch_ph" style="width:min(100%,160px)">
-        <button data-t="git_update"></button>
-      </form>
     </div>
   </details>
 </section>
@@ -2453,19 +2452,56 @@ function paintSettings() {
   if (nick && document.activeElement !== nick) nick.value = state.nickname || '';
   var description = document.getElementById('description');
   if (description && document.activeElement !== description && description.dataset.hold !== '1') description.value = state.description || '';
-  var gitRemote = document.getElementById('git-remote');
-  if (gitRemote && document.activeElement !== gitRemote) gitRemote.value = state.git_remote || '';
-  var gitBranch = document.getElementById('git-branch');
-  if (gitBranch && document.activeElement !== gitBranch) gitBranch.value = state.git_branch || '';
+  var updateSource = document.getElementById('update-source');
+  if (updateSource) {
+    if (state.update_source === 'custom') updateSource.textContent = T.update_source_custom || '';
+    else if (state.update_source === 'forge') updateSource.textContent = T.update_source_forge || '';
+    else updateSource.textContent = T.update_inactive || '';
+  }
+  var updateChannel = document.getElementById('update-channel');
+  var updateChannelSelect = document.getElementById('update-channel-select');
+  var channelKey = 'update_channel_' + (state.update_channel || '');
+  var channelText = T[channelKey] || state.update_channel || '';
+  if (updateChannel) {
+    updateChannel.hidden = !state.update_channel_locked;
+    updateChannel.textContent = state.update_channel_locked ? channelText : '';
+  }
+  if (updateChannelSelect) {
+    updateChannelSelect.hidden = !!state.update_channel_locked || !state.update_ready;
+    var devOpt = updateChannelSelect.querySelector('option[value="dev"]');
+    if (devOpt) devOpt.hidden = state.update_source === 'custom';
+    if (state.update_source === 'custom' && updateChannelSelect.value === 'dev') updateChannelSelect.value = 'stable';
+    if (updateChannelSelect.dataset.hold !== '1' && document.activeElement !== updateChannelSelect && state.update_channel) {
+      updateChannelSelect.value = state.update_channel;
+    }
+  }
+  var updateURL = document.getElementById('update-url');
+  if (updateURL) updateURL.textContent = state.update_url || (T.update_url_none || '');
+  var updateStale = document.getElementById('update-stale');
+  if (updateStale) {
+    updateStale.hidden = !state.update_stale;
+    updateStale.textContent = state.update_stale ? (T.update_stale || '') : '';
+  }
+  var updateHTTP = document.getElementById('update-http');
+  if (updateHTTP) {
+    updateHTTP.hidden = !state.update_http_warn;
+    updateHTTP.textContent = state.update_http_warn ? (T.update_http_warn || '') : '';
+  }
   var gitAuto = document.getElementById('git-auto');
-  if (gitAuto && document.activeElement !== gitAuto) gitAuto.checked = !!state.git_auto_check;
+  if (gitAuto && document.activeElement !== gitAuto) {
+    gitAuto.checked = !!state.git_auto_check;
+    gitAuto.disabled = !!state.update_check_locked;
+  }
   var gitInstall = document.getElementById('git-auto-install');
   if (gitInstall && document.activeElement !== gitInstall) {
     gitInstall.checked = !!state.git_auto_install && !!state.git_auto_check;
-    gitInstall.disabled = !state.git_auto_check;
+    gitInstall.disabled = !state.git_auto_check || !!state.update_install_locked;
   }
   var gitNote = document.getElementById('git-status');
-  if (gitNote) gitNote.textContent = state.git_check || '';
+  if (gitNote) {
+    var note = state.git_check || '';
+    gitNote.textContent = note ? ((T.update_status_label || '') + note) : '';
+  }
   var dlCurrent = document.getElementById('dl-current');
   if (dlCurrent) dlCurrent.textContent = state.download_dir || '';
   var dlShare = document.getElementById('dl-share');
@@ -3200,12 +3236,18 @@ document.getElementById('git-auto-install').addEventListener('change', function 
   }
   postJSON('/git-auto', {install: box.checked}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { box.checked = !box.checked; notice(e.message); });
 });
-document.getElementById('form-git').addEventListener('submit', function (ev) {
-  ev.preventDefault();
-  postJSON('/git-update', {remote: document.getElementById('git-remote').value, branch: document.getElementById('git-branch').value}).then(function () {
+document.getElementById('update-channel-select').addEventListener('change', function () {
+  var sel = this;
+  sel.dataset.hold = '1';
+  postJSON('/update-channel', {channel: sel.value}).then(function () {
+    sel.dataset.hold = '';
     notice(T.saved, 'ok');
     tick();
-  }).catch(function (e) { notice(e.message); });
+  }).catch(function (e) {
+    sel.dataset.hold = '';
+    notice(e.message);
+    tick();
+  });
 });
 function field(form, name) { return form.elements.namedItem(name).value; }
 document.getElementById('lang').addEventListener('change', function () {

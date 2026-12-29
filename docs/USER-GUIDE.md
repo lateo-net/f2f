@@ -219,11 +219,17 @@ Dans **Paramètres**, chaque communauté a un bouton **Quitter**. Le client pré
 
 La zone correspondante dans **Paramètres** est inactive. Aucun quota ni fichier n’est transmis ; la réplication n’est pas encore implémentée.
 
-## Mise à jour Git (expérimental)
+## Mise à jour
 
-Dans **Paramètres**, **Enregistrer** garde l’adresse du dépôt et la branche. Seules les adresses `https` sont acceptées. La case **Vérifier automatiquement**, décochée par défaut, compare ce dépôt à la copie locale au plus toutes les six heures. Elle peut télécharger les objets git manquants pour afficher l’écart, sans fusionner.
+Dans **Paramètres**, **Mise à jour** montre la source et l’adresse fixées par l’administrateur du serveur. Tu ne peux pas les changer. La source est **Forge** ou **Personnalisée**. Les canaux sont `stable`, `unstable` et, seulement pour une forge, `dev`. Si l’administrateur n’a pas défini le canal, tu peux le choisir. S’il l’a défini, le canal reste verrouillé.
 
-**Installer automatiquement** n’est disponible que si la vérification automatique est cochée. Après un changement du résultat de cette vérification, et seulement si la copie locale est en retard sans être en avance, le client récupère la branche déclarée dans les 24 heures, en avance rapide seulement. Un dossier modifié ou un historique divergent reste en place. Ensuite, redémarre le client. Tu peux aussi remplacer le binaire toi-même.
+Si le serveur est sur Internet et que l’administrateur n’a rien paramétré, le client utilise la source publique GitHub. Le canal par défaut est `stable` tant que tu n’en as pas choisi un autre. Si le serveur est en LAN, le client n’utilise une source que lorsque l’administrateur l’a fournie. Le réseau local du client ne change pas ce choix.
+
+La case **Vérifier automatiquement**, décochée par défaut, compare cette source au plus toutes les huit heures. **Installer automatiquement** n’est disponible que si la vérification automatique est cochée. Si l’administrateur a fixé une case, elle reste verrouillée.
+
+Le canal `dev` avance le dépôt git en avance rapide seulement. Un dossier modifié ou un historique divergent reste en place. Les canaux `unstable` et `stable` téléchargent un manifeste signé, puis le binaire de ta plateforme si l’empreinte correspond. Le client en cours n’est pas arrêté. Une copie `.prev` est gardée quand le remplacement est possible. Ensuite, redémarre le client.
+
+Une adresse en `http` affiche un avertissement. La signature et l’empreinte restent vérifiées. Si le serveur ne répond pas, le client garde la dernière politique connue pour cette adresse. Un changement de serveur oublie cette politique.
 
 ## Mode fallback
 

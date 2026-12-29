@@ -108,6 +108,10 @@ La configuration est relue au démarrage. Après une modification, redémarre le
 | `F2F_PROXY_TOKEN` | Jeton du wrapper d’hébergement mutualisé. Vide : aucun en-tête d’adresse visiteur n’est lu. Le jeton n’est pas journalisé |
 | `F2F_AUTO_BLUETACK` | `1` ou `true` pour activer Level1 |
 | `F2F_ALLOW_LOOPBACK` | `true` pour autoriser les sources IPv4 loopback (`127.0.0.0/8`) pour un test local direct ; `false` par défaut |
+| `F2F_CLIENT_UPDATES` | `false` pour couper les mises à jour des clients |
+| `F2F_CLIENT_UPDATE_SOURCE` | `forge` ou `custom` |
+| `F2F_CLIENT_UPDATE_CHANNEL` | `stable`, `unstable` ou `dev`. Une valeur présente verrouille le canal |
+| `F2F_CLIENT_UPDATE_URL` | Adresse imposée de la forge ou de la source personnalisée |
 | `OLLAMA_URL` | URL de l’endpoint compatible Ollama, local ou distant (vide = bot sans LLM) |
 | `OLLAMA_MODEL` | Modèle de l’endpoint compatible Ollama |
 | `OLLAMA_EXPERT_MODEL` | Modèle expert optionnel, proposé aux membres dans le chat privé du bot |
@@ -156,6 +160,34 @@ Par défaut, chaque client choisit son port pair-à-pair. `listen_addr` vaut `0.
 - Le port `1337` de l’interface locale reste inchangé.
 - Ces ports doivent être joignables sur les machines clientes lorsque les pairs ne sont pas sur le même réseau. Les ports inférieurs ou égaux à 1024 sont impossibles à attribuer ; le minimum accepté est 1025.
 - Le journal de démarrage indique `[config] client ports any`, ou la liste fusionnée.
+
+### Mise à jour des clients
+
+Le serveur publie seulement la politique. Il ne sert pas les binaires, et les pairs ne les distribuent pas.
+
+```json
+"client_updates": {
+  "enabled": true,
+  "source": "forge",
+  "forge": "github",
+  "url": "https://github.com/lateo-net/f2f",
+  "allow_http": false
+}
+```
+
+- « En LAN » désigne le serveur de communauté, pas le client. Un serveur Internet (`allow_private` faux) suppose que le client a accès à Internet.
+- Sans objet `client_updates`, un serveur Internet utilise la forge GitHub et `https://github.com/lateo-net/f2f`. Le canal reste libre. Le client peut donc se mettre à jour depuis cette source publique tant que l’administrateur n’a rien paramétré.
+- Sur un serveur en LAN (`allow_private`), la forge par défaut est ForgeJo et l’URL reste vide. Les mises à jour restent inactives tant que l’administrateur n’a pas fourni l’adresse. Le client ne choisit pas une source publique d’après son propre réseau.
+- `source` vaut `forge` ou `custom`. Les deux sources ne sont jamais interrogées ensemble.
+- `channel` omis laisse le client choisir `stable`, `unstable` ou `dev`. Tant que l’utilisateur n’a rien choisi, le client utilise `stable`. Une valeur présente impose ce canal et le verrouille. `dev` demande la source `forge` et lit le dépôt git. `unstable` et `stable` lisent un manifeste signé.
+- `custom` accepte un dépôt brut, par exemple Nexus, ou un simple serveur web. L’adresse doit être privée ou LAN, y compris la boucle locale, le lien-local, l’unique-local IPv6 et un préfixe déjà présent sur la machine.
+- `http` est accepté seulement avec `"allow_http": true`. Le client affiche alors un avertissement. La signature et l’empreinte restent exigées.
+- `auto_check` et `auto_install` omis laissent le choix à l’utilisateur, décoché par défaut. `true` ou `false` imposent la case et la verrouillent. `"auto_install": true` demande `"auto_check": true`.
+- `"enabled": false` coupe les mises à jour.
+- Une politique invalide est journalisée, les mises à jour sont coupées, et le serveur démarre quand même.
+- `GET /v1/info` publie `client_updates`. Le client garde la dernière politique valide si le serveur ne répond plus, pour la même adresse. Un changement de serveur oublie cette politique.
+
+Les variables d’environnement correspondantes sont `F2F_CLIENT_UPDATES`, `F2F_CLIENT_UPDATE_SOURCE`, `F2F_CLIENT_UPDATE_CHANNEL`, `F2F_CLIENT_UPDATE_FORGE`, `F2F_CLIENT_UPDATE_URL`, `F2F_CLIENT_UPDATE_BRANCH`, `F2F_CLIENT_UPDATE_ALLOW_HTTP`, `F2F_CLIENT_UPDATE_AUTO_CHECK` et `F2F_CLIENT_UPDATE_AUTO_INSTALL`. Le journal de démarrage écrit `[config] client updates ...`.
 
 La configuration est relue au démarrage. Après une modification, redémarre le serveur puis le client.
 

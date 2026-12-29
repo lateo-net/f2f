@@ -637,6 +637,7 @@ func TestStartupConfigIsLogged(t *testing.T) {
 		"[config] extra blocklists 1",
 		"[config] bluetack level1 off",
 		"[config] terms none",
+		"[config] client updates on source forge channel free forge forgejo url none check free install free https",
 		"[config] ollama not configured",
 	} {
 		if !strings.Contains(got, want) {

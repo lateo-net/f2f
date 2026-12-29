@@ -413,23 +413,30 @@ func TestGitCheckChangeSchedulesInstall(t *testing.T) {
 	}
 }
 
-// TestGitSettingsFormSavesOnly checks the settings markup: save, and install under check.
+// TestGitSettingsFormSavesOnly checks the read-only update markup and install under check.
 func TestGitSettingsFormSavesOnly(t *testing.T) {
 	for _, needle := range []string{
 		`id="git-auto-install"`,
 		`data-t="git_auto_install"`,
-		`data-t="git_update"`,
-		`id="form-git"`,
+		`data-t="git_title"`,
+		`id="update-source"`,
+		`id="update-channel"`,
+		`id="update-channel-select"`,
+		`/update-channel`,
+		`id="update-url"`,
+		`id="update-http"`,
+		`id="update-stale"`,
+		`data-t="update_source_label"`,
+		`data-t="update_channel_label"`,
+		`data-t="update_url_label"`,
+		`T.update_status_label`,
 	} {
 		if !strings.Contains(homePage, needle) {
 			t.Fatalf("missing %s", needle)
 		}
 	}
-	if strings.Contains(homePage, `id="git-remote" name="remote" data-ph="git_remote_ph" value="https://github.com/lateo-net/f2f.git" disabled`) {
-		t.Fatal("the repository field should be editable")
-	}
-	if strings.Contains(homePage, `<button disabled data-t="git_update">`) {
-		t.Fatal("the save button should be enabled")
+	if strings.Contains(homePage, `id="form-git"`) || strings.Contains(homePage, `id="git-remote"`) {
+		t.Fatal("the repository form should stay out of the settings")
 	}
 	check := strings.Index(homePage, `id="git-auto"`)
 	install := strings.Index(homePage, `id="git-auto-install"`)

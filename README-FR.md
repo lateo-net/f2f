@@ -36,7 +36,7 @@ Le cœur fonctionnel (présence, chat, mur, fichiers, modération, blocklist, i1
 
 La fonctionnalité **backup distribué** est **expérimentale** : elle permet de déclarer des offres et des demandes, mais ne réplique pas encore les données.
 
-La **mise à jour Git** est **expérimentale**. Le bouton reste désactivé. Une case, décochée par défaut, peut seulement comparer le dépôt déclaré à la copie locale.
+La **mise à jour** des clients suit la politique de l’administrateur du serveur. Les cases de vérification et d’installation automatiques restent décochées par défaut, sauf si l’administrateur les fixe.
 
 L’intégration d’un **endpoint compatible Ollama** (bot, local ou distant) est **expérimentale** et optionnelle. Les templates d’interface sont optionnels.
 

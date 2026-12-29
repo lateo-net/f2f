@@ -42,6 +42,7 @@ Légende :
 - [x] En complément de la logique de blocklist, ajouter une logique de whitelist IP configurable côté serveur
 - [x] Bot avec endpoint compatible Ollama, local ou distant — assistance standard et experte, disponibilité du modèle vérifiée, délais bornés et reprise après indisponibilité.
 - [x] Templates UI globaux — sanitization, validation ZIP, CSS appliqué. Optionnel.
+- [x] **Mise à jour des clients pilotée par l’admin du serveur** : `client_updates` dans le JSON et les variables `F2F_CLIENT_UPDATE_*`, valeurs par défaut sûres, politique publiée par `GET /v1/info`.
 
 #### Wrapper WSGI
 - [x] Redémarrages pour jeton : réinitialisation après une sonde réussie, y compris après un redémarrage réussi.
@@ -87,17 +88,16 @@ Légende :
 
 ### Commun
 - [x] Protocole Ed25519 + AES-GCM
-- [x] Tests automatisés (protocol, blocklist) + workflow ForgeJo
+- [x] Tests automatisés (protocol, blocklist) + workflows ForgeJo et GitHub
 - [x] Builds : linux (amd64/arm64), windows (client amd64 ; serveur seulement compilé, sans support ni tests), freebsd (amd64/arm64)
 - [x] Docstrings sur les fonctions principales
 - [x] Documentation (README, docs/, examples/)
 - [x] Licence YOLO
 - [x] Annonce de version, identification des versions custom/sales (non fiable mais mieux que rien) 
-- [x] Mise à jour Git (expérimentale) : vérification et installation automatiques optionnelles
+- [x] Mise à jour des clients : canaux `dev`, `unstable` et `stable`, source forge ou personnalisée, politique imposée par l’administrateur
 
 ## À faire — Serveur
 
-- [ ] **Mise à jour des clients pilotée par l’admin du serveur** : permettre à l’admin de configurer, limiter ou désactiver les mises à jour automatiques des clients via la configuration serveur (JSON et/ou variables d’environnement), avec des valeurs par défaut sûres et une traçabilité des changements.
 - [?] **Connecteur PostgreSQL (serveur)** : préparer un connecteur PostgreSQL pour les grosses instances, avec un grand nombre de communautés et de contenu. L’endpoint du SGBDR serait configurable par l’admin (JSON et/ou variable d’environnement). Prévoir aussi un mécanisme d’ingestion/migration des données SQLite vers PostgreSQL (commande admin ou mécanisme dédié), avec validation, traçabilité et absence de perte de données.
 - [ ] Script d'assistance à la configuration
 - [ ] Modèle décisionnel de l’endpoint compatible Ollama : accélérer les évaluations YES/NO existantes de la modération (`handleModerateText` / `GenerateShort`), sans changer leur politique ; définir l’intégration du tag réservé et mesurer le gain avant activation.

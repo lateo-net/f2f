@@ -75,6 +75,7 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		"client_ports":     s.clientPorts.Pairs(),
 		"themes_rev":       s.themeCatalogRev(),
 		"peer_events_hold": s.peerEventsHold(),
+		"client_updates":   s.publishedClientUpdates(),
 	}
 	q := r.URL.Query()
 	authFields := []string{"community_id", "peer_id", "timestamp", "signature", "public_key", "community_signature"}

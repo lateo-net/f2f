@@ -17,6 +17,7 @@ import (
 	"f2f/internal/client"
 	"f2f/internal/i18n"
 	"f2f/internal/imageutil"
+	"f2f/internal/update"
 )
 
 // probeServer records whether the configured server answers /v1/info.
@@ -49,16 +50,17 @@ func (c *Client) probeServer() {
 		}
 		if ok {
 			var info struct {
-				ReviewReported bool    `json:"review_reported"`
-				Ollama         bool    `json:"ollama"`
-				OllamaUp       bool    `json:"ollama_up"`
-				OllamaExpert   bool    `json:"ollama_expert"`
-				TermsSHA256    string  `json:"terms_sha256"`
-				FilterWords    *bool   `json:"filter_words"`
-				ClientPorts    [][]int `json:"client_ports"`
-				ThemesRev      string  `json:"themes_rev"`
-				PeerEventsHold bool    `json:"peer_events_hold"`
-				CommunityItems *bool   `json:"community_items"`
+				ReviewReported bool            `json:"review_reported"`
+				Ollama         bool            `json:"ollama"`
+				OllamaUp       bool            `json:"ollama_up"`
+				OllamaExpert   bool            `json:"ollama_expert"`
+				TermsSHA256    string          `json:"terms_sha256"`
+				FilterWords    *bool           `json:"filter_words"`
+				ClientPorts    [][]int         `json:"client_ports"`
+				ThemesRev      string          `json:"themes_rev"`
+				PeerEventsHold bool            `json:"peer_events_hold"`
+				CommunityItems *bool           `json:"community_items"`
+				ClientUpdates  json.RawMessage `json:"client_updates"`
 			}
 			decodeErr := json.Unmarshal(infoResult.body, &info)
 			review = info.ReviewReported
@@ -82,6 +84,7 @@ func (c *Client) probeServer() {
 				c.noteClientPorts(info.ClientPorts)
 				c.noteThemeRevForConfig(info.ThemesRev, raw, themeGeneration)
 				c.notePeerEventsHold(info.PeerEventsHold)
+				c.noteUpdatePolicy(raw, info.ClientUpdates)
 			}
 			latency = time.Since(started)
 			c.noteTerms(raw, info.TermsSHA256)
@@ -122,6 +125,13 @@ func (c *Client) probeServer() {
 	}
 	if ok && wasChecked && !wasOK {
 		go c.rejoinAfterServerReturn()
+	}
+	if !ok {
+		c.mu.Lock()
+		if c.updatePolicyOK {
+			c.updatePolicyStale = true
+		}
+		c.mu.Unlock()
 	}
 }
 
@@ -323,7 +333,7 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{
+	state := map[string]any{
 		"server_url":              c.config.ServerURL,
 		"server_ok":               c.serverOK,
 		"server_http_status":      c.serverHTTPStatus,
@@ -352,12 +362,8 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"template_id":             c.config.TemplateID,
 		"template_stamp":          stamp,
 		"ui_instance":             c.uiInstanceID,
-		"git_remote":              c.config.GitRemote,
-		"git_branch":              c.config.GitBranch,
 		"download_dir":            c.config.DownloadDir,
 		"share_downloads":         c.config.ShareDownloads,
-		"git_auto_check":          c.config.GitAutoCheck,
-		"git_auto_install":        c.config.GitAutoInstall,
 		"persist_chat_outbox":     c.config.PersistChatOutbox,
 		"git_check":               c.gitCheckNote,
 		"max_downloads":           transferSlots(c.config.MaxDownloads, defaultMaxDownloads),
@@ -387,7 +393,11 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"terms_text":              c.termsText,
 		"terms_pending":           c.termsPending(),
 		"reports":                 c.reportState(),
-	})
+	}
+	for key, value := range c.updateUIStateLocked() {
+		state[key] = value
+	}
+	json.NewEncoder(w).Encode(state)
 }
 
 type browseEntry struct {
@@ -483,16 +493,24 @@ func (c *Client) handleSetServer(w http.ResponseWriter, r *http.Request) {
 	defer c.templateServerMu.Unlock()
 	c.mu.Lock()
 	server := strings.TrimRight(strings.TrimSpace(req.URL), "/")
-	if c.config.ServerURL != server {
+	changed := c.config.ServerURL != server
+	if changed {
 		c.config.ServerURL = server
 		c.configGeneration++
 		c.resetThemeForServerLocked()
 		c.invalidateServerStateLocked()
+		c.updatePolicy = update.Policy{}
+		c.updatePolicyOK = false
+		c.updatePolicyStale = false
+		c.updatePolicyServer = ""
 	}
 	c.mu.Unlock()
 	if err := c.saveConfig(); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	if changed {
+		_ = os.Remove(statePath(updatePolicyFile))
 	}
 	go c.probeServer()
 	w.WriteHeader(http.StatusNoContent)
@@ -858,6 +876,8 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 		c.handleGitUpdate(w, r)
 	case "/git-auto":
 		c.handleGitAuto(w, r)
+	case "/update-channel":
+		c.handleUpdateChannel(w, r)
 	case "/backup-offer":
 		c.handleBackupOffer(w, r)
 	case "/backup-request":

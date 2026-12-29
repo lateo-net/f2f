@@ -23,5 +23,11 @@
   "blocklists": [],
   "ip_whitelist": [],
   "client_ports": [],
-  "proxy_token": "REPLACE_WITH_A_LONG_RANDOM_SECRET"
+  "proxy_token": "REPLACE_WITH_A_LONG_RANDOM_SECRET",
+  "client_updates": {
+    "enabled": true,
+    "source": "forge",
+    "forge": "github",
+    "url": "https://github.com/lateo-net/f2f"
+  }
 }

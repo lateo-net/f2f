@@ -55,6 +55,7 @@ Principaux champs :
 - `blocklists` : URLs HTTPS supplémentaires (optionnel) ; redirections refusées, taille bornée
 - `ip_whitelist` : plages CIDR IPv4/IPv6 autorisées uniquement ; vide ou absent désactive la restriction
 - `client_ports` : ports pair-à-pair que les clients peuvent annoncer. Vide ou absent : tous les ports autorisés (1025–65535). Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#ports-des-clients)
+- `client_updates` : politique de mise à jour imposée aux clients. Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#mise-à-jour-des-clients)
 
 L’endpoint compatible Ollama n’a pas besoin d’être sur la même machine que f2f-server : il peut être un proxy, un load-balancer ou un service LLM distant. Le serveur appelle l’URL configurée ; les compteurs, la file et les informations GPU proviennent de cet endpoint, pas nécessairement de la machine f2f.
 

@@ -17,6 +17,7 @@ import (
 	"f2f/internal/bot"
 	"f2f/internal/protocol"
 	"f2f/internal/storage"
+	"f2f/internal/update"
 	"golang.org/x/time/rate"
 )
 
@@ -125,6 +126,7 @@ type Server struct {
 	terms                  string              // public terms text; empty means none. Set once at startup.
 	termsHash              string              // hex SHA-256 of terms; empty when terms is empty
 	clientPorts            protocol.PortRanges // empty: clients may advertise any peer port
+	clientUpdates          update.Policy       // imposed client update policy, published by /v1/info
 	dataDir                string              // volume checked by /status; no path is shown to members
 	blockFails             int                 // configured blocklists that failed to load
 	wallFetches            map[string]*wallFetch

@@ -11,6 +11,7 @@ import (
 	"f2f/internal/files"
 	"f2f/internal/protocol"
 	"f2f/internal/session"
+	"f2f/internal/update"
 
 	"golang.org/x/time/rate"
 )
@@ -79,6 +80,7 @@ type Config struct {
 	GitBranch         string            `json:"git_branch,omitempty"`
 	GitAutoCheck      bool              `json:"git_auto_check,omitempty"`
 	GitAutoInstall    bool              `json:"git_auto_install,omitempty"`
+	UpdateChannel     string            `json:"update_channel,omitempty"` // canal choisi seulement si l'administrateur l'a laissé libre
 	PersistChatOutbox bool              `json:"persist_chat_outbox,omitempty"`
 	MaxDownloads      int               `json:"max_downloads,omitempty"`  // 0 means defaultMaxDownloads
 	MaxUploads        int               `json:"max_uploads,omitempty"`    // 0 means defaultMaxUploads
@@ -275,6 +277,10 @@ type Client struct {
 	termsHash                  string // hex SHA-256 from the last /v1/info that also returned a matching text
 	termsText                  string // public terms for termsHash; empty when the server publishes none
 	serverVer                  string // last server version logged after an accepted presence
+	updatePolicy               update.Policy
+	updatePolicyOK             bool
+	updatePolicyStale          bool
+	updatePolicyServer         string
 
 	// profileAnnounceMu serializes avatar changes with profile payload snapshots.
 	profileAnnounceMu        sync.Mutex

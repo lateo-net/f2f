@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"f2f/internal/i18n"
+	"f2f/internal/update"
 )
 
 const (
@@ -30,7 +31,7 @@ const (
 	gitFetchTimeout   = 2 * time.Minute
 	gitBuildTimeout   = 3 * time.Minute
 	gitAutoFirst      = time.Minute
-	gitAutoInterval   = 6 * time.Hour
+	gitAutoInterval   = 8 * time.Hour
 	gitAutoInstallMax = 24 * time.Hour
 	maxGitRemoteLen   = 300
 	maxGitBranchLen   = 80
@@ -51,26 +52,14 @@ var gitRootLookup = findGitRoot
 // so a pull can be scheduled without waiting up to a day.
 var gitInstallDelay = randomGitInstallDelay
 
-// handleGitUpdate stores the repository and branch typed in the settings form.
-// It does not fetch, merge, or rebuild.
+// handleGitUpdate refuses a user-declared repository.
+// The community server imposes the update source, channel, and address.
 func (c *Client) handleGitUpdate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
 	}
-	var req struct {
-		Remote string `json:"remote"`
-		Branch string `json:"branch"`
-	}
-	if err := decodeJSON(r, 2048, &req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
-		return
-	}
-	if err := c.saveDeclaredGit(req.Remote, req.Branch); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	http.Error(w, "l'administrateur fixe la source de mise à jour", http.StatusForbidden)
 }
 
 // saveDeclaredGit stores the declared remote and branch.
@@ -135,6 +124,49 @@ func (c *Client) updateFromDeclaredGit(remote, branch string) (string, error) {
 		return "déjà à jour", nil
 	}
 	return maybeRebuildClient(root)
+}
+
+// updateFromPolicyGit fast-forwards from an administrator Git URL.
+func (c *Client) updateFromPolicyGit(remote, branch string, allowHTTP bool) (string, error) {
+	branch, err := cleanGitBranch(branch)
+	if err != nil {
+		return "", err
+	}
+	if !gitUpdateMu.TryLock() {
+		return "", errors.New("une mise à jour est déjà en cours")
+	}
+	defer gitUpdateMu.Unlock()
+	c.mu.Lock()
+	if !c.lastGitUpdate.IsZero() && time.Since(c.lastGitUpdate) < gitUpdateGap {
+		c.mu.Unlock()
+		return "", errors.New("mise à jour trop rapprochée")
+	}
+	c.lastGitUpdate = time.Now()
+	c.mu.Unlock()
+	root, err := gitRootLookup()
+	if err != nil {
+		return "", err
+	}
+	changed, err := gitUpdateTrusted(root, remote, branch, allowHTTP)
+	if err != nil {
+		return "", err
+	}
+	if !changed {
+		return "déjà à jour", nil
+	}
+	return maybeRebuildClient(root)
+}
+
+// cleanDevRemote accepts the administrator Git URL for the dev channel.
+// HTTP is allowed only when the policy says so. A LAN IP is accepted.
+func cleanDevRemote(policy update.Policy) (string, error) {
+	if policy.Source != update.SourceForge || policy.Channel != update.ChannelDev {
+		return "", errors.New("dépôt git refusé")
+	}
+	if err := update.ValidateURL(policy); err != nil {
+		return "", err
+	}
+	return policy.GitRemote(), nil
 }
 
 // cleanGitRemote accepts an https URL.
@@ -292,6 +324,20 @@ func gitUpdate(root, remote, branch string, allowFile bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return gitUpdateClean(root, remote, branch, allowFile)
+}
+
+// gitUpdateTrusted fast-forwards from a remote already accepted by the update policy.
+func gitUpdateTrusted(root, remote, branch string, allowHTTP bool) (bool, error) {
+	if !allowHTTP && strings.HasPrefix(remote, "http://") {
+		return false, errors.New("dépôt git refusé")
+	}
+	return gitUpdateClean(root, remote, branch, false)
+}
+
+// gitUpdateClean fetches and fast-forwards a remote that has already been cleaned.
+func gitUpdateClean(root, remote, branch string, allowFile bool) (bool, error) {
+	var err error
 	branch, err = cleanGitBranch(branch)
 	if err != nil {
 		return false, err
@@ -480,6 +526,10 @@ func (c *Client) handleGitAuto(w http.ResponseWriter, r *http.Request) {
 // Turning the check off also turns install off. Turning install on while the
 // check is off is refused. A failed save restores the previous values.
 func (c *Client) setGitAuto(check, install *bool) error {
+	_, _, checkLocked, installLocked := c.effectiveUpdateBoxes()
+	if check != nil && checkLocked || install != nil && installLocked {
+		return errors.New("l'administrateur a fixé ce réglage")
+	}
 	c.mu.Lock()
 	prevCheck, prevInstall := c.config.GitAutoCheck, c.config.GitAutoInstall
 	if check != nil {
@@ -532,10 +582,10 @@ func (c *Client) wakeGitAuto() {
 	}
 }
 
-// gitAutoLoop compares the declared branch with the local HEAD while the
-// check box is on. The first look waits a minute so startup stays free, then
-// at most every six hours. A status change can schedule a fast-forward within
-// the following 24 hours when automatic install is on.
+// gitAutoLoop compares the imposed update source while the check box is on.
+// The first look waits a minute so startup stays free, then at most every
+// eight hours. A status change can schedule an install within the following
+// 24 hours when automatic install is on.
 func (c *Client) gitAutoLoop() {
 	checkTimer := time.NewTimer(gitAutoFirst)
 	defer checkTimer.Stop()
@@ -550,7 +600,7 @@ func (c *Client) gitAutoLoop() {
 	for {
 		select {
 		case <-checkTimer.C:
-			c.runGitCheck()
+			c.runUpdateCheck()
 			checkTimer.Reset(gitAutoInterval)
 		case <-c.gitAutoWake:
 			if !checkTimer.Stop() {
@@ -559,10 +609,10 @@ func (c *Client) gitAutoLoop() {
 				default:
 				}
 			}
-			c.runGitCheck()
+			c.runUpdateCheck()
 			checkTimer.Reset(gitAutoInterval)
 		case <-installTimer.C:
-			c.runGitAutoInstall()
+			c.runUpdateInstall()
 		}
 		c.armGitInstall(installTimer)
 	}
@@ -637,7 +687,8 @@ func (c *Client) noteGitCheckStatus(tip gitTip) {
 	changed := c.gitCheckStatus != key
 	c.gitCheckStatus = key
 	behind := tip.Behind > 0 && tip.Ahead == 0
-	if !c.config.GitAutoCheck || !c.config.GitAutoInstall || !behind {
+	check, install, _, _ := c.effectiveUpdateBoxesLocked()
+	if !check || !install || !behind {
 		c.gitInstallAt = time.Time{}
 		c.gitInstallRetry = false
 		return
@@ -736,6 +787,19 @@ func compareDeclaredGit(remote, branch string) (gitTip, error) {
 	return compareGit(root, remote, branch, false)
 }
 
+// comparePolicyGit compares an administrator Git URL that has already been validated.
+func comparePolicyGit(remote, branch string, allowHTTP bool) (gitTip, error) {
+	branch, err := cleanGitBranch(branch)
+	if err != nil {
+		return gitTip{}, err
+	}
+	root, err := gitRootLookup()
+	if err != nil {
+		return gitTip{}, err
+	}
+	return compareGitAllowHTTP(root, remote, branch, allowHTTP)
+}
+
 // checkDeclaredGit compares the declared branch with HEAD and does not write the checkout.
 func checkDeclaredGit(lang, remote, branch string) string {
 	tip, err := compareDeclaredGit(remote, branch)
@@ -798,6 +862,15 @@ func gitAhead(root, remote, branch string, allowFile bool) (bool, error) {
 	return tip.Ahead > 0 || tip.Behind > 0, nil
 }
 
+// compareGitAllowHTTP compares a remote already accepted by the update policy.
+// HTTP is refused unless the administrator allowed it.
+func compareGitAllowHTTP(root, remote, branch string, allowHTTP bool) (gitTip, error) {
+	if !allowHTTP && strings.HasPrefix(remote, "http://") {
+		return gitTip{}, errors.New("dépôt git refusé")
+	}
+	return compareGitClean(root, remote, branch, false)
+}
+
 // compareGit counts commits on each side and reads the latest subject.
 // Identical tips stop after ls-remote. A different tip is fetched into
 // refs/f2f-check/tip, then that ref is deleted. FETCH_HEAD, origin, HEAD,
@@ -807,6 +880,12 @@ func compareGit(root, remote, branch string, allowFile bool) (gitTip, error) {
 	if err != nil {
 		return gitTip{}, err
 	}
+	return compareGitClean(root, remote, branch, allowFile)
+}
+
+// compareGitClean compares a remote that has already been cleaned.
+func compareGitClean(root, remote, branch string, allowFile bool) (gitTip, error) {
+	var err error
 	branch, err = cleanGitBranch(branch)
 	if err != nil {
 		return gitTip{}, err

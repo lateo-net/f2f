@@ -4,6 +4,8 @@
 
 ## Prérequis des runners
 
+Les workflows GitHub sont `.github/workflows/build.yml` et `.github/workflows/release.yml`. Ils tournent sur `ubuntu-latest`, installent Go d’après `go.mod`, lancent `go vet` et `go test`, puis `scripts/build.sh`.
+
 Les runners ForgeJo (self-hosted) doivent avoir :
 
 - **Go** 1.26.0 ou supérieur (`go version`)
@@ -31,7 +33,11 @@ which go
 
 ## Ajouter une cible
 
-Dans `.forgejo/workflows/build.yml`, section `matrix.include`, ajoute un bloc :
+Dans `scripts/build.sh`, ajoute une ligne `GOOS GOARCH nom-du-dossier`. Le workflow GitHub reprend cette liste. Pour ForgeJo, ajoute aussi le bloc correspondant dans `.forgejo/workflows/build.yml`, section `matrix.include` :
+
+```bash
+"darwin arm64 darwin-arm64"
+```
 
 ```yaml
 - goos: darwin
@@ -39,17 +45,9 @@ Dans `.forgejo/workflows/build.yml`, section `matrix.include`, ajoute un bloc :
   name: darwin-arm64
 ```
 
-Pour Windows, ajoute aussi `ext: .exe`.
+Pour Windows, ajoute aussi `ext: .exe` dans le workflow ForgeJo.
 
-Exemple complet pour macOS Apple Silicon :
-
-```yaml
-- goos: darwin
-  goarch: arm64
-  name: darwin-arm64
-```
-
-Puis commit. Le workflow produira automatiquement les nouveaux binaires.
+Puis commit. Les workflows produiront automatiquement les nouveaux binaires.
 
 ## Build local (hors CI)
 
@@ -70,13 +68,38 @@ scripts/build.sh linux-amd64 freebsd-arm64
 
 Sans argument, les cinq cibles sont construites. Un nom limite la construction à cette plateforme. Le dossier de la plateforme est recréé à chaque fois. `builds/` est ignoré par git.
 
+## Manifeste de mise à jour
+
+Les canaux `stable` et `unstable` lisent `manifest.json` et `manifest.json.sig`. La signature Ed25519 couvre les octets exacts du manifeste. La clé publique est dans le client. La clé privée reste hors du dépôt, par défaut `~/.config/f2f/release-ed25519.key`, ou `F2F_RELEASE_KEY`.
+
+```bash
+scripts/build.sh
+go run scripts/sign-release.go -channel stable -dir builds
+go run scripts/sign-release.go -channel unstable -dir builds
+```
+
+Le script écrit `builds/release-<canal>/` : `manifest.json`, `manifest.json.sig`, et les binaires client sous les noms plats `f2f-client-linux-amd64`, `f2f-client-windows-amd64.exe`, etc. Une forge publie ces fichiers comme pièces jointes de release. Le canal `stable` utilise la dernière release. Le canal `unstable` utilise la release étiquetée `unstable`. Une source personnalisée sert `{url}/stable/` et `{url}/unstable/`.
+
+Sur GitHub, un push vers `main` republie la préversion `unstable` avec le manifeste signé. La clé privée hexadécimale doit être le secret du dépôt `F2F_RELEASE_KEY`. Cette préversion ne devient pas la dernière release : le canal `stable` lit `/releases/latest/`.
+
+Une release `stable` part d’un tag `v*`, par exemple `v0.1.0`, poussé à la main :
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Le workflow de release teste, compile, signe le manifeste `stable`, puis crée la release GitHub de ce tag. Elle n’est pas une préversion. Les pièces jointes sont le manifeste, sa signature, les clients, les serveurs sous les noms `f2f-server-linux-amd64`, `f2f-server-windows-amd64.exe`, etc., et `SHA256SUMS`. Une release déjà publiée n’est pas remplacée. Le tag doit pointer vers un commit qui contient déjà ce workflow.
+
 ## Artifacts
 
-Après un run réussi, les binaires sont disponibles dans l’interface ForgeJo :
+Après un run GitHub de `build.yml` réussi, l’artefact `f2f-builds` contient `builds/`. Une release `stable` est sur la page Releases du dépôt.
+
+Après un run ForgeJo réussi, les binaires sont disponibles dans l’interface ForgeJo :
 - `f2f-linux-amd64`
 - `f2f-linux-arm64`
 - `f2f-windows-amd64`
 - `f2f-freebsd-amd64`
 - `f2f-freebsd-arm64`
 
-Chaque archive contient `f2f-server-*` et `f2f-client-*`.
+Chaque archive ForgeJo contient `f2f-server-*` et `f2f-client-*`.

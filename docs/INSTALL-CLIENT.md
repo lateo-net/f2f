@@ -18,7 +18,7 @@ go build -ldflags="-s -w $(bash scripts/version-ldflags.sh)" -o f2f-client ./cmd
 
 `scripts/build.sh` et l’intégration continue gravent la même version (commit, date, `clean` ou `dirty`). Un `go build` ou un `go run` lancé dans le dépôt la lit dans git au démarrage. Un binaire copié hors du dépôt sans ces options journalise `unknown unknown unknown`. Après une présence acceptée, le client écrit une fois la version du serveur (`server version`).
 
-La mise à jour depuis un dépôt git déclaré est expérimentale. Dans les paramètres, **Enregistrer** garde l’adresse et la branche. L’installation automatique dépend de la vérification automatique. Le détail est dans le guide utilisateur.
+La mise à jour du client suit la politique publiée par le serveur. Si le serveur est sur Internet et que l’administrateur n’a rien paramétré, le client utilise la source publique GitHub. Si le serveur est en LAN, une adresse doit être fournie. La source et l’adresse sont en lecture seule dans les paramètres. Si l’administrateur n’a pas défini le canal, le client peut en choisir un. S’il l’a défini, le canal reste verrouillé. L’installation automatique dépend de la vérification automatique. Le détail est dans le guide utilisateur.
 
 ## Lancement
 
@@ -40,7 +40,7 @@ La mise à jour depuis un dépôt git déclaré est expérimentale. Dans les par
 - L’URL complète est affichée dans les logs et écrite dans `f2f-ui.url`
 - Sous Windows et macOS, `-daemon` place le signe `docs/f2f_alt.png` dans la zone de notification. Le clic ouvre un menu ; **Open UI** lance la page locale dans le navigateur. Le journal indique seulement `open UI`, sans le jeton.
 - Sous Linux et FreeBSD, `-daemon` laisse le client tourner sans icône. La page s’ouvre par l’URL des logs ou par `f2f-ui.url`.
-- Au démarrage, la configuration effective forme un bloc entre deux rangées de `=`. Chaque ligne commence par `[config]` : dossier, serveur, écoute pair-à-pair, identité, langue, apparence, communautés (nom et identifiant court, sans le secret), partages, téléchargements, limites, index, dépôt Git. Le secret, la clé privée, le jeton de l’interface et l’image d’avatar n’y figurent pas.
+- Au démarrage, la configuration effective forme un bloc entre deux rangées de `=`. Chaque ligne commence par `[config]` : dossier, serveur, écoute pair-à-pair, identité, langue, apparence, communautés (nom et identifiant court, sans le secret), partages, téléchargements, limites, index, cases de mise à jour. Le secret, la clé privée, le jeton de l’interface et l’image d’avatar n’y figurent pas.
 - Avant d’écouter, le client lit `GET /v1/info`. Le journal note `connected to` ou `disconnected from` suivi de l’adresse du serveur, seulement quand ce lien ou cette adresse change. Le client attend jusqu’à 16 secondes cette réponse, et les autres lectures courtes vers le serveur. Une seule lecture de la liste des thèmes part à la fois. Le client n’ouvre l’attente `GET /v1/peer-events` que si `GET /v1/info` publie `peer_events_hold`. Sinon le battement relit la liste des pairs. Une réponse plus lente marque le serveur comme injoignable. Si le serveur publie `client_ports`, le port pair-à-pair est choisi dans ces plages. Le port `1337` de l’interface locale ne change pas. Si le serveur est injoignable, l’écoute habituelle est conservée, puis le port est corrigé lorsque les plages deviennent connues.
 - Config : `f2f-config.json` dans le dossier de configuration du compte, créé au premier lancement
 - `-debug` ajoute les durées et statuts HTTP au journal. Les refus d’index affichent aussi un extrait borné de la réponse, sans journaliser l’index lui-même. Les traces de tentative de récupération des sondages et idées sont émises uniquement en mode `-debug`, avec la route, le statut et la durée, jamais les signatures ni les ciphertexts. Les compteurs actifs sont lus dans les en-têtes de présence, sans requête `/count` périodique.
@@ -53,7 +53,7 @@ La mise à jour depuis un dépôt git déclaré est expérimentale. Dans les par
 | macOS | `~/Library/Application Support/f2f/` |
 | Windows | `%AppData%\f2f\` |
 
-Ce dossier contient `f2f-config.json` (communautés, partages, clé du pair), `f2f-ui.url`, `f2f-index.json`, `walls/` et `templates/`. Le dossier `templates/` garde les thèmes déjà récupérés. Un thème déjà présent y est appliqué sans être retéléchargé, et il reste choisissable si le serveur ne répond pas. Au premier lancement, un fichier déjà présent à côté d’un binaire installé, dans le répertoire courant, ou à côté d’un ancien `go run` encore sur le disque, est repris s’il contient au moins une communauté ou un partage. `F2F_CLIENT_DIR` force un autre dossier.
+Ce dossier contient `f2f-config.json` (communautés, partages, clé du pair), `f2f-ui.url`, `f2f-index.json`, `f2f-update-policy.json`, `walls/` et `templates/`. `f2f-update-policy.json` garde la dernière politique de mise à jour de l’adresse serveur courante. Le dossier `templates/` garde les thèmes déjà récupérés. Un thème déjà présent y est appliqué sans être retéléchargé, et il reste choisissable si le serveur ne répond pas. Au premier lancement, un fichier déjà présent à côté d’un binaire installé, dans le répertoire courant, ou à côté d’un ancien `go run` encore sur le disque, est repris s’il contient au moins une communauté ou un partage. `F2F_CLIENT_DIR` force un autre dossier.
 
 ## Réseau et pare-feu
 

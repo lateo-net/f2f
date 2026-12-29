@@ -1,0 +1,99 @@
+name: Build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Verify
+        run: |
+          go vet ./...
+          go test ./...
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        run: scripts/build.sh
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: f2f-builds
+          path: builds/
+          retention-days: 90
+
+  unstable:
+    if: github.repository == 'lateo-net/f2f' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Download builds
+        uses: actions/download-artifact@v4
+        with:
+          name: f2f-builds
+          path: builds
+
+      - name: Sign unstable manifest
+        env:
+          F2F_RELEASE_KEY_HEX: ${{ secrets.F2F_RELEASE_KEY }}
+        run: |
+          if [ -z "$F2F_RELEASE_KEY_HEX" ]; then
+            echo "secret F2F_RELEASE_KEY manquant" >&2
+            exit 1
+          fi
+          umask 077
+          key="$RUNNER_TEMP/release-ed25519.key"
+          printf '%s\n' "$F2F_RELEASE_KEY_HEX" > "$key"
+          export F2F_RELEASE_KEY="$key"
+          go run scripts/sign-release.go -channel unstable -dir builds
+          rm -f "$key"
+
+      - name: Publish unstable prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view unstable >/dev/null 2>&1; then
+            gh release delete unstable --yes --cleanup-tag
+          fi
+          gh release create unstable \
+            --prerelease \
+            --title "unstable" \
+            --notes "Binaires du canal unstable, issus de main. Ce n'est pas une release stable." \
+            --target "$GITHUB_SHA" \
+            builds/release-unstable/*

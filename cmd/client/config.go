@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"f2f/internal/protocol"
+	"f2f/internal/update"
 )
 
 // dataDir is where communities, shares, the peer key, and the local index live.
@@ -130,6 +131,7 @@ func (c *Client) loadConfig() error {
 	if !cfg.GitAutoCheck {
 		cfg.GitAutoInstall = false
 	}
+	cfg.UpdateChannel = update.ChannelOrDefault(cfg.UpdateChannel)
 	// -1 in a hand-edited file means unlimited, the same as an empty value.
 	// A value above the settings ceiling is cut so the limiter can be built.
 	if cfg.UploadMBps < 0 {
@@ -261,10 +263,6 @@ func (c *Client) logStartupConfig() {
 	if cfg.IndexPaused {
 		index = "paused"
 	}
-	branch := cfg.GitBranch
-	if branch == "" {
-		branch = "main"
-	}
 	auto := "off"
 	if cfg.GitAutoCheck {
 		auto = "on"
@@ -326,7 +324,7 @@ func (c *Client) logStartupConfig() {
 	log.Printf("[config] upload rate %s", formatRate(uploadBytesPerSecond(cfg)))
 	log.Printf("[config] index poll %ds", poll)
 	log.Printf("[config] index %s", index)
-	log.Printf("[config] git %s branch %s auto %s install %s", cfg.GitRemote, branch, auto, install)
+	log.Printf("[config] updates auto %s install %s", auto, install)
 	log.Println(strings.Repeat("=", len(configBanner)))
 }
 

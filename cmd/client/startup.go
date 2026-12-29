@@ -16,6 +16,7 @@ import (
 	"f2f/internal/files"
 	"f2f/internal/protocol"
 	"f2f/internal/session"
+	"f2f/internal/update"
 )
 
 // NewClient creates a client with a fresh identity and default config.
@@ -34,13 +35,14 @@ func NewClient() (*Client, error) {
 		identity:     id,
 		uiInstanceID: hex.EncodeToString(uiInstance[:]),
 		config: Config{
-			ServerURL:   "http://localhost:8080",
-			Communities: []CommunityConfig{},
-			SharedDirs:  []SharedDir{},
-			DownloadDir: defaultDownloadDir(),
-			ListenAddr:  "0.0.0.0:0",
-			Language:    "fr_FR",
-			GitRemote:   defaultGitRemote,
+			ServerURL:     "http://localhost:8080",
+			Communities:   []CommunityConfig{},
+			SharedDirs:    []SharedDir{},
+			DownloadDir:   defaultDownloadDir(),
+			ListenAddr:    "0.0.0.0:0",
+			Language:      "fr_FR",
+			GitRemote:     defaultGitRemote,
+			UpdateChannel: update.ChannelStable,
 		},
 		peers:                      make(map[string][]PeerView),
 		knownPeers:                 make(map[string]map[string]KnownPeer),
@@ -144,6 +146,7 @@ func main() {
 	if err := c.loadConfig(); err != nil && !os.IsNotExist(err) {
 		log.Printf("load config: %v", err)
 	}
+	c.loadStoredUpdatePolicy()
 	c.loadProfiles()
 	if err := c.loadChatOutbox(); err != nil {
 		log.Printf("load pending chat messages: %v", err)
@@ -212,6 +215,7 @@ func main() {
 	mux.HandleFunc("/template-ignore", c.handleUI)
 	mux.HandleFunc("/git-update", c.handleUI)
 	mux.HandleFunc("/git-auto", c.handleUI)
+	mux.HandleFunc("/update-channel", c.handleUI)
 	mux.HandleFunc("/backup-offer", c.handleUI)
 	mux.HandleFunc("/backup-request", c.handleUI)
 	mux.HandleFunc("/server-info", c.handleUI)

@@ -25,5 +25,11 @@
   ],
   "ip_whitelist": [],
   "client_ports": [],
-  "proxy_token": ""
+  "proxy_token": "",
+  "client_updates": {
+    "enabled": true,
+    "source": "forge",
+    "forge": "forgejo",
+    "url": ""
+  }
 }
