@@ -28,6 +28,13 @@ func TestPrepareClientUpdatesEnvImposesCheck(t *testing.T) {
 	}
 }
 
+func TestPrepareServerUpdatesInvalidDisables(t *testing.T) {
+	p := prepareServerUpdates(&Config{ServerUpdates: &update.Config{Source: "other"}})
+	if p.Enabled || p.URL != "" {
+		t.Fatalf("invalid stayed active: %+v", p)
+	}
+}
+
 func TestServerInfoPublishesClientUpdates(t *testing.T) {
 	s := &Server{clientUpdates: update.DefaultPolicy(false)}
 	rec := httptest.NewRecorder()

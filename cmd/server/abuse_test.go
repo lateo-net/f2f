@@ -638,6 +638,7 @@ func TestStartupConfigIsLogged(t *testing.T) {
 		"[config] bluetack level1 off",
 		"[config] terms none",
 		"[config] client updates on source forge channel free forge forgejo url none check free install free https",
+		"[config] server updates on source forge channel stable forge forgejo url none https",
 		"[config] ollama not configured",
 	} {
 		if !strings.Contains(got, want) {
@@ -673,6 +674,7 @@ func TestStartupConfigIsLogged(t *testing.T) {
 		"[config] bluetack level1 on",
 		"[config] text moderation ban via keywords",
 		"[config] terms set",
+		"[config] server updates on source forge channel stable forge github url https://github.com/lateo-net/f2f https",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in %q", want, got)

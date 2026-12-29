@@ -30,6 +30,15 @@
     "enabled": true,
     "source": "forge",
     "forge": "forgejo",
-    "url": ""
+    "url": "",
+    "allow_http": false
+  },
+  "server_updates": {
+    "enabled": true,
+    "source": "forge",
+    "channel": "stable",
+    "forge": "forgejo",
+    "url": "",
+    "allow_http": false
   }
 }

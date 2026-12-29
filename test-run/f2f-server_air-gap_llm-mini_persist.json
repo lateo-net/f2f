@@ -12,5 +12,31 @@
   "terms": "====================\n\nf2f permet de créer, en toute sécurité, des communautés d'intérêt partagé.\n\nTu peux appartenir à plusieurs communautés simultanément.\n\nFonctionnalités : annonces, discussions privées, discussions de groupe, partage de fichiers.\n\nTout est chiffré avec un secret de communauté, seuls les membres de ladite communauté peuvent en consulter le contenu. Même le serveur ne peut rien lire.\n\nReste professionnel, responsable, respectueux et tolérant.\n\nAccepter signifie que tu as lu et compris ce texte.",
   "blocklist": "",
   "auto_bluetack_level1": false,
-  "blocklists": [ ]
+  "blocklists": [],
+  "ollama_expert_model": "",
+  "ollama_decision_model": "",
+  "max_clients": 32,
+  "community_items": true,
+  "silence_minutes": 30,
+  "review_reported": false,
+  "filter_words": true,
+  "allow_loopback": false,
+  "proxy_token": "",
+  "ip_whitelist": [],
+  "client_ports": [],
+  "client_updates": {
+    "enabled": true,
+    "source": "forge",
+    "forge": "forgejo",
+    "url": "",
+    "allow_http": false
+  },
+  "server_updates": {
+    "enabled": true,
+    "source": "forge",
+    "channel": "stable",
+    "forge": "forgejo",
+    "url": "",
+    "allow_http": false
+  }
 }

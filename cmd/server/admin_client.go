@@ -20,6 +20,10 @@ const adminHelp = `Commandes admin :
   rm <id>            Supprimer une communauté (--yes requis)
   stop               Arrêter gracieusement le serveur
   reload             Redémarrer gracieusement le serveur avec sa configuration
+  update check       Comparer ce binaire au manifeste signé
+  update apply       Télécharger et remplacer ce binaire, sans redémarrer
+  update rollback    Revenir au binaire .prev
+  config sync        Ajouter les paramètres manquants au fichier JSON
   help               Afficher cette aide
 
 Options globales : -config <fichier>, -debug. Place-les avant la sous-commande.
@@ -38,6 +42,12 @@ func runAdminCommand(args []string, configPath string) (bool, error) {
 		}
 		fmt.Print(adminHelp)
 		return true, nil
+	}
+	if command == "update" {
+		return true, runServerUpdate(args[1:], configPath)
+	}
+	if command == "config" {
+		return true, runConfigSync(args[1:], configPath)
 	}
 	if command != "ls" && command != "ps" && command != "rm" && command != "stop" && command != "reload" {
 		return true, fmt.Errorf("unknown admin command %q", command)

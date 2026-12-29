@@ -28,6 +28,15 @@
     "enabled": true,
     "source": "forge",
     "forge": "github",
-    "url": "https://github.com/lateo-net/f2f"
+    "url": "https://github.com/lateo-net/f2f",
+    "allow_http": false
+  },
+  "server_updates": {
+    "enabled": true,
+    "source": "forge",
+    "channel": "stable",
+    "forge": "github",
+    "url": "https://github.com/lateo-net/f2f",
+    "allow_http": false
   }
 }

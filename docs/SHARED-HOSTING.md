@@ -17,6 +17,7 @@ Les configurations et exemples fournis sont **indicatifs et non testés** ; adap
 - [2. Configurer f2f](#2-configurer-f2f)
 - [3. Configurer Passenger](#3-configurer-passenger)
 - [4. Programmer le redémarrage](#4-programmer-le-redémarrage)
+- [Mise à jour du binaire](#mise-à-jour-du-binaire)
 - [5. Vérifier le déploiement](#5-vérifier-le-déploiement)
 - [Lire les journaux](#lire-les-journaux)
 - [Messages courants](#messages-courants)
@@ -224,6 +225,33 @@ l’hébergeur tue le processus entre deux visites :
 Le script utilise le même chemin de jeton que le wrapper. Sans tâche cron,
 la première visite suivante redémarre tout de même le binaire, après
 l’attente de démarrage (`F2F_START_TIMEOUT`, 20 secondes par défaut).
+
+## Mise à jour du binaire
+
+Le binaire à remplacer est `$HOME/f2f/f2f-server`, ou `F2F_BIN` s’il est défini. Le wrapper Python n’est pas dans le manifeste signé : une mise à jour du wrapper reste une copie à part.
+
+Utilise le même fichier de configuration que le wrapper. Sans `F2F_CONFIG`, c’est `$HOME/f2f/f2f-hosted-server.json`. Si le compte utilise déjà un autre nom, par exemple `$HOME/f2f/f2f-server.json`, garde ce fichier. Un autre `-config` lit une autre politique, et `apply` peut croire que le serveur est arrêté alors qu’il tourne encore.
+
+Le compte doit pouvoir sortir en HTTPS vers la forge. `apply` a besoin d’une release signée qui contient déjà les binaires serveur Unix. Si le manifeste publié ne liste que les clients, `apply` s’arrête avec `binaire absent pour cette plateforme`.
+
+`update check` peut tourner pendant que le site répond. `update apply` et `update rollback` refusent tant que le serveur répond encore.
+
+```bash
+cd "$HOME/f2f"
+./f2f-server -config "$HOME/f2f/f2f-hosted-server.json" update check
+./f2f-server -config "$HOME/f2f/f2f-hosted-server.json" stop
+cp "$HOME/f2f/f2f.db" "$HOME/f2f/f2f.db.bak"
+./f2f-server -config "$HOME/f2f/f2f-hosted-server.json" update apply
+./f2f-server -config "$HOME/f2f/f2f-hosted-server.json" config sync
+```
+
+Adapte `-config` au fichier du compte. `stop` passe par le endpoint admin local et arrête proprement la base WAL. `pkill -x f2f-server` arrête aussi le processus, de façon moins propre.
+
+La commande écrit le nouveau binaire, conserve l’ancien sous `.prev`, et ne redémarre pas le processus. Elle demande ensuite au nouveau binaire d’ajouter les paramètres manquants dans le JSON. `config sync` refait cette écriture si besoin. Les clés disparues restent dans le fichier. Ne relance pas `./f2f-server` à la main : sans `F2F_PROXY_TOKEN`, le wrapper répond `502` et le texte `f2f-server ignore le jeton proxy`. La prochaine visite, le chargement Passenger, ou le cron relance le binaire avec le jeton. Vérifie ensuite `https://le-domaine/f2f/health`.
+
+Entre l’arrêt et `apply`, une visite ou le cron peut relancer l’ancien binaire. `apply` refuse alors avec `arrête le serveur avant de remplacer le binaire`. Arrête-le à nouveau et réapplique tout de suite.
+
+Sauvegarde la base avant `apply` : les migrations s’appliquent au démarrage, et un ancien binaire peut refuser une base déjà migrée. Pour revenir en arrière, arrête le serveur, lance `update rollback`, puis restaure `f2f.db.bak` si le nouveau binaire a déjà migré la base. `rollback` remet `.prev` seulement si le schéma n’a pas changé. Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#mise-à-jour-du-serveur).
 
 ## 5. Vérifier le déploiement
 

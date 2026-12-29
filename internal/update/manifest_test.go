@@ -83,3 +83,39 @@ func TestClientFileNames(t *testing.T) {
 		t.Fatal(ClientFile("windows", "amd64"))
 	}
 }
+
+func TestServerFileNames(t *testing.T) {
+	name, err := ServerFile("linux", "amd64")
+	if err != nil || name != "f2f-server-linux-amd64" {
+		t.Fatalf("linux: %q %v", name, err)
+	}
+	name, err = ServerFile("freebsd", "arm64")
+	if err != nil || name != "f2f-server-freebsd-arm64" {
+		t.Fatalf("freebsd: %q %v", name, err)
+	}
+	if _, err := ServerFile("windows", "amd64"); err == nil {
+		t.Fatal("windows server accepted")
+	}
+}
+
+func TestManifestAcceptsUnixServers(t *testing.T) {
+	files := map[string]File{
+		"f2f-client-linux-amd64":   {SHA256: FileDigest([]byte("client")), Size: 6},
+		"f2f-server-linux-amd64":   {SHA256: FileDigest([]byte("server")), Size: 6},
+		"f2f-server-linux-arm64":   {SHA256: FileDigest([]byte("server")), Size: 6},
+		"f2f-server-freebsd-amd64": {SHA256: FileDigest([]byte("server")), Size: 6},
+		"f2f-server-freebsd-arm64": {SHA256: FileDigest([]byte("server")), Size: 6},
+	}
+	body, err := json.Marshal(Manifest{
+		Channel: ChannelUnstable,
+		Commit:  "97ca4900",
+		Date:    "2026-12-29",
+		Files:   files,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseManifest(body, ChannelUnstable); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -49,7 +49,20 @@ func FetchManifest(ctx context.Context, p Policy) (Manifest, error) {
 
 // FetchClient downloads the platform binary named by the manifest.
 func FetchClient(ctx context.Context, p Policy, m Manifest, goos, goarch string) ([]byte, error) {
-	name := ClientFile(goos, goarch)
+	return fetchNamed(ctx, p, m, ClientFile(goos, goarch))
+}
+
+// FetchServer downloads the Unix server binary named by the manifest.
+func FetchServer(ctx context.Context, p Policy, m Manifest, goos, goarch string) ([]byte, error) {
+	name, err := ServerFile(goos, goarch)
+	if err != nil {
+		return nil, err
+	}
+	return fetchNamed(ctx, p, m, name)
+}
+
+// fetchNamed downloads one manifest file and checks its size and SHA-256.
+func fetchNamed(ctx context.Context, p Policy, m Manifest, name string) ([]byte, error) {
 	file, ok := m.Files[name]
 	if !ok {
 		return nil, fmt.Errorf("binaire absent pour cette plateforme")

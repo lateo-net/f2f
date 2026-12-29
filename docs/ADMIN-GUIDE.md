@@ -67,12 +67,18 @@ f2f-server ps
 f2f-server rm <community-id> --yes [--force]
 f2f-server stop
 f2f-server reload
+f2f-server update check
+f2f-server update apply
+f2f-server update rollback
+f2f-server config sync
 ```
 
 - `help` affiche les commandes sans ouvrir SQLite ni démarrer le serveur.
 - `ls` et `ps` interrogent le endpoint admin local ; `ps` indique les communautés actives et leur nombre de membres.
 - `rm` exige `--yes`. Si des membres sont actifs, `--force` est également requis. La suppression est transactionnelle et nettoie les données liées à la communauté.
 - `stop` et `reload` utilisent le endpoint admin local protégé par jeton. `reload` attend la fin gracieuse de l’ancien processus avant de lancer le nouveau avec les mêmes options globales.
+- `update check`, `update apply` et `update rollback` lisent la configuration locale. Ils n’ouvrent pas le endpoint admin pour télécharger, et ils ne démarrent pas le serveur. Le détail est dans [Mise à jour du serveur](#mise-à-jour-du-serveur).
+- `config sync` ajoute au JSON les paramètres connus qui manquent, avec leur valeur par défaut. Il laisse les clés disparues. Le détail est dans [Synchronisation du fichier](#synchronisation-du-fichier).
 - Le endpoint admin écoute uniquement sur loopback et utilise un jeton aléatoire stocké dans un fichier mode `0600` à côté de la base (`<db>.admin`). Il n’est jamais journalisé.
 
 ### Conditions d’utilisation
@@ -112,6 +118,12 @@ La configuration est relue au démarrage. Après une modification, redémarre le
 | `F2F_CLIENT_UPDATE_SOURCE` | `forge` ou `custom` |
 | `F2F_CLIENT_UPDATE_CHANNEL` | `stable`, `unstable` ou `dev`. Une valeur présente verrouille le canal |
 | `F2F_CLIENT_UPDATE_URL` | Adresse imposée de la forge ou de la source personnalisée |
+| `F2F_SERVER_UPDATES` | `false` pour couper les mises à jour du serveur |
+| `F2F_SERVER_UPDATE_SOURCE` | `forge` ou `custom` |
+| `F2F_SERVER_UPDATE_CHANNEL` | `stable` ou `unstable`. Le défaut est `stable` |
+| `F2F_SERVER_UPDATE_FORGE` | `github` ou `forgejo` |
+| `F2F_SERVER_UPDATE_URL` | Adresse de la forge ou de la source personnalisée du serveur |
+| `F2F_SERVER_UPDATE_ALLOW_HTTP` | `true` pour autoriser `http` |
 | `OLLAMA_URL` | URL de l’endpoint compatible Ollama, local ou distant (vide = bot sans LLM) |
 | `OLLAMA_MODEL` | Modèle de l’endpoint compatible Ollama |
 | `OLLAMA_EXPERT_MODEL` | Modèle expert optionnel, proposé aux membres dans le chat privé du bot |
@@ -191,6 +203,68 @@ Le serveur publie seulement la politique. Il ne sert pas les binaires, et les pa
 Les variables d’environnement correspondantes sont `F2F_CLIENT_UPDATES`, `F2F_CLIENT_UPDATE_SOURCE`, `F2F_CLIENT_UPDATE_CHANNEL`, `F2F_CLIENT_UPDATE_FORGE`, `F2F_CLIENT_UPDATE_URL`, `F2F_CLIENT_UPDATE_BRANCH`, `F2F_CLIENT_UPDATE_ALLOW_HTTP`, `F2F_CLIENT_UPDATE_AUTO_CHECK` et `F2F_CLIENT_UPDATE_AUTO_INSTALL`. Le journal de démarrage écrit `[config] client updates ...`.
 
 La configuration est relue au démarrage. Après une modification, redémarre le serveur puis le client.
+
+### Synchronisation du fichier
+
+Au démarrage, le binaire compare le JSON aux clés qu’il connaît. Il ajoute seulement les clés manquantes, avec la valeur par défaut réelle, ou une valeur vide quand le défaut est vide. Les valeurs déjà présentes restent intactes, y compris `$HOME` et `~`. L’ordre des clés existantes est conservé ; les nouvelles clés sont ajoutées à la fin. L’ancien fichier est recopié à côté, avec le suffixe `.prev`.
+
+- `terms` omis reçoit le texte par défaut. Une chaîne vide désactiverait les conditions.
+- `filter_words` omis reçoit `true`.
+- `client_updates` omis reçoit la source par défaut, sans `channel` : le canal reste libre.
+- `proxy_token` manquant reçoit une chaîne vide. Le jeton d’environnement n’est pas recopié dans le fichier.
+- Une clé disparue reste dans le fichier. Le journal écrit `config: ignored unknown keys: ...`. Un retour au binaire précédent retrouve encore l’ancien réglage.
+- Un JSON illisible n’est pas modifié.
+- Si le fichier n’est pas inscriptible, le démarrage journalise les clés manquantes et continue avec les défauts. Sous systemd, `/etc/f2f/server.json` appartient souvent à root. Lance alors `sudo f2f-server -config /etc/f2f/server.json config sync`.
+
+`update apply` demande ensuite au binaire fraîchement installé de faire cette synchronisation. Le démarrage suivant la refait si le fichier est inscriptible, y compris après une copie manuelle du binaire.
+
+```bash
+sudo f2f-server -config /etc/f2f/server.json config sync
+```
+
+### Mise à jour du serveur
+
+Le serveur télécharge lui-même son binaire. Les clients et les pairs ne poussent pas de mise à jour, et le serveur n’expose pas d’endpoint public pour cela. La chaîne de confiance est la même que pour les clients : manifeste signé, Ed25519, SHA-256, canaux `stable` et `unstable`, source `forge` ou `custom`.
+
+```json
+"server_updates": {
+  "enabled": true,
+  "source": "forge",
+  "channel": "stable",
+  "forge": "github",
+  "url": "https://github.com/lateo-net/f2f",
+  "allow_http": false
+}
+```
+
+- Cette politique est locale. Elle est distincte de `client_updates` et n’est pas publiée par `GET /v1/info`.
+- Sans objet `server_updates`, un serveur Internet utilise GitHub, `https://github.com/lateo-net/f2f` et le canal `stable`.
+- Sur un serveur en LAN (`allow_private`), la forge par défaut est ForgeJo, le canal est `stable`, et l’URL reste vide. Les commandes restent inactives tant que l’administrateur n’a pas fourni l’adresse.
+- `channel` omis vaut `stable`. `dev` est refusé. `custom` n’accepte qu’une adresse privée ou LAN.
+- `http` est accepté seulement avec `"allow_http": true`. La signature et l’empreinte restent exigées.
+- `"enabled": false` coupe les commandes de mise à jour.
+- Une politique invalide est journalisée, les mises à jour du serveur sont coupées, et le serveur démarre quand même.
+- Il n’y a pas d’installation automatique dans cette version.
+
+```bash
+f2f-server -config /etc/f2f/server.json update check
+sudo systemctl stop f2f-server
+sudo cp /var/lib/f2f/f2f.db /var/lib/f2f/f2f.db.bak
+sudo f2f-server -config /etc/f2f/server.json update apply
+sudo systemctl start f2f-server
+```
+
+- `update check` compare le commit du manifeste à la version de ce binaire. Cette version reste un indice de journal, pas une preuve.
+- `update apply` télécharge le binaire Unix de cette plateforme, vérifie la signature et l’empreinte, écrit le nouveau fichier, et conserve l’ancien sous le suffixe `.prev`. La commande ne redémarre pas le serveur. Elle demande ensuite au nouveau binaire d’ajouter les paramètres manquants dans le JSON.
+- Arrête le serveur avant `apply` ou `rollback`. Une seule instance doit tourner. Le redémarrage vide la présence, le relais et l’état en mémoire.
+- Sauvegarde la base avant `apply`. Les migrations s’appliquent au démarrage. Un ancien binaire peut refuser une base déjà migrée.
+- `update rollback` remet le fichier `.prev`. Ne le fais que si le schéma n’a pas changé ; sinon restaure aussi la sauvegarde de la base.
+- L’unité systemd d’exemple a `ProtectSystem=strict` et n’écrit que dans `/var/lib/f2f`. Le service en cours ne peut donc pas remplacer `/usr/local/bin/f2f-server`. Lance `update apply` hors de ce service, avec les droits d’écriture sur le binaire.
+- En hébergement mutualisé, le binaire est `$HOME/f2f/f2f-server`, ou `F2F_BIN`. Utilise le même `-config` que le wrapper. `update check` peut tourner pendant que le site répond. Arrête le serveur avec `f2f-server -config … stop`, sauvegarde la base, lance `update apply`, puis laisse la visite suivante, Passenger ou le cron redémarrer le binaire avec `F2F_PROXY_TOKEN`. Ne le relance pas à la main. Si une visite ou le cron relance l’ancien processus avant `apply`, la commande refuse et il faut arrêter à nouveau. Vérifie ensuite `/health`. Le wrapper Python n’est pas dans le manifeste. Le déroulé est dans [Hébergement mutualisé](SHARED-HOSTING.md#mise-à-jour-du-binaire).
+- Un binaire lancé par `go run` est refusé : le fichier temporaire disparaît au prochain démarrage.
+- Les téléchargements restent bornés : délai, taille maximale, peu de redirections, source personnalisée limitée au LAN.
+
+Les variables d’environnement correspondantes sont `F2F_SERVER_UPDATES`, `F2F_SERVER_UPDATE_SOURCE`, `F2F_SERVER_UPDATE_CHANNEL`, `F2F_SERVER_UPDATE_FORGE`, `F2F_SERVER_UPDATE_URL` et `F2F_SERVER_UPDATE_ALLOW_HTTP`. Le journal de démarrage écrit `[config] server updates ...`.
 
 ### Whitelist d’adresses IP
 
@@ -569,9 +643,13 @@ sudo cp /var/lib/f2f/f2f.db /var/lib/f2f/f2f.db.bak
 ```
 
 ### Mise à jour
+
+La voie signée est décrite dans [Mise à jour du serveur](#mise-à-jour-du-serveur). En hébergement mutualisé, suis [SHARED-HOSTING.md](SHARED-HOSTING.md#mise-à-jour-du-binaire). Pour reconstruire à la main :
+
 ```bash
 go build -ldflags="-s -w $(bash scripts/version-ldflags.sh)" -o f2f-server ./cmd/server
 sudo systemctl stop f2f-server
+sudo cp /var/lib/f2f/f2f.db /var/lib/f2f/f2f.db.bak
 sudo cp f2f-server /usr/local/bin/
 sudo systemctl start f2f-server
 ```

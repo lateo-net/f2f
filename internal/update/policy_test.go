@@ -27,6 +27,25 @@ func TestNormalizeOmittedChannelStaysFree(t *testing.T) {
 	}
 }
 
+func TestNormalizeServerDefaultsStableAndRejectsDev(t *testing.T) {
+	p, err := NormalizeServer(nil, false)
+	if err != nil || p.Channel != ChannelStable || p.Forge != ForgeGitHub || p.URL != DefaultGitHubURL {
+		t.Fatalf("internet: %+v %v", p, err)
+	}
+	lan, err := NormalizeServer(nil, true)
+	if err != nil || lan.Channel != ChannelStable || lan.Forge != ForgeForgejo || lan.URL != "" {
+		t.Fatalf("lan: %+v %v", lan, err)
+	}
+	if _, err := NormalizeServer(&Config{Channel: ChannelDev}, false); err == nil {
+		t.Fatal("dev channel accepted")
+	}
+	on := true
+	kept, err := NormalizeServer(&Config{AutoInstall: &on}, false)
+	if err != nil || kept.AutoInstall != nil || kept.Channel != ChannelStable {
+		t.Fatalf("auto flags: %+v %v", kept, err)
+	}
+}
+
 func TestNormalizeCustomRejectsDevAndPublicIP(t *testing.T) {
 	_, err := Normalize(&Config{Source: SourceCustom, Channel: ChannelDev, URL: "https://192.168.1.8/f2f"}, false)
 	if err == nil {

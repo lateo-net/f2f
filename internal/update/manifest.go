@@ -100,6 +100,22 @@ func ClientFile(goos, goarch string) string {
 	return name
 }
 
+// ServerFile is the published Unix server name for this platform.
+// Windows is outside this update path: the server is not supported there.
+func ServerFile(goos, goarch string) (string, error) {
+	switch goos {
+	case "linux", "freebsd":
+	default:
+		return "", fmt.Errorf("mise à jour du serveur indisponible sur cette plateforme")
+	}
+	switch goarch {
+	case "amd64", "arm64":
+	default:
+		return "", fmt.Errorf("mise à jour du serveur indisponible sur cette plateforme")
+	}
+	return "f2f-server-" + goos + "-" + goarch, nil
+}
+
 func isCommit(s string) bool {
 	if len(s) < 7 || len(s) > maxCommitRunes {
 		return false

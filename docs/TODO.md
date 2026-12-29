@@ -34,6 +34,9 @@ Légende :
 - [x] Reverse proxy documenté (Nginx air-gap / Caddy Internet)
 - [x] Service systemd (Linux) + rc.d (FreeBSD) + config JSON/env
 - [x] Commandes admin locales (`ls`, `ps`, `rm`, `stop`, `reload`, `help`) avec endpoint loopback authentifié
+- [x] Mise à jour du serveur : manifeste signé, `update check`, `update apply` et `update rollback`, sans redémarrage automatique
+- [x] Synchronisation du JSON serveur : ajout des paramètres manquants, clés disparues conservées et journalisées
+- [x] Mise à jour du serveur en hébergement mutualisé : même `-config` que le wrapper, arrêt admin, sauvegarde de la base, `apply`, puis redémarrage par la visite suivante ou le cron
 - [x] `community_items` paramétrable par l’admin (JSON et environnement), avec routes, onglets et compteurs conditionnels
 - [x] Plateformes du serveur documentées : UNIX/Linux ; le support du serveur Windows n’est pas un objectif et son build est seulement une compilation, jamais un test
 - [x] Logs à la réception d’un index, à la connexion d’un client et aux changements de présence
@@ -52,6 +55,7 @@ Légende :
 - [x] Configuration : instantané `Settings` réutilisé pour chaque requête.
 - [x] Verrous de reload et arrêt gracieux pour éviter les courses avec le wrapper
 - [x] Tests unitaires Python du wrapper (8 tests).
+- [x] Mise à jour du binaire documentée : même `-config` que le wrapper, `stop`, sauvegarde, `apply`, puis redémarrage par la visite suivante ou le cron.
 
 ### Client
 - [x] Daemon + tray + UI localhost:1337 (token)
@@ -95,6 +99,9 @@ Légende :
 - [x] Licence YOLO
 - [x] Annonce de version, identification des versions custom/sales (non fiable mais mieux que rien) 
 - [x] Mise à jour des clients : canaux `dev`, `unstable` et `stable`, source forge ou personnalisée, politique imposée par l’administrateur
+- [x] Mise à jour du serveur Unix : binaires signés, commandes locales, sauvegarde de la base avant application
+- [x] Documentation de la mise à jour du serveur sur systemd et en hébergement mutualisé avec wrapper WSGI
+- [x] Synchronisation du JSON serveur : `config sync` ajoute les paramètres manquants
 
 ## À faire — Serveur
 

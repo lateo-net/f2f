@@ -58,15 +58,9 @@ jobs:
           go run scripts/sign-release.go -channel stable -dir builds
           rm -f "$key"
 
-      - name: Add server binaries
+      - name: Add unsigned stable extras
         run: |
-          for platform in linux-amd64 linux-arm64 windows-amd64 freebsd-amd64 freebsd-arm64; do
-            ext=""
-            if [ "$platform" = "windows-amd64" ]; then
-              ext=".exe"
-            fi
-            cp "builds/${platform}/f2f-server${ext}" "builds/release-stable/f2f-server-${platform}${ext}"
-          done
+          cp builds/windows-amd64/f2f-server.exe builds/release-stable/f2f-server-windows-amd64.exe
           cp builds/SHA256SUMS builds/release-stable/SHA256SUMS
 
       - name: Publish stable release

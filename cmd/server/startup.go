@@ -167,6 +167,7 @@ func main() {
 	}
 	debugLogging = *debug || os.Getenv("F2F_DEBUG") == "1" || strings.EqualFold(os.Getenv("F2F_DEBUG"), "true")
 
+	syncConfigAtStartup(*configPath)
 	cfg := loadConfig(*configPath)
 
 	// Environment overrides (useful in systemd)
@@ -280,6 +281,7 @@ func main() {
 	s.clientPorts = ranges
 	cfg.publishedUpdates = prepareClientUpdates(&cfg)
 	s.clientUpdates = cfg.publishedUpdates
+	cfg.publishedServerUpdates = prepareServerUpdates(&cfg)
 	// The wrapper is the shared-hosting front. One Python process often
 	// serves one request, so this process must not hold a peer-event read.
 	s.proxyFront = cfg.ProxyToken != ""

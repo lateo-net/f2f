@@ -56,6 +56,7 @@ Principaux champs :
 - `ip_whitelist` : plages CIDR IPv4/IPv6 autorisées uniquement ; vide ou absent désactive la restriction
 - `client_ports` : ports pair-à-pair que les clients peuvent annoncer. Vide ou absent : tous les ports autorisés (1025–65535). Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#ports-des-clients)
 - `client_updates` : politique de mise à jour imposée aux clients. Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#mise-à-jour-des-clients)
+- `server_updates` : source locale des mises à jour du serveur. Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#mise-à-jour-du-serveur)
 
 L’endpoint compatible Ollama n’a pas besoin d’être sur la même machine que f2f-server : il peut être un proxy, un load-balancer ou un service LLM distant. Le serveur appelle l’URL configurée ; les compteurs, la file et les informations GPU proviennent de cet endpoint, pas nécessairement de la machine f2f.
 
@@ -71,6 +72,7 @@ Les variables d’environnement (surchargent le fichier) :
 - `F2F_AUTO_BLUETACK=1`
 - `F2F_ALLOW_LOOPBACK=true` — exception IPv4 loopback pour un test local direct
 - `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_EXPERT_MODEL`
+- `F2F_SERVER_UPDATES`, `F2F_SERVER_UPDATE_SOURCE`, `F2F_SERVER_UPDATE_CHANNEL`, `F2F_SERVER_UPDATE_FORGE`, `F2F_SERVER_UPDATE_URL`, `F2F_SERVER_UPDATE_ALLOW_HTTP`
 
 Aucune option en ligne de commande n’est nécessaire (sauf `-config`).
 
@@ -167,6 +169,21 @@ Le guide d’installation du client reprend ces règles côté machine cliente.
 
 ## Mise à jour
 
+Le serveur peut télécharger un binaire Unix signé avec `update check` et `update apply`. Arrête le service, sauvegarde la base, applique, puis redémarre. Le détail systemd et le retour à `.prev` sont dans le [guide administrateur](ADMIN-GUIDE.md#mise-à-jour-du-serveur). En hébergement mutualisé, suis [SHARED-HOSTING.md](SHARED-HOSTING.md#mise-à-jour-du-binaire) : même `-config` que le wrapper, arrêt par la commande admin, puis redémarrage par la visite suivante ou le cron.
+
+```bash
+f2f-server -config /etc/f2f/server.json update check
+sudo systemctl stop f2f-server
+sudo cp /var/lib/f2f/f2f.db /var/lib/f2f/f2f.db.bak
+sudo f2f-server -config /etc/f2f/server.json update apply
+sudo f2f-server -config /etc/f2f/server.json config sync
+sudo systemctl start f2f-server
+```
+
+`config sync` est utile si `apply` n’a pas pu écrire `/etc/f2f/server.json`. Le démarrage ajoute aussi les clés manquantes lorsque le fichier est inscriptible. Les clés disparues restent en place.
+
+Pour reconstruire à la main :
+
 ```bash
 go build -ldflags="-s -w $(bash scripts/version-ldflags.sh)" -o f2f-server ./cmd/server
 sudo systemctl stop f2f-server
@@ -174,11 +191,11 @@ sudo cp f2f-server /usr/local/bin/
 sudo systemctl start f2f-server
 ```
 
-La base SQLite conserve créateurs et bans.
+La base SQLite conserve créateurs et bans. Au démarrage, les migrations manquantes sont appliquées.
 
 ## Hébergement mutualisé
 
-Le déroulé, les droits et les messages du wrapper sont dans [SHARED-HOSTING.md](SHARED-HOSTING.md).
+Le déroulé, les droits et les messages du wrapper sont dans [SHARED-HOSTING.md](SHARED-HOSTING.md). La mise à jour du binaire sur ce compte est dans [Mise à jour du binaire](SHARED-HOSTING.md#mise-à-jour-du-binaire).
 
 Quand le compte n’a pas systemd et n’écoute pas sur un port public, le serveur web du compte (Passenger, mod_wsgi, ou un équivalent) exécute `examples/shared-hosting/wrapper_wsgi.py`. Le chargement du module démarre `f2f-server` s’il est arrêté. Chaque requête vérifie à nouveau qu’il répond, puis lui est transmise.
 

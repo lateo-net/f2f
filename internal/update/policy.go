@@ -76,6 +76,37 @@ func DefaultPolicy(lan bool) Policy {
 	return p
 }
 
+// NormalizeServer turns administrator JSON into the local server update rule.
+// The default channel is stable. The dev channel is refused. Client check
+// boxes are ignored: the server never installs itself.
+func NormalizeServer(cfg *Config, lan bool) (Policy, error) {
+	var cleaned *Config
+	if cfg != nil {
+		copy := *cfg
+		copy.AutoCheck = nil
+		copy.AutoInstall = nil
+		copy.Branch = ""
+		cleaned = &copy
+	}
+	p, err := Normalize(cleaned, lan)
+	if err != nil {
+		return Policy{}, err
+	}
+	p.AutoCheck = nil
+	p.AutoInstall = nil
+	p.Branch = ""
+	if p.Channel == "" {
+		p.Channel = ChannelStable
+	}
+	if p.Channel != ChannelStable && p.Channel != ChannelUnstable {
+		return Policy{}, fmt.Errorf("canal de mise à jour refusé")
+	}
+	if err := Validate(p); err != nil {
+		return Policy{}, err
+	}
+	return p, nil
+}
+
 // Normalize turns administrator JSON into a published policy.
 // lan is true when the community server is on the LAN.
 func Normalize(cfg *Config, lan bool) (Policy, error) {

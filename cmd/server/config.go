@@ -14,33 +14,35 @@ import (
 )
 
 type Config struct {
-	Listen              string         `json:"listen"`
-	DB                  string         `json:"db"`
-	OllamaURL           string         `json:"ollama_url"`
-	OllamaModel         string         `json:"ollama_model"`
-	OllamaExpertModel   string         `json:"ollama_expert_model,omitempty"`
-	OllamaDecisionModel string         `json:"ollama_decision_model,omitempty"`
-	ModLevel            string         `json:"mod_level"`
-	ModPrompt           string         `json:"mod_prompt"`
-	IndexTTLHours       int            `json:"index_ttl_hours"`
-	MaxClients          int            `json:"max_clients"` // clients, and therefore indexes, allowed in one community
-	AllowCreate         bool           `json:"allow_create"`
-	CommunityItems      bool           `json:"community_items"`
-	SilenceMinutes      int            `json:"silence_minutes"`
-	ReviewReported      bool           `json:"review_reported"`
-	FilterWords         bool           `json:"filter_words"`    // chat word lists; preset true, so only an explicit false turns them off
-	AllowPrivate        bool           `json:"allow_private"`   // false by default; RFC1918 ranges require explicit opt-in
-	AllowLoopback       bool           `json:"allow_loopback"`  // direct loopback clients are allowed only when explicitly enabled
-	PersistIndexes      bool           `json:"persist_indexes"` // default false (in-memory preferred)
-	Blocklist           string         `json:"blocklist"`
-	Blocklists          []string       `json:"blocklists"`
-	IPWhitelist         []string       `json:"ip_whitelist,omitempty"`
-	AutoBluetackL1      bool           `json:"auto_bluetack_level1"`
-	Terms               string         `json:"terms"` // public terms; omitted uses defaultTerms, empty disables them
-	ProxyToken          string         `json:"proxy_token,omitempty"`
-	ClientPorts         []string       `json:"client_ports,omitempty"` // peer ports clients may use; empty means any
-	ClientUpdates       *update.Config `json:"client_updates,omitempty"`
-	publishedUpdates    update.Policy  `json:"-"`
+	Listen                 string         `json:"listen"`
+	DB                     string         `json:"db"`
+	OllamaURL              string         `json:"ollama_url"`
+	OllamaModel            string         `json:"ollama_model"`
+	OllamaExpertModel      string         `json:"ollama_expert_model,omitempty"`
+	OllamaDecisionModel    string         `json:"ollama_decision_model,omitempty"`
+	ModLevel               string         `json:"mod_level"`
+	ModPrompt              string         `json:"mod_prompt"`
+	IndexTTLHours          int            `json:"index_ttl_hours"`
+	MaxClients             int            `json:"max_clients"` // clients, and therefore indexes, allowed in one community
+	AllowCreate            bool           `json:"allow_create"`
+	CommunityItems         bool           `json:"community_items"`
+	SilenceMinutes         int            `json:"silence_minutes"`
+	ReviewReported         bool           `json:"review_reported"`
+	FilterWords            bool           `json:"filter_words"`    // chat word lists; preset true, so only an explicit false turns them off
+	AllowPrivate           bool           `json:"allow_private"`   // false by default; RFC1918 ranges require explicit opt-in
+	AllowLoopback          bool           `json:"allow_loopback"`  // direct loopback clients are allowed only when explicitly enabled
+	PersistIndexes         bool           `json:"persist_indexes"` // default false (in-memory preferred)
+	Blocklist              string         `json:"blocklist"`
+	Blocklists             []string       `json:"blocklists"`
+	IPWhitelist            []string       `json:"ip_whitelist,omitempty"`
+	AutoBluetackL1         bool           `json:"auto_bluetack_level1"`
+	Terms                  string         `json:"terms"` // public terms; omitted uses defaultTerms, empty disables them
+	ProxyToken             string         `json:"proxy_token,omitempty"`
+	ClientPorts            []string       `json:"client_ports,omitempty"` // peer ports clients may use; empty means any
+	ClientUpdates          *update.Config `json:"client_updates,omitempty"`
+	ServerUpdates          *update.Config `json:"server_updates,omitempty"`
+	publishedUpdates       update.Policy  `json:"-"`
+	publishedServerUpdates update.Policy  `json:"-"`
 }
 
 // loadConfig reads the server JSON, or returns the defaults when the path is empty.
@@ -216,6 +218,11 @@ func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, 
 		updates = prepareClientUpdates(&cfg)
 	}
 	log.Printf("[config] %s", formatClientUpdates(updates))
+	serverUpdates := cfg.publishedServerUpdates
+	if serverUpdates.Source == "" {
+		serverUpdates = prepareServerUpdates(&cfg)
+	}
+	log.Printf("[config] %s", formatServerUpdates(serverUpdates))
 	up := logOllamaStartup(c)
 	expertModel := strings.TrimSpace(cfg.OllamaExpertModel)
 	defaultModel := strings.TrimSpace(cfg.OllamaModel)

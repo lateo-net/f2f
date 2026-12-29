@@ -76,6 +76,33 @@ func TestFetchFollowsSignedQueryRedirect(t *testing.T) {
 	}
 }
 
+func TestFetchServerChecksDigest(t *testing.T) {
+	body := []byte("server-bin")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/stable/f2f-server-linux-amd64" {
+			_, _ = w.Write(body)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	p := Policy{Enabled: true, Source: SourceCustom, Channel: ChannelStable, URL: srv.URL, AllowHTTP: true}
+	m := Manifest{Files: map[string]File{
+		"f2f-server-linux-amd64": {SHA256: FileDigest(body), Size: int64(len(body))},
+	}}
+	got, err := FetchServer(context.Background(), p, m, "linux", "amd64")
+	if err != nil || string(got) != string(body) {
+		t.Fatalf("fetch: %q %v", got, err)
+	}
+	m.Files["f2f-server-linux-amd64"] = File{SHA256: FileDigest([]byte("other")), Size: int64(len(body))}
+	if _, err := FetchServer(context.Background(), p, m, "linux", "amd64"); err == nil {
+		t.Fatal("bad digest accepted")
+	}
+	if _, err := FetchServer(context.Background(), p, m, "windows", "amd64"); err == nil {
+		t.Fatal("windows server accepted")
+	}
+}
+
 func TestRedirectURLAllowsForgeQuery(t *testing.T) {
 	p := DefaultPolicy(false)
 	raw := "https://release-assets.githubusercontent.com/github-production-release-asset/1/manifest.json?sig=abc"

@@ -19,5 +19,24 @@
   "blocklist": "",
   "auto_bluetack_level1": false,
   "blocklists": [],
-  "ip_whitelist": []
+  "ip_whitelist": [],
+  "community_items": true,
+  "silence_minutes": 30,
+  "proxy_token": "",
+  "client_ports": [],
+  "client_updates": {
+    "enabled": true,
+    "source": "forge",
+    "forge": "forgejo",
+    "url": "",
+    "allow_http": false
+  },
+  "server_updates": {
+    "enabled": true,
+    "source": "forge",
+    "channel": "stable",
+    "forge": "forgejo",
+    "url": "",
+    "allow_http": false
+  }
 }

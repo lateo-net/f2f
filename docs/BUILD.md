@@ -73,9 +73,9 @@ go run scripts/sign-release.go -channel stable -dir builds
 go run scripts/sign-release.go -channel unstable -dir builds
 ```
 
-Le script écrit `builds/release-<canal>/` : `manifest.json`, `manifest.json.sig`, et les binaires client sous les noms plats `f2f-client-linux-amd64`, `f2f-client-windows-amd64.exe`, etc. Une forge publie ces fichiers comme pièces jointes de release. Le canal `stable` utilise la dernière release. Le canal `unstable` utilise la release étiquetée `unstable`. Une source personnalisée sert `{url}/stable/` et `{url}/unstable/`.
+Le script écrit `builds/release-<canal>/` : `manifest.json`, `manifest.json.sig`, les binaires client sous les noms plats `f2f-client-linux-amd64`, `f2f-client-windows-amd64.exe`, etc., et les serveurs Unix `f2f-server-linux-amd64`, `f2f-server-linux-arm64`, `f2f-server-freebsd-amd64` et `f2f-server-freebsd-arm64`. Le serveur Windows reste hors de ce manifeste. Une forge publie ces fichiers comme pièces jointes de release. Le canal `stable` utilise la dernière release. Le canal `unstable` utilise la release étiquetée `unstable`. Une source personnalisée sert `{url}/stable/` et `{url}/unstable/`.
 
-Sur GitHub, le canal `stable` lit `/releases/latest/download/manifest.json`. Sur ForgeJo, il lit `/releases/download/latest/manifest.json`. Les deux forges servent `unstable` sous `/releases/download/unstable/manifest.json`. GitHub répond par une redirection vers une adresse signée ; le client la suit. Un binaire client publié peut atteindre 64 Mio.
+Sur GitHub, le canal `stable` lit `/releases/latest/download/manifest.json`. Sur ForgeJo, il lit `/releases/download/latest/manifest.json`. Les deux forges servent `unstable` sous `/releases/download/unstable/manifest.json`. GitHub répond par une redirection vers une adresse signée ; le client et le serveur la suivent. Un binaire publié peut atteindre 64 Mio.
 
 Sur GitHub, un push vers `main` republie la préversion `unstable` avec le manifeste signé. Sur ForgeJo, ce push peut viser `main` ou `master`. La clé privée hexadécimale doit être le secret du dépôt `F2F_RELEASE_KEY`. Cette préversion ne devient pas la dernière release.
 
@@ -86,7 +86,7 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-Le workflow de release teste, compile, signe le manifeste `stable`, puis crée la release de ce tag. Elle n’est pas une préversion. Les pièces jointes sont le manifeste, sa signature, les clients, les serveurs sous les noms `f2f-server-linux-amd64`, `f2f-server-windows-amd64.exe`, etc., et `SHA256SUMS`. Une release déjà publiée n’est pas remplacée. Le tag doit pointer vers un commit qui contient déjà ce workflow.
+Le workflow de release teste, compile, signe le manifeste `stable`, puis crée la release de ce tag. Elle n’est pas une préversion. Les pièces jointes sont le manifeste, sa signature, les clients, les serveurs Unix déjà couverts par le manifeste, le serveur Windows `f2f-server-windows-amd64.exe` hors manifeste, et `SHA256SUMS`. Une release déjà publiée n’est pas remplacée. Le tag doit pointer vers un commit qui contient déjà ce workflow. La préversion `unstable` publie le même manifeste signé, donc aussi les serveurs Unix.
 
 ## Artifacts
 
