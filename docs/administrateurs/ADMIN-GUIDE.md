@@ -324,7 +324,7 @@ Lorsqu’un client appartient à plusieurs communautés, son client espace les h
 
 `max_clients` (défaut **32**, ou `F2F_MAX_CLIENTS`) est le nombre de clients autorisés dans une communauté. Le serveur conserve au plus un index par client autorisé, et refuse un client de plus à la présence.
 
-Il n’y a pas de plafond fixe en octets par index : une bibliothèque de photos ou de musique en produit un gros. La somme de tous les index peut atteindre **la moitié de la RAM encore disponible** sur la machine. Ce chiffre est recalculé à chaque envoi. Au-delà, l’envoi est refusé.
+Un index fait au plus **32 Mio**. La somme de tous les index peut atteindre **la moitié de la RAM encore disponible** sur la machine. Ce chiffre est recalculé à chaque envoi. Au-delà, l’envoi est refusé.
 
 À partir de **80 %** du budget, le serveur écrit un avertissement dans ses logs, au plus toutes les 10 minutes tant que la pression persiste, puis à chaque refus. Le créateur de la communauté voit aussi cet avertissement dans son client.
 

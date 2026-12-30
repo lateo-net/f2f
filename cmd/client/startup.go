@@ -72,6 +72,7 @@ func NewClient() (*Client, error) {
 		communityItemArchiveLoaded: make(map[communityItemScope]bool),
 		fileIdx:                    make(map[string]files.FileMeta),
 		trigramIdx:                 make(map[string][]string),
+		nameIdx:                    make(map[string][]files.FileMeta),
 		downloads:                  make(map[string]*Download),
 		uploads:                    make(map[string]*Download),
 		searchResults:              make(map[string][]SearchHit),
@@ -282,7 +283,15 @@ func main() {
 	go c.communityItemInitialRefresh()
 	go c.watchSharedDirs()
 	if c.loadIndex() {
-		go c.pushIndexesAtStart()
+		go func() {
+			c.mu.RLock()
+			incomplete := c.indexIncomplete
+			c.mu.RUnlock()
+			if incomplete && !c.indexPaused.Load() {
+				c.reindexIncremental()
+			}
+			c.pushIndexesAtStart()
+		}()
 	} else if !c.indexPaused.Load() {
 		go func() {
 			c.reindex()

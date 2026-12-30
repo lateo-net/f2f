@@ -239,9 +239,9 @@ func TestPartialPathSaltPreventsCrossProcessResume(t *testing.T) {
 	}
 }
 
-// TestCompletedFailureGetsFreshPartial verifies that a failed final rename
-// does not leave a retry at Offset==Total with no request left to issue.
-func TestCompletedFailureGetsFreshPartial(t *testing.T) {
+// TestCompletedDownloadKeepsAnExistingDestination checks that a finished
+// download does not replace a file already stored under the same basename.
+func TestCompletedDownloadKeepsAnExistingDestination(t *testing.T) {
 	const (
 		peer      = "abcdef01"
 		community = "community"
@@ -261,20 +261,20 @@ func TestCompletedFailureGetsFreshPartial(t *testing.T) {
 	}
 	row := c.downloads[peer+"|foo"]
 	row.Status = "active"
-	oldPartial := row.Path
 	c.handleBinaryData(peer, community, "foo", 0, []byte("new!"), true)
-	if row.Status != "error" {
-		t.Fatalf("rename over an existing destination succeeded: %+v", row)
+	if row.Status != "done" {
+		t.Fatalf("download did not finish beside the existing file: %+v", row)
 	}
-	if err := os.Remove(final); err != nil {
-		t.Fatal(err)
+	kept, err := os.ReadFile(final)
+	if err != nil || string(kept) != "keep" {
+		t.Fatalf("existing destination changed: %q %v", kept, err)
 	}
-	if !c.enqueueDownload(peer, community, "foo", 4, -1, 0) {
-		t.Fatal("could not retry failed download")
+	if row.Path == final {
+		t.Fatal("download replaced the existing destination")
 	}
-	retry := c.downloads[peer+"|foo"]
-	if retry == row || retry.Path == oldPartial || retry.Offset != 0 {
-		t.Fatalf("completed failure was not reset to a fresh request: old=%+v retry=%+v", row, retry)
+	got, err := os.ReadFile(row.Path)
+	if err != nil || string(got) != "new!" {
+		t.Fatalf("published copy = %q %v", got, err)
 	}
 }
 

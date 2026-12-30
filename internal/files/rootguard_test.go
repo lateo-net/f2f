@@ -42,11 +42,15 @@ func TestRootGuardRejectsRootReplacement(t *testing.T) {
 
 // TestIndexRejectsHardlinkedFile checks that indexing does not publish an
 // outside inode merely because it has a regular file name inside the share.
+// The rest of the share is still indexed.
 func TestIndexRejectsHardlinkedFile(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
 	target := filepath.Join(outside, "outside.txt")
 	if err := os.WriteFile(target, []byte("outside"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "kept.txt"), []byte("kept"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(root, "visible.txt")
@@ -60,7 +64,14 @@ func TestIndexRejectsHardlinkedFile(t *testing.T) {
 	if !hasMultipleLinks(info) {
 		t.Skip("platform does not expose the link count")
 	}
-	if _, _, err := IndexDirSkipped(root, nil); err == nil {
-		t.Fatal("hard-linked file was indexed")
+	metas, skipped, err := IndexDirSkipped(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if skipped < 1 {
+		t.Fatal("hard-linked file was not counted as skipped")
+	}
+	if len(metas) != 1 || metas[0].Name != "kept.txt" {
+		t.Fatalf("indexed %+v", metas)
 	}
 }

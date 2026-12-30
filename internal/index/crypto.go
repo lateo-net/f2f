@@ -11,13 +11,21 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"io"
 
 	"f2f/internal/files"
 )
 
+// maxIndexPlain is the largest decompressed file index this client accepts.
+// A gzip bomb must not expand past this bound.
+const maxIndexPlain = 64 << 20
+
+// maxIndexFiles is the largest file list accepted from one decrypted index.
+const maxIndexFiles = 1 << 17
+
 // EncryptFileIndex encrypts a file list with a key derived from the community secret.
-// The server only ever sees the ciphertext.
+// The JSON is gzip-compressed before AES-GCM. The server only ever sees the ciphertext.
 func EncryptFileIndex(secret string, metas []files.FileMeta) ([]byte, error) {
 	key := derive(secret)
 	block, err := aes.NewCipher(key)
@@ -36,10 +44,21 @@ func EncryptFileIndex(secret string, metas []files.FileMeta) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return aead.Seal(nonce, nonce, plain, nil), nil
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	if _, err := gz.Write(plain); err != nil {
+		_ = gz.Close()
+		return nil, err
+	}
+	if err := gz.Close(); err != nil {
+		return nil, err
+	}
+	return aead.Seal(nonce, nonce, buf.Bytes(), nil), nil
 }
 
 // DecryptFileIndex decrypts a blob produced by EncryptFileIndex.
+// An older uncompressed blob is still accepted. A gzip payload is inflated
+// only up to maxIndexPlain, and a list longer than maxIndexFiles is refused.
 func DecryptFileIndex(secret string, blob []byte) ([]files.FileMeta, error) {
 	key := derive(secret)
 	block, err := aes.NewCipher(key)
@@ -58,9 +77,30 @@ func DecryptFileIndex(secret string, blob []byte) ([]files.FileMeta, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(plain) >= 2 && plain[0] == 0x1f && plain[1] == 0x8b {
+		gz, gzErr := gzip.NewReader(bytes.NewReader(plain))
+		if gzErr != nil {
+			return nil, gzErr
+		}
+		inflated, readErr := io.ReadAll(io.LimitReader(gz, maxIndexPlain+1))
+		closeErr := gz.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+		if closeErr != nil {
+			return nil, closeErr
+		}
+		if len(inflated) > maxIndexPlain {
+			return nil, errors.New("index too large")
+		}
+		plain = inflated
+	}
 	var metas []files.FileMeta
 	if err := json.Unmarshal(plain, &metas); err != nil {
 		return nil, err
+	}
+	if len(metas) > maxIndexFiles {
+		return nil, errors.New("index too large")
 	}
 	return metas, nil
 }

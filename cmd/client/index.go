@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -45,7 +44,7 @@ func (c *Client) updateTrigram(name string) {
 func (c *Client) saveIndex() error {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	b, err := json.MarshalIndent(c.fileIdx, "", "  ")
+	b, err := json.Marshal(c.fileIdx)
 	if err != nil {
 		return err
 	}
@@ -178,10 +177,7 @@ func (c *Client) purgeIndexForShareChangeLocked(before []SharedDir) {
 		changed = true
 	}
 	if changed {
-		c.trigramIdx = make(map[string][]string)
-		for name := range c.fileIdx {
-			c.updateTrigram(name)
-		}
+		c.rebuildSearchIndexLocked()
 	}
 	for key, hits := range c.searchResults {
 		kept := hits[:0]
@@ -209,6 +205,23 @@ func (c *Client) purgeIndexForShareChangeLocked(before []SharedDir) {
 		}
 		c.searchResults[key] = kept
 	}
+}
+
+// stampShare rechecks size and modification time before an index is published.
+// The stricter open used by GET stays in validatedShare.
+func (c *Client) stampShare(meta files.FileMeta) (string, string, bool) {
+	root, rel, ok := c.shareForMeta(meta)
+	if !ok {
+		return "", "", false
+	}
+	info, err := os.Lstat(meta.Path)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || files.MultipleLinks(info) {
+		return "", "", false
+	}
+	if info.Size() != meta.Size || info.ModTime().Unix() != meta.Mtime {
+		return "", "", false
+	}
+	return root, rel, true
 }
 
 // validatedShare rechecks a row immediately before it is published or sent.
@@ -253,9 +266,10 @@ func (c *Client) cachedShareInfo(meta files.FileMeta) (os.FileInfo, bool, bool) 
 }
 
 // loadIndex restores the local file index from disk.
-// Returns false if the cache is missing or invalid. A cache with stale rows is
-// filtered only for safe, deterministic cases; transient validation failures
-// leave the original cache untouched and force a rebuild.
+// Returns false if the cache is missing, unreadable, or only partly validated.
+// A cache with stale rows is filtered for safe, deterministic cases and stays
+// loaded, marked incomplete, so the next pass rehashes only those files.
+// Transient validation failures leave the original cache untouched.
 func (c *Client) loadIndex() bool {
 	b, err := os.ReadFile(statePath("f2f-index.json"))
 	if err != nil {
@@ -275,13 +289,13 @@ func (c *Client) loadIndex() bool {
 	invalidPaths := false
 	transient := false
 	for name, meta := range idx {
-		if files.SensitiveMeta(name, meta) {
+		if files.SensitiveMeta(meta.Name, meta) {
 			delete(idx, name)
 			dropped++
 			invalidPaths = true
 			continue
 		}
-		if name != meta.Name {
+		if !indexKeyMatches(name, meta) {
 			delete(idx, name)
 			dropped++
 			invalidPaths = true
@@ -304,14 +318,9 @@ func (c *Client) loadIndex() bool {
 		idx[name] = meta
 	}
 	c.mu.Lock()
-	c.fileIdx = idx
+	c.fileIdx = normalizeIndexKeys(idx)
 	c.indexIncomplete = invalidPaths || transient
-	if len(idx) >= trigramThreshold {
-		c.trigramIdx = make(map[string][]string)
-		for name := range idx {
-			c.updateTrigram(name)
-		}
-	}
+	c.rebuildSearchIndexLocked()
 	c.mu.Unlock()
 	if dropped > 0 && !transient {
 		log.Printf("local index: dropped %d stale or sensitive row(s)", dropped)
@@ -322,7 +331,9 @@ func (c *Client) loadIndex() bool {
 		log.Printf("local index: validation incomplete; keeping cache for rebuild")
 	}
 	log.Printf("loaded %d files from local index cache", len(idx))
-	return !invalidPaths && !transient
+	// A parsed cache stays usable. Dropped rows leave the snapshot incomplete,
+	// and the caller refreshes only the files that changed.
+	return !transient
 }
 
 // beginIndex marks that an index pass is running.
@@ -331,9 +342,29 @@ func (c *Client) beginIndex() {
 	c.mu.Lock()
 	if c.indexJobs == 0 {
 		c.indexStarted = time.Now()
+		c.indexHashed.Store(0)
+		log.Printf("index workers %d", files.IndexWorkers())
 	}
 	c.indexJobs++
 	c.mu.Unlock()
+}
+
+// noteIndexedFile records one file whose contents were hashed in this pass.
+func (c *Client) noteIndexedFile(int64) {
+	c.indexHashed.Add(1)
+}
+
+// rebuildSearchIndexLocked refreshes the name and trigram maps from fileIdx.
+// The caller holds c.mu.
+func (c *Client) rebuildSearchIndexLocked() {
+	c.trigramIdx = make(map[string][]string)
+	c.nameIdx = make(map[string][]files.FileMeta, len(c.fileIdx))
+	for _, meta := range c.fileIdx {
+		c.nameIdx[meta.Name] = append(c.nameIdx[meta.Name], meta)
+		if len(c.fileIdx) >= trigramThreshold {
+			c.updateTrigram(meta.Name)
+		}
+	}
 }
 
 // endIndex marks that one index pass has finished.
@@ -400,13 +431,20 @@ func (c *Client) reindexIncrementalWithStop(stop func() bool) {
 	c.mu.RUnlock()
 
 	seen := make(map[string]bool)
-	// A relative name identifies one wire-format row. Reject every repeated
-	// name across roots, including the same root configured under two scopes.
-	owners := make(map[string]bool)
+	oldByPath := make(map[string]files.FileMeta, len(old))
+	for _, meta := range old {
+		if meta.Path != "" {
+			oldByPath[filepath.Clean(meta.Path)] = meta
+		}
+	}
+	// The hash identifies the bytes. The same name with the same hash is one
+	// row. The same name with another hash stays as its own row.
+	owners := make(map[string]files.FileMeta)
 	changed := false
 	paused := false
 	failed := false
 	skipped := 0
+	duplicates := duplicateIndexLog{}
 
 	for _, sd := range dirs {
 		if stop() {
@@ -419,6 +457,7 @@ func (c *Client) reindexIncrementalWithStop(stop func() bool) {
 			log.Printf("index %s: %v", sd.Path, guardErr)
 			break
 		}
+		var pending []incrementalHashJob
 		err := filepath.Walk(sd.Path, func(path string, info os.FileInfo, walkErr error) error {
 			if stop() {
 				return files.ErrPaused
@@ -453,55 +492,51 @@ func (c *Client) reindexIncrementalWithStop(stop func() bool) {
 				skipped++
 				return nil
 			}
+			if files.MultipleLinks(info) {
+				skipped++
+				return nil
+			}
 			rel, relErr := filepath.Rel(sd.Path, path)
 			if relErr != nil {
 				return relErr
 			}
-			if owners[rel] {
-				// The wire format names files by share-relative path. Two roots
-				// or two community scopes cannot silently choose one row.
-				return errors.New("duplicate relative file name")
-			}
-			owners[rel] = true
-			prev, exists := old[rel]
+			prev, exists := oldByPath[filepath.Clean(path)]
 			if exists && prev.Name == rel && prev.Path == path && prev.Community == sd.Community && prev.Hash != "" && prev.Size == info.Size() && prev.Mtime == info.ModTime().Unix() && (prev.MtimeNano == 0 || prev.MtimeNano == info.ModTime().UnixNano()) {
-				// Revalidate even an unchanged row. An error aborts the pass so a
-				// temporary filesystem problem cannot erase the previous index.
-				currentInfo, infoErr := guard.RegularFileInfo(rel)
-				if infoErr != nil {
-					return infoErr
-				}
-				if !os.SameFile(info, currentInfo) || info.Size() != currentInfo.Size() || info.ModTime().Unix() != currentInfo.ModTime().Unix() {
-					return errors.New("file changed during incremental walk")
-				}
-				seen[rel] = true
+				// The walk stamp is enough for an unchanged row. A later publish
+				// and every GET still reopen the file before using it.
+				seen[path] = true
 				if prev.MtimeNano == 0 {
 					prev.MtimeNano = info.ModTime().UnixNano()
-					next[rel] = prev
+				}
+				if kept, collapsed := owners[indexContentKey(prev)]; collapsed {
+					chosen, _ := chooseIndexedDuplicate(dirs, kept, prev)
+					owners[indexContentKey(prev)] = chosen
+				} else {
+					owners[indexContentKey(prev)] = prev
 				}
 				return nil
 			}
-			hash, opened, hashErr := guard.HashRegular(rel)
-			if hashErr != nil {
-				return hashErr
-			}
-			if !os.SameFile(info, opened) || info.Size() != opened.Size() || info.ModTime().Unix() != opened.ModTime().Unix() {
-				return errors.New("file changed during incremental walk")
-			}
-			seen[rel] = true
-			m := files.FileMeta{
-				Name:      rel,
-				Size:      opened.Size(),
-				Mtime:     opened.ModTime().Unix(),
-				MtimeNano: opened.ModTime().UnixNano(),
-				Hash:      hash,
-				Path:      path,
-				Community: sd.Community,
-			}
-			next[rel] = m
-			changed = true
+			pending = append(pending, incrementalHashJob{rel: rel, path: path, info: info, community: sd.Community})
 			return nil
 		})
+		if err == nil {
+			hashed, hashSkipped, hashErr := c.hashIncrementalJobs(guard, pending, stop)
+			skipped += hashSkipped
+			err = hashErr
+			for _, m := range hashed {
+				seen[m.Path] = true
+				key := indexContentKey(m)
+				if kept, collapsed := owners[key]; collapsed {
+					chosen, _ := chooseIndexedDuplicate(dirs, kept, m)
+					owners[key] = chosen
+					duplicates.note(sd.Path, m.Name, true)
+					changed = true
+					continue
+				}
+				owners[key] = m
+				changed = true
+			}
+		}
 		if err == nil || errors.Is(err, files.ErrPaused) {
 			if guardErr := guard.Validate(); guardErr != nil {
 				err = guardErr
@@ -532,10 +567,11 @@ func (c *Client) reindexIncrementalWithStop(stop func() bool) {
 		log.Println("incremental index pass paused; keeping previous index")
 		return
 	}
-	for name := range next {
-		if !seen[name] {
-			delete(next, name)
+	next = indexFromOwners(owners)
+	for _, meta := range old {
+		if meta.Path != "" && !seen[meta.Path] {
 			changed = true
+			break
 		}
 	}
 
@@ -550,10 +586,7 @@ func (c *Client) reindexIncrementalWithStop(stop func() bool) {
 	}
 	c.fileIdx = next
 	c.indexIncomplete = false
-	c.trigramIdx = make(map[string][]string)
-	for name := range next {
-		c.updateTrigram(name)
-	}
+	c.rebuildSearchIndexLocked()
 	c.mu.Unlock()
 	if changed {
 		log.Println("incremental index update")
@@ -562,8 +595,293 @@ func (c *Client) reindexIncrementalWithStop(stop func() bool) {
 		}
 	}
 	if skipped > 0 {
-		log.Printf("index skipped %d sensitive path(s)", skipped)
+		log.Printf("index skipped %d path(s)", skipped)
 	}
+	duplicates.flush()
+}
+
+// incrementalHashJob is one changed file waiting for a content hash.
+type incrementalHashJob struct {
+	rel       string
+	path      string
+	community string
+	info      os.FileInfo
+}
+
+// hashIncrementalJobs hashes changed files with the same worker policy as a full pass.
+// An unsafe path is skipped. Any other hash error fails the pass.
+func (c *Client) hashIncrementalJobs(guard *files.RootGuard, jobs []incrementalHashJob, stop func() bool) ([]files.FileMeta, int, error) {
+	if len(jobs) == 0 {
+		return nil, 0, nil
+	}
+	workers := files.IndexWorkers()
+	if workers > len(jobs) {
+		workers = len(jobs)
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	in := make(chan incrementalHashJob)
+	var (
+		mu      sync.Mutex
+		out     []files.FileMeta
+		skipped int
+		failed  error
+		paused  bool
+	)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range in {
+				if err := files.WaitIndexTurn(stop); err != nil {
+					mu.Lock()
+					paused = true
+					mu.Unlock()
+					continue
+				}
+				hash, opened, hashErr := guard.HashRegular(job.rel)
+				if hashErr != nil {
+					mu.Lock()
+					if files.UnsafePath(hashErr) {
+						skipped++
+					} else if failed == nil {
+						failed = hashErr
+					}
+					mu.Unlock()
+					continue
+				}
+				if !os.SameFile(job.info, opened) || job.info.Size() != opened.Size() || job.info.ModTime().Unix() != opened.ModTime().Unix() {
+					mu.Lock()
+					if failed == nil {
+						failed = errors.New("file changed during incremental walk")
+					}
+					mu.Unlock()
+					continue
+				}
+				meta := files.FileMeta{
+					Name:      job.rel,
+					Size:      opened.Size(),
+					Mtime:     opened.ModTime().Unix(),
+					MtimeNano: opened.ModTime().UnixNano(),
+					Hash:      hash,
+					Path:      job.path,
+					Community: job.community,
+				}
+				mu.Lock()
+				out = append(out, meta)
+				mu.Unlock()
+				c.noteIndexedFile(opened.Size())
+			}
+		}()
+	}
+	for _, job := range jobs {
+		if stop != nil && stop() {
+			paused = true
+			break
+		}
+		mu.Lock()
+		stopNow := paused || failed != nil
+		mu.Unlock()
+		if stopNow {
+			break
+		}
+		in <- job
+	}
+	close(in)
+	wg.Wait()
+	if failed != nil {
+		return nil, skipped, failed
+	}
+	if paused || (stop != nil && stop()) {
+		return out, skipped, files.ErrPaused
+	}
+	return out, skipped, nil
+}
+
+// maxDuplicateIndexLogs is how many hidden duplicate names one pass writes.
+// Further names are counted on one summary line.
+const maxDuplicateIndexLogs = 8
+
+// duplicateIndexLog counts relative names that two shares both contain
+// with the same hash. Those copies are published once.
+type duplicateIndexLog struct {
+	identical int
+}
+
+// note records one repeated relative name whose hash matches the kept copy.
+func (d *duplicateIndexLog) note(share, name string, identical bool) {
+	if identical {
+		d.identical++
+	}
+}
+
+// flush writes the duplicate summary for one index pass.
+func (d *duplicateIndexLog) flush() {
+	if d.identical > 0 {
+		log.Printf("index kept one copy of %d identical relative name(s)", d.identical)
+	}
+}
+
+// shareRankForPath returns the configured position of the share that contains path.
+// A longer root wins when shares nest. A path outside every share sorts last.
+func shareRankForPath(dirs []SharedDir, path string) int {
+	path = filepath.Clean(path)
+	best := len(dirs)
+	bestLen := -1
+	for i, sd := range dirs {
+		if sd.Path == "" || !filepath.IsAbs(sd.Path) {
+			continue
+		}
+		root := filepath.Clean(sd.Path)
+		if path != root && !strings.HasPrefix(path, root+string(os.PathSeparator)) {
+			continue
+		}
+		if len(root) > bestLen {
+			best = i
+			bestLen = len(root)
+		}
+	}
+	return best
+}
+
+// sameIndexedBytes reports whether two rows have the same size and hash.
+func sameIndexedBytes(a, b files.FileMeta) bool {
+	return a.Hash != "" && a.Hash == b.Hash && a.Size == b.Size
+}
+
+// indexContentKey groups rows that are the same offer: one name, one hash,
+// and one community stamp. A different hash stays a different offer.
+func indexContentKey(meta files.FileMeta) string {
+	return meta.Name + "\x00" + meta.Hash + "\x00" + meta.Community
+}
+
+// indexCollisionKey stores a row whose name is shared with another hash.
+func indexCollisionKey(meta files.FileMeta) string {
+	return indexContentKey(meta)
+}
+
+// indexKeyMatches reports whether a persisted key belongs to meta.
+// Older caches use the bare name. A repeated name uses the collision key.
+func indexKeyMatches(key string, meta files.FileMeta) bool {
+	return key == meta.Name || key == indexCollisionKey(meta)
+}
+
+// normalizeIndexKeys stores a unique name under that name, and a repeated
+// name under its hash and community. Lookups scan the rows, so either key works.
+func normalizeIndexKeys(idx map[string]files.FileMeta) map[string]files.FileMeta {
+	counts := make(map[string]int, len(idx))
+	for _, meta := range idx {
+		counts[meta.Name]++
+	}
+	out := make(map[string]files.FileMeta, len(idx))
+	for _, meta := range idx {
+		key := meta.Name
+		if counts[meta.Name] > 1 {
+			key = indexCollisionKey(meta)
+		}
+		out[key] = meta
+	}
+	return out
+}
+
+// indexFromOwners turns the collapsed rows of one pass into a stored index.
+func indexFromOwners(owners map[string]files.FileMeta) map[string]files.FileMeta {
+	idx := make(map[string]files.FileMeta, len(owners))
+	for _, meta := range owners {
+		idx[indexCollisionKey(meta)] = meta
+	}
+	return normalizeIndexKeys(idx)
+}
+
+// indexRowByPath finds the cached row for one absolute file path.
+func indexRowByPath(idx map[string]files.FileMeta, path string) (files.FileMeta, bool) {
+	path = filepath.Clean(path)
+	for _, meta := range idx {
+		if filepath.Clean(meta.Path) == path {
+			return meta, true
+		}
+	}
+	return files.FileMeta{}, false
+}
+
+// chooseIndexedDuplicate picks the row kept when two shares publish the same
+// name, hash, and community. The earlier share wins, so the published copy
+// does not depend on walk order.
+func chooseIndexedDuplicate(dirs []SharedDir, left, right files.FileMeta) (files.FileMeta, bool) {
+	if shareRankForPath(dirs, right.Path) < shareRankForPath(dirs, left.Path) {
+		return right, false
+	}
+	return left, false
+}
+
+// collapseSameHash keeps one row for each hash. The name stays visible, and
+// the earlier share wins when the same bytes were indexed twice. An empty
+// hash is left untouched, so an incomplete test row is not merged by accident.
+func collapseSameHash(dirs []SharedDir, metas []files.FileMeta) []files.FileMeta {
+	best := make(map[string]files.FileMeta, len(metas))
+	order := make([]string, 0, len(metas))
+	var plain []files.FileMeta
+	for _, meta := range metas {
+		if meta.Hash == "" {
+			plain = append(plain, meta)
+			continue
+		}
+		prev, ok := best[meta.Hash]
+		if !ok {
+			best[meta.Hash] = meta
+			order = append(order, meta.Hash)
+			continue
+		}
+		if shareRankForPath(dirs, meta.Path) < shareRankForPath(dirs, prev.Path) {
+			best[meta.Hash] = meta
+		}
+	}
+	out := make([]files.FileMeta, 0, len(order)+len(plain))
+	for _, hash := range order {
+		out = append(out, best[hash])
+	}
+	return append(out, plain...)
+}
+
+// fileMetaForGet finds the shared file named by a GET. A hash selects one row
+// when several files share the name. Without a hash, the name must be unique.
+func fileMetaForGet(idx map[string]files.FileMeta, dirs []SharedDir, name, hash, communityID string, visible func(stamp, communityID string) bool) (files.FileMeta, bool) {
+	var found []files.FileMeta
+	for _, meta := range idx {
+		if meta.Name != name {
+			continue
+		}
+		if hash != "" && meta.Hash != hash {
+			continue
+		}
+		if visible != nil && !visible(meta.Community, communityID) {
+			continue
+		}
+		found = append(found, meta)
+	}
+	if len(found) == 0 {
+		return files.FileMeta{}, false
+	}
+	if hash == "" && len(found) > 1 {
+		// The same bytes may be stored once per community stamp. A second
+		// hash under that name is a different file, and the request must
+		// name which one it wants.
+		first := found[0].Hash
+		for _, meta := range found[1:] {
+			if meta.Hash != first {
+				return files.FileMeta{}, false
+			}
+		}
+	}
+	best := found[0]
+	for _, meta := range found[1:] {
+		if shareRankForPath(dirs, meta.Path) < shareRankForPath(dirs, best.Path) {
+			best = meta
+		}
+	}
+	return best, true
 }
 
 // reindex rebuilds the local file index from the shared directories.
@@ -616,7 +934,7 @@ func (c *Client) reindexWithPublish(publish bool) {
 		}
 		c.fileIdx = make(map[string]files.FileMeta)
 		c.indexIncomplete = false
-		c.trigramIdx = make(map[string][]string)
+		c.rebuildSearchIndexLocked()
 		c.mu.Unlock()
 		c.saveIndex()
 		// With no configured share there is no snapshot to publish. In
@@ -631,44 +949,29 @@ func (c *Client) reindexWithPublish(publish bool) {
 		comm    string
 		skipped int
 	}
-	jobs := make(chan SharedDir, len(dirs))
-	results := make(chan result, len(dirs))
-
-	workers := runtime.NumCPU()
-	if workers < 2 {
-		workers = 2
-	}
-	if workers > 8 {
-		workers = 8
-	}
-
-	var wg sync.WaitGroup
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for sd := range jobs {
-				metas, skipped, err := files.IndexDirSkipped(sd.Path, c.indexStop)
-				results <- result{metas, err, sd.Path, sd.Community, skipped}
-			}
-		}()
-	}
-
+	// One share is hashed at a time. The worker pool inside that share already
+	// uses the CPUs left free for the rest of the machine.
+	var results []result
 	for _, sd := range dirs {
-		jobs <- sd
+		if c.indexStop() {
+			results = append(results, result{err: files.ErrPaused, path: sd.Path, comm: sd.Community})
+			break
+		}
+		metas, skipped, err := files.IndexDirReport(sd.Path, c.indexStop, c.noteIndexedFile)
+		results = append(results, result{metas, err, sd.Path, sd.Community, skipped})
+		if err != nil {
+			break
+		}
 	}
-	close(jobs)
-	wg.Wait()
-	close(results)
 
-	next := make(map[string]files.FileMeta)
-	// A relative name identifies one wire-format row. Reject duplicates even
-	// when the same root is configured under more than one community scope.
-	owners := make(map[string]bool)
+	// The hash identifies the bytes. The same name with the same hash is one
+	// row. The same name with another hash stays as its own row.
+	owners := make(map[string]files.FileMeta)
 	paused := false
 	failed := false
 	skipped := 0
-	for r := range results {
+	duplicates := duplicateIndexLog{}
+	for _, r := range results {
 		skipped += r.skipped
 		if errors.Is(r.err, files.ErrPaused) {
 			paused = true
@@ -683,20 +986,23 @@ func (c *Client) reindexWithPublish(publish bool) {
 			if files.SensitiveMeta(m.Name, m) {
 				continue
 			}
-			if owners[m.Name] {
-				failed = true
-				log.Printf("index %s: duplicate relative file name %s", r.path, m.Name)
+			m.Community = r.comm
+			key := indexContentKey(m)
+			if kept, collapsed := owners[key]; collapsed {
+				chosen, _ := chooseIndexedDuplicate(dirs, kept, m)
+				owners[key] = chosen
+				duplicates.note(r.path, m.Name, true)
 				continue
 			}
-			owners[m.Name] = true
-			m.Community = r.comm
-			next[m.Name] = m
+			owners[key] = m
 		}
 		log.Printf("indexed %d files from %s (community=%s)", len(r.metas), r.path, r.comm)
 	}
+	next := indexFromOwners(owners)
 	if skipped > 0 {
-		log.Printf("index skipped %d sensitive path(s)", skipped)
+		log.Printf("index skipped %d path(s)", skipped)
 	}
+	duplicates.flush()
 	if paused {
 		c.mu.Lock()
 		c.indexIncomplete = true
@@ -724,10 +1030,7 @@ func (c *Client) reindexWithPublish(publish bool) {
 	}
 	c.fileIdx = next
 	c.indexIncomplete = false
-	c.trigramIdx = make(map[string][]string)
-	for name := range next {
-		c.updateTrigram(name)
-	}
+	c.rebuildSearchIndexLocked()
 	c.mu.Unlock()
 	c.saveIndex()
 	if publish {
@@ -825,7 +1128,7 @@ func (c *Client) pushIndexesFrom(force bool, only string, held map[string]bool) 
 		if files.SensitiveMeta(m.Name, m) {
 			continue
 		}
-		if _, _, ok := c.validatedShare(m); !ok {
+		if _, _, ok := c.stampShare(m); !ok {
 			// Never publish a partial index after a path stops validating.
 			// Startup rebuilds invalid caches; a later replacement must do the
 			// same instead of replacing the server copy with an empty list.

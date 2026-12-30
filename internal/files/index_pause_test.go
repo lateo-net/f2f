@@ -16,10 +16,10 @@ func TestIndexDirUntilStops(t *testing.T) {
 		}
 	}
 	seen := 0
-	metas, err := IndexDirUntil(dir, func() bool {
+	metas, _, err := IndexDirReport(dir, func() bool {
 		seen++
 		return seen > 1
-	})
+	}, nil)
 	if !errors.Is(err, ErrPaused) {
 		t.Fatalf("err = %v", err)
 	}

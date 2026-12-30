@@ -150,6 +150,7 @@
   "template_not_moderator": "Only a moderator can act on a theme report.",
   "indexing": "Indexing in progress…",
   "indexing_elapsed": "elapsed:",
+  "indexing_files": "files read",
   "server_ok_help": "The server is responding. Other members can find you, and the wall can be updated.",
   "server_down_help": "The client cannot reach the server. A connection is required: the server is what lets members discover each other, create or join a community, and keep the wall. Check the address in the Settings tab. The client retries on its own.",
   "index_memory_high": "File indexes use {pct}% of the memory the server reserves for them. The limit is close: the next upload may be refused.",

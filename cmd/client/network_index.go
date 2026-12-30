@@ -20,7 +20,7 @@ const networkIndexRetry = 16 * time.Second
 
 // maxNetworkFilesPerPeer bounds one member's decrypted list so a huge
 // blob cannot fill this process. The extra names are dropped.
-const maxNetworkFilesPerPeer = 1 << 16
+const maxNetworkFilesPerPeer = 1 << 17
 
 // networkFile is one name from another member's encrypted index.
 // Path is never kept: it is that member's folder, not a download handle.
@@ -100,9 +100,13 @@ func (c *Client) filesOfferedOn(communityID, query, kind string) []files.FileMet
 		if !c.shareVisibleOn(m.Community, communityID) {
 			continue
 		}
-		m.Path = ""
 		out = append(out, m)
 	}
+	out = collapseSameHash(c.sharedDirsForIndexLocked(), out)
+	for i := range out {
+		out[i].Path = ""
+	}
+	sortOfferedFiles(out)
 	return out
 }
 
@@ -127,7 +131,8 @@ func collectSeenHits(byCommunity map[string][]networkFile, comms []CommunityConf
 				continue
 			}
 			key := comm.ID + "\n" + f.PeerID + "\n" + f.Meta.Name + "\n" + f.Meta.Hash
-			if skip[key] || taken[key] {
+			hashKey := comm.ID + "\n" + f.PeerID + "\n" + f.Meta.Hash
+			if skip[key] || (f.Meta.Hash != "" && skip[hashKey]) || taken[key] {
 				continue
 			}
 			taken[key] = true
@@ -139,10 +144,12 @@ func collectSeenHits(byCommunity map[string][]networkFile, comms []CommunityConf
 				PeerID:      f.PeerID,
 				Seen:        true,
 			})
-			if len(out) == limit {
-				return out
-			}
 		}
+	}
+	// Order before the cap so the kept names do not depend on index order.
+	sortSearchHitsForUI(out)
+	if len(out) > limit {
+		out = out[:limit]
 	}
 	return out
 }
@@ -178,6 +185,9 @@ func (c *Client) replaceSeenHitsForConfig(query, kind string, generation uint64,
 		kept = append(kept, h)
 		if !h.Local && h.PeerID != "" {
 			skip[h.CommunityID+"\n"+h.PeerID+"\n"+h.Name+"\n"+h.Hash] = true
+			if h.Hash != "" {
+				skip[h.CommunityID+"\n"+h.PeerID+"\n"+h.Hash] = true
+			}
 		}
 	}
 	var self string
@@ -308,6 +318,7 @@ func decodeNetworkIndex(comm CommunityConfig, blobs map[string][]byte, comms []C
 			continue
 		}
 		if len(metas) > maxNetworkFilesPerPeer {
+			log.Printf("network index %s: %d files kept from %s", shortID(comm.ID), maxNetworkFilesPerPeer, shortID(peerID))
 			metas = metas[:maxNetworkFilesPerPeer]
 		}
 		for _, m := range metas {

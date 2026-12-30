@@ -86,7 +86,7 @@ func TestShareStampChangedDetectsSameSecondChange(t *testing.T) {
 	if err := os.Chtimes(path, second, second); err != nil {
 		t.Fatal(err)
 	}
-	changed, err := shareStampChanged(root, indexed, nil)
+	changed, err := shareStampChanged(root, indexed, nil, nil, nil)
 	if err != nil || !changed {
 		t.Fatalf("same-second edit was missed: changed=%v err=%v", changed, err)
 	}

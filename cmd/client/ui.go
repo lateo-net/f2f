@@ -253,6 +253,167 @@ func (c *Client) renderHome(w http.ResponseWriter) {
 	io.WriteString(w, page)
 }
 
+// sortStatePeers orders one community's participant rows by peer identifier.
+// The nickname is ignored because a member can change it, and a refresh must
+// not move the row. The caller paints connected and known peers from this list.
+func sortStatePeers(peers []map[string]any) {
+	sort.Slice(peers, func(i, j int) bool {
+		left, _ := peers[i]["peer_id"].(string)
+		right, _ := peers[j]["peer_id"].(string)
+		return left < right
+	})
+}
+
+// downloadBytesReceived returns the bytes already stored for one row.
+// A ranged row counts only its own slice, not the absolute file offset.
+func downloadBytesReceived(dl *Download) int64 {
+	if dl == nil || dl.Offset < 0 {
+		return 0
+	}
+	start := int64(0)
+	if dl.End > 0 {
+		start = dl.Start
+	}
+	got := dl.Offset - start
+	if got < 0 {
+		return 0
+	}
+	limit := dl.Total - start
+	if dl.End > 0 {
+		limit = dl.End - start
+	}
+	if limit >= 0 && got > limit {
+		return limit
+	}
+	return got
+}
+
+// mergeDownloadStatus picks one status for a multi-source file.
+// A source that already finished its range stays paused locally; that wait
+// does not make the whole file look paused while another source is still moving.
+func mergeDownloadStatus(rows []*Download) string {
+	allDone := true
+	active, queued, interrupted, errored, paused := false, false, false, false, false
+	for _, dl := range rows {
+		if dl == nil {
+			continue
+		}
+		if dl.Status != "done" {
+			allDone = false
+		}
+		switch dl.Status {
+		case "active":
+			active = true
+		case "queued":
+			queued = true
+		case "interrupted":
+			interrupted = true
+		case "error":
+			errored = true
+		case "paused":
+			if !dl.RangeDone {
+				paused = true
+			}
+		}
+	}
+	switch {
+	case allDone:
+		return "done"
+	case active:
+		return "active"
+	case queued:
+		return "queued"
+	case interrupted:
+		return "interrupted"
+	case errored:
+		return "error"
+	case paused:
+		return "paused"
+	default:
+		return "active"
+	}
+}
+
+// mergeDownloadGroup turns the per-source rows of one file into the single
+// row shown in the transfer list. Progress is the bytes already received,
+// and the speed is the sum of the sources still moving.
+func mergeDownloadGroup(rows []*Download) *Download {
+	if len(rows) == 0 {
+		return nil
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		return rows[i].PeerID < rows[j].PeerID
+	})
+	merged := *rows[0]
+	merged.Sources = len(rows)
+	merged.Offset = 0
+	merged.Speed = 0
+	merged.Start = 0
+	merged.End = 0
+	for _, dl := range rows {
+		if dl == nil {
+			continue
+		}
+		merged.Offset += downloadBytesReceived(dl)
+		merged.Speed += dl.Speed
+		if dl.Started > 0 && (merged.Started == 0 || dl.Started < merged.Started) {
+			merged.Started = dl.Started
+		}
+		if dl.Status == "done" && dl.Path != "" {
+			merged.Path = dl.Path
+		}
+	}
+	if merged.Total > 0 && merged.Offset > merged.Total {
+		merged.Offset = merged.Total
+	}
+	merged.Status = mergeDownloadStatus(rows)
+	return &merged
+}
+
+// downloadsForUI copies download rows for the interface and folds each
+// multi-source group into one row. The stored rows stay separate: each
+// source still owns its own range.
+func downloadsForUI(items map[string]*Download, now time.Time) []*Download {
+	groups := make(map[string][]*Download)
+	out := make([]*Download, 0, len(items))
+	for _, d := range items {
+		row := transferForUI(d, now)
+		if row == nil {
+			continue
+		}
+		if row.Group == "" {
+			out = append(out, row)
+			continue
+		}
+		groups[row.Group] = append(groups[row.Group], row)
+	}
+	for _, rows := range groups {
+		if merged := mergeDownloadGroup(rows); merged != nil {
+			out = append(out, merged)
+		}
+	}
+	sortTransfersForUI(out)
+	return out
+}
+
+// sortTransfersForUI orders download or upload rows by start time, then file
+// name, then peer identifier. Progress and status stay out of the key so a
+// refresh does not move a row that is still transferring.
+func sortTransfersForUI(rows []*Download) {
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i] == nil || rows[j] == nil {
+			return rows[j] == nil && rows[i] != nil
+		}
+		if rows[i].Started != rows[j].Started {
+			return rows[i].Started < rows[j].Started
+		}
+		if rows[i].Name != rows[j].Name {
+			return rows[i].Name < rows[j].Name
+		}
+		return rows[i].PeerID < rows[j].PeerID
+	})
+}
+
 // handleState returns the snapshot painted by the interface.
 func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -295,22 +456,18 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 				"name":            p.Name,
 			})
 		}
+		sortStatePeers(out)
 		peers[cid] = out
 	}
 
 	now := time.Now()
-	downs := make([]*Download, 0, len(c.downloads))
-	for _, d := range c.downloads {
-		downs = append(downs, transferForUI(d, now))
-	}
+	downs := downloadsForUI(c.downloads, now)
 	ups := make([]*Download, 0, len(c.uploads))
 	for _, d := range c.uploads {
 		ups = append(ups, transferForUI(d, now))
 	}
-	search := c.searchResults["latest"]
-	if search == nil {
-		search = []SearchHit{}
-	}
+	sortTransfersForUI(ups)
+	search := searchHitsForUI(c.searchResults["latest"])
 	chat := c.chat
 	if chat == nil {
 		chat = map[string][]ChatMsg{}
@@ -343,6 +500,7 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"server_checked":          !c.serverChecked.IsZero(),
 		"indexing":                c.indexJobs > 0,
 		"indexing_since":          c.indexStarted.Unix(),
+		"indexing_files":          c.indexHashed.Load(),
 		"index_paused":            c.indexPaused.Load(),
 		"index_full_pending":      c.indexFullPending.Load(),
 		"nickname":                c.config.Nickname,

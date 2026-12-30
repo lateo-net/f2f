@@ -13,6 +13,15 @@ import (
 var errUnsafePath = errors.New("unsafe file path")
 var errUploadCanceled = errors.New("upload canceled")
 
+// UnsafePath reports whether err is a no-follow or hard-link refusal.
+// Callers skip that file and keep indexing the rest of the share.
+func UnsafePath(err error) bool {
+	return errors.Is(err, errUnsafePath)
+}
+
+// hashReadBuffer is the read size used while hashing one shared file.
+const hashReadBuffer = 256 << 10
+
 // relativeName validates a canonical path relative to a share root.
 // Absolute paths, parent components, and non-canonical spellings are refused.
 func relativeName(name string) (string, error) {
@@ -253,7 +262,7 @@ func hashRegularChecked(root, name string, expectedRoot os.FileInfo) (string, os
 		return "", nil, err
 	}
 	h := sha256.New()
-	_, copyErr := io.Copy(h, file)
+	_, copyErr := io.CopyBuffer(h, file, make([]byte, hashReadBuffer))
 	after, statErr := file.Stat()
 	closeErr := file.Close()
 	if copyErr != nil {

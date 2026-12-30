@@ -158,7 +158,8 @@ type Client struct {
 	chat               map[string][]ChatMsg
 	wall               map[string][]ChatMsg
 	fileIdx            map[string]files.FileMeta
-	trigramIdx         map[string][]string // trigram -> file names
+	trigramIdx         map[string][]string         // trigram -> file names
+	nameIdx            map[string][]files.FileMeta // file name -> rows, including distinct hashes
 	downloads          map[string]*Download
 	uploads            map[string]*Download
 	// downloadWriteMu serializes partial-file writes and final renames. A
@@ -259,21 +260,26 @@ type Client struct {
 	indexPassMu      sync.Mutex // serializes full and incremental index passes
 	indexJobs        int
 	indexStarted     time.Time
+	indexHashed      atomic.Int64 // files hashed in the current pass
 	indexPaused      atomic.Bool
 	indexFullPending atomic.Bool // one requested full pass is running or waiting
-	wallLoading      map[string]bool
-	wallRev          map[string]uint64   // local edits since the process started
-	wallAck          map[string]uint64   // revision last confirmed by a server exchange
-	wallUp           map[string]bool     // last finished exchange succeeded
-	wallSeen         map[string]bool     // an exchange has finished at least once
-	wallPushN        map[string]int      // uploads still in flight
-	wallSentRev      map[string]uint64   // revision of the last accepted upload
-	wallSentSum      map[string][32]byte // ciphertext hash of that upload
-	wallHasOlder     map[string]bool     // community -> messages exist before the ones shown
-	wallSum          map[string][32]byte // last downloaded tip hash, so an unchanged wall stays quiet
-	wallTip          map[string]string   // community -> chain tip the next append must name
-	wallQueue        map[string][]wallJob
-	wallReports      map[string][]wallReport // community -> newest reports first; local only
+	// downloadIndexPending means a finished shared download already started
+	// an index refresh. downloadIndexAgain asks that refresh to run once more.
+	downloadIndexPending atomic.Bool
+	downloadIndexAgain   atomic.Bool
+	wallLoading          map[string]bool
+	wallRev              map[string]uint64   // local edits since the process started
+	wallAck              map[string]uint64   // revision last confirmed by a server exchange
+	wallUp               map[string]bool     // last finished exchange succeeded
+	wallSeen             map[string]bool     // an exchange has finished at least once
+	wallPushN            map[string]int      // uploads still in flight
+	wallSentRev          map[string]uint64   // revision of the last accepted upload
+	wallSentSum          map[string][32]byte // ciphertext hash of that upload
+	wallHasOlder         map[string]bool     // community -> messages exist before the ones shown
+	wallSum              map[string][32]byte // last downloaded tip hash, so an unchanged wall stays quiet
+	wallTip              map[string]string   // community -> chain tip the next append must name
+	wallQueue            map[string][]wallJob
+	wallReports          map[string][]wallReport // community -> newest reports first; local only
 	// Community items are decrypted only in this client. The server returns
 	// ciphertext and metadata; archives have a separate loaded flag so a normal
 	// refresh never fetches them.
@@ -509,7 +515,9 @@ func transferConnectionKey(peerID, communityID string) string {
 type Download struct {
 	CommunityID string `json:"community_id,omitempty"`
 	Name        string `json:"name"`
+	Hash        string `json:"hash,omitempty"`
 	PeerID      string `json:"peer_id"`
+	Sources     int    `json:"sources,omitempty"` // merged multi-source row; omitted for one source
 	Offset      int64  `json:"offset"`
 	Total       int64  `json:"total"`
 	Speed       int64  `json:"speed"`  // bytes/s over the last speed window; 0 until the first window closes
@@ -524,6 +532,8 @@ type Download struct {
 	lastByte time.Time
 	// End is the exclusive offset of a partial request. Zero means read through EOF.
 	End int64 `json:"-"`
+	// Start is the first byte of that range. A single-source row starts at 0.
+	Start int64 `json:"-"`
 	// Group joins the per-peer rows of one multi-source download. Empty for an
 	// ordinary single-source row; it is local state and is never sent to the UI.
 	Group string `json:"-"`

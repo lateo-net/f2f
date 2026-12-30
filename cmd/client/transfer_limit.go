@@ -192,10 +192,27 @@ func pickDownloadsToStart(items map[string]*Download, active, limit int, connect
 		}
 		return queued[i].QueuedAt < queued[j].QueuedAt
 	})
-	if len(queued) > free {
-		queued = queued[:free]
+	busy := make(map[string]bool, len(items))
+	for _, dl := range items {
+		if dl != nil && dl.Status == "active" && !dl.RangeDone {
+			busy[dl.PeerID+"\x00"+dl.Name] = true
+		}
 	}
-	return queued
+	picked := make([]*Download, 0, free)
+	for _, dl := range queued {
+		nameKey := dl.PeerID + "\x00" + dl.Name
+		if busy[nameKey] {
+			// Frames carry the name, not the hash. Starting a second hash
+			// of the same name from the same peer would mix the two streams.
+			continue
+		}
+		busy[nameKey] = true
+		picked = append(picked, dl)
+		if len(picked) == free {
+			break
+		}
+	}
+	return picked
 }
 
 // downloadPathTokenLocked mixes the per-process salt into a generated partial
@@ -275,15 +292,25 @@ func (c *Client) downloadGroupPathStartedLocked(group, name, path string) bool {
 // false when the waiting list is already full or the peer/name row belongs to
 // another community.
 func (c *Client) enqueueDownload(peerID, communityID, name string, total, offset, end int64) bool {
-	return c.enqueueDownloadGroup(peerID, communityID, name, total, offset, end, "")
+	return c.enqueueDownloadHash(peerID, communityID, name, "", total, offset, end)
+}
+
+// enqueueDownloadHash records one incoming file selected by name and hash.
+func (c *Client) enqueueDownloadHash(peerID, communityID, name, hash string, total, offset, end int64) bool {
+	return c.enqueueDownloadGroupHash(peerID, communityID, name, hash, total, offset, end, "")
 }
 
 // enqueueDownloadGroup records one incoming range. group is empty for a
 // single-source download and shared by all rows of a multi-source download.
 func (c *Client) enqueueDownloadGroup(peerID, communityID, name string, total, offset, end int64, group string) bool {
+	return c.enqueueDownloadGroupHash(peerID, communityID, name, "", total, offset, end, group)
+}
+
+// enqueueDownloadGroupHash records one incoming range for the file selected by hash.
+func (c *Client) enqueueDownloadGroupHash(peerID, communityID, name, hash string, total, offset, end int64, group string) bool {
 	c.downloadWriteMu.Lock()
 	c.mu.Lock()
-	accepted, promote := c.enqueueDownloadGroupLocked(peerID, communityID, name, total, offset, end, group)
+	accepted, promote := c.enqueueDownloadGroupLocked(peerID, communityID, name, hash, total, offset, end, group)
 	c.mu.Unlock()
 	c.downloadWriteMu.Unlock()
 	if accepted && promote {
@@ -295,11 +322,11 @@ func (c *Client) enqueueDownloadGroup(peerID, communityID, name string, total, o
 // enqueueDownloadGroupLocked records one range while c.mu is held. The second
 // result asks the caller to promote downloads after releasing the lock; no
 // network request is made while the lock is held.
-func (c *Client) enqueueDownloadGroupLocked(peerID, communityID, name string, total, offset, end int64, group string) (accepted, promote bool) {
-	if peerID == "" || communityID == "" || !acceptTransferName(name) {
+func (c *Client) enqueueDownloadGroupLocked(peerID, communityID, name, hash string, total, offset, end int64, group string) (accepted, promote bool) {
+	if peerID == "" || communityID == "" || !acceptTransferName(name) || !acceptDownloadHash(hash) {
 		return false, false
 	}
-	key := peerID + "|" + name
+	key := downloadMapKey(peerID, name, hash)
 	if c.downloads == nil {
 		c.downloads = map[string]*Download{}
 	}
@@ -445,6 +472,7 @@ func (c *Client) enqueueDownloadGroupLocked(peerID, communityID, name string, to
 	c.downloads[key] = &Download{
 		CommunityID: communityID,
 		Name:        name,
+		Hash:        hash,
 		PeerID:      peerID,
 		Offset:      offset,
 		Total:       total,
@@ -452,6 +480,7 @@ func (c *Client) enqueueDownloadGroupLocked(peerID, communityID, name string, to
 		Path:        part,
 		Started:     time.Now().Unix(),
 		End:         end,
+		Start:       offset,
 		Group:       group,
 		QueuedAt:    now,
 	}
@@ -470,7 +499,12 @@ type downloadGroupRow struct {
 // restored, so no GET can have been sent for a half-created logical download.
 // The caller must not hold c.mu.
 func (c *Client) enqueueDownloadGroupBatch(communityID, name string, total int64, rows []downloadGroupRow, group string) bool {
-	if communityID == "" || !acceptTransferName(name) || group == "" || len(rows) == 0 {
+	return c.enqueueDownloadGroupBatchHash(communityID, name, "", total, rows, group)
+}
+
+// enqueueDownloadGroupBatchHash queues one multi-source file selected by hash.
+func (c *Client) enqueueDownloadGroupBatchHash(communityID, name, hash string, total int64, rows []downloadGroupRow, group string) bool {
+	if communityID == "" || !acceptTransferName(name) || !acceptDownloadHash(hash) || group == "" || len(rows) == 0 {
 		return false
 	}
 	c.downloadWriteMu.Lock()
@@ -520,7 +554,7 @@ func (c *Client) enqueueDownloadGroupBatch(communityID, name string, total int64
 			c.mu.Unlock()
 			return false
 		}
-		key := row.peerID + "|" + name
+		key := downloadMapKey(row.peerID, name, hash)
 		if seen[key] {
 			c.mu.Unlock()
 			return false
@@ -541,7 +575,7 @@ func (c *Client) enqueueDownloadGroupBatch(communityID, name string, total int64
 		}
 	}
 	for _, row := range rows {
-		accepted, requestPromotion := c.enqueueDownloadGroupLocked(row.peerID, communityID, name, total, row.offset, row.end, group)
+		accepted, requestPromotion := c.enqueueDownloadGroupLocked(row.peerID, communityID, name, hash, total, row.offset, row.end, group)
 		if !accepted {
 			// A refused batch must not promote unrelated pre-existing rows after
 			// rolling back rows inserted by this request.
@@ -553,7 +587,7 @@ func (c *Client) enqueueDownloadGroupBatch(communityID, name string, total int64
 		promote = promote || requestPromotion
 	}
 	for _, row := range rows {
-		key := row.peerID + "|" + name
+		key := downloadMapKey(row.peerID, name, hash)
 		if dl := c.downloads[key]; dl != nil && dl.Group == group {
 			dl.GroupSize = len(rows)
 		}
@@ -654,7 +688,7 @@ type downloadJob struct {
 // A failed send marks the row as an error so it does not keep the slot and retry forever.
 func (c *Client) sendDownloadGET(job downloadJob) {
 	c.mu.Lock()
-	dl := c.downloads[job.peer+"|"+job.name]
+	dl := c.downloads[downloadMapKey(job.peer, job.name, job.row.Hash)]
 	if job.community == "" || dl == nil || dl != job.row || dl.Status != "active" || dl.CommunityID != job.community || dl.Offset != job.offset {
 		c.mu.Unlock()
 		return
@@ -673,7 +707,7 @@ func (c *Client) sendDownloadGET(job downloadJob) {
 		}
 		c.downloadWriteMu.Lock()
 		c.mu.Lock()
-		if current := c.downloads[job.peer+"|"+job.name]; current == job.row && current != nil && current.Status == "active" && current.CommunityID == job.community && current.Offset == job.offset {
+		if current := c.downloads[downloadMapKey(job.peer, job.name, job.row.Hash)]; current == job.row && current != nil && current.Status == "active" && current.CommunityID == job.community && current.Offset == job.offset {
 			current.Status = "error"
 			resetTransferSpeed(current)
 		}
@@ -685,7 +719,7 @@ func (c *Client) sendDownloadGET(job downloadJob) {
 		fail(nil)
 		return
 	}
-	req := files.GetReq{Name: job.name, Offset: job.offset, Length: job.length}
+	req := files.GetReq{Name: job.name, Hash: job.row.Hash, Offset: job.offset, Length: job.length}
 	b, err := files.Encode("GET", req)
 	if err != nil {
 		fail(err)
@@ -699,7 +733,7 @@ func (c *Client) sendDownloadGET(job downloadJob) {
 		return
 	}
 	c.mu.RLock()
-	current := c.conns[job.peer] == job.conn && c.linkCommunity[job.peer] == job.community && c.peerAdmittedLocked(job.peer, job.community) && !c.relayModeFor(job.peer, job.community) && c.downloads[job.peer+"|"+job.name] == job.row && job.row.Status == "active" && job.row.Offset == job.offset
+	current := c.conns[job.peer] == job.conn && c.linkCommunity[job.peer] == job.community && c.peerAdmittedLocked(job.peer, job.community) && !c.relayModeFor(job.peer, job.community) && c.downloads[downloadMapKey(job.peer, job.name, job.row.Hash)] == job.row && job.row.Status == "active" && job.row.Offset == job.offset
 	var writeErr error
 	if current {
 		writeErr = job.conn.WriteMessage(b)
@@ -727,7 +761,7 @@ func (c *Client) sendDownloadGET(job downloadJob) {
 func (c *Client) reconcileStaleDownloadGET(job downloadJob) {
 	c.downloadWriteMu.Lock()
 	c.mu.Lock()
-	dl := c.downloads[job.peer+"|"+job.name]
+	dl := c.downloads[downloadMapKey(job.peer, job.name, job.row.Hash)]
 	connectionCurrent := c.conns[job.peer] == job.conn && c.linkCommunity[job.peer] == job.community && c.peerAdmittedLocked(job.peer, job.community) && !c.relayModeFor(job.peer, job.community)
 	if dl == job.row && dl != nil && dl.Status == "active" && dl.CommunityID == job.community && dl.Offset == job.offset && !connectionCurrent {
 		dl.Status = "interrupted"
@@ -972,6 +1006,124 @@ func ensureEmptyDownloadFile(path string) error {
 	return files.WriteRangeWithin(root, name, 0, nil)
 }
 
+// freeDownloadName chooses the local name of a finished download.
+// The remote basename is kept when it is free. A second file with the same
+// basename and another hash gets a short hash suffix, then a counter, so the
+// earlier file is not replaced. At most 256 names are tried.
+func freeDownloadName(dir, base, hash string) string {
+	if base == "" || base == "." || base == ".." {
+		base = "fichier"
+	}
+	if _, err := os.Lstat(filepath.Join(dir, base)); os.IsNotExist(err) {
+		return base
+	}
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	short := hash
+	if len(short) > 8 {
+		short = short[:8]
+	}
+	if short == "" {
+		short = "copy"
+	}
+	candidate := stem + "-" + short + ext
+	if _, err := os.Lstat(filepath.Join(dir, candidate)); os.IsNotExist(err) {
+		return candidate
+	}
+	for i := 2; i <= 256; i++ {
+		candidate = fmt.Sprintf("%s-%s-%d%s", stem, short, i, ext)
+		if _, err := os.Lstat(filepath.Join(dir, candidate)); os.IsNotExist(err) {
+			return candidate
+		}
+	}
+	return candidate
+}
+
+// acceptDownloadHash keeps an empty hash, used by an older request, or a
+// SHA-256 digest in hexadecimal. Any other value is refused before it can
+// select a file or become part of a download key.
+func acceptDownloadHash(hash string) bool {
+	if hash == "" {
+		return true
+	}
+	if len(hash) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(hash)
+	return err == nil
+}
+
+// downloadMapKey identifies one download row. An empty hash keeps the older
+// peer|name key, so a request that does not name the bytes still finds its row.
+func downloadMapKey(peerID, name, hash string) string {
+	if hash == "" {
+		return peerID + "|" + name
+	}
+	return peerID + "|" + name + "|" + hash
+}
+
+// downloadKeyForFrameLocked finds the download that a data frame belongs to.
+// Frames carry the name and not the hash, so only one download of that peer
+// and name may be active. The caller holds c.mu.
+func (c *Client) downloadKeyForFrameLocked(peerID, name string) string {
+	var found string
+	matches := 0
+	for key, dl := range c.downloads {
+		if dl == nil || dl.PeerID != peerID || dl.Name != name {
+			continue
+		}
+		if dl.Status == "active" && !dl.RangeDone {
+			return key
+		}
+		found = key
+		matches++
+	}
+	if matches == 1 {
+		return found
+	}
+	return peerID + "|" + name
+}
+
+// downloadControlKeyLocked finds the row a pause, resume, or delete names.
+// A hash selects one row. Without a hash, the peer and name must identify
+// one unfinished row. The caller holds c.mu.
+func (c *Client) downloadControlKeyLocked(peerID, name, hash string) string {
+	if hash != "" {
+		return downloadMapKey(peerID, name, hash)
+	}
+	var found string
+	matches := 0
+	for key, dl := range c.downloads {
+		if dl == nil || dl.PeerID != peerID || dl.Name != name || dl.Status == "done" {
+			continue
+		}
+		found = key
+		matches++
+	}
+	if matches == 1 {
+		return found
+	}
+	if _, ok := c.downloads[peerID+"|"+name]; ok {
+		return peerID + "|" + name
+	}
+	return ""
+}
+
+// downloadNameBusyLocked reports whether this peer already has an active
+// download of name. Binary frames identify chunks by name, so a second hash
+// of the same name waits until the first send finishes. The caller holds c.mu.
+func downloadNameBusyLocked(items map[string]*Download, peerID, name string, except *Download) bool {
+	for _, dl := range items {
+		if dl == nil || dl == except || dl.PeerID != peerID || dl.Name != name {
+			continue
+		}
+		if dl.Status == "active" && !dl.RangeDone {
+			return true
+		}
+	}
+	return false
+}
+
 // acceptTransferName keeps a modest, canonical relative file name for a local
 // transfer command. Index entries use canonical relative names, so rejecting
 // absolute paths, dot components, and non-canonical spellings does not discard
@@ -1065,23 +1217,24 @@ func (c *Client) handleDownloadControl(w http.ResponseWriter, r *http.Request) {
 		Action string `json:"action"`
 		Peer   string `json:"peer"`
 		Name   string `json:"name"`
+		Hash   string `json:"hash"`
 	}
 	if err := decodeJSON(r, 4096, &req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	if !validHexID(req.Peer) || !acceptTransferName(req.Name) {
+	if !validHexID(req.Peer) || !acceptTransferName(req.Name) || !acceptDownloadHash(req.Hash) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	var ok bool
 	switch req.Action {
 	case "pause":
-		ok = c.pauseDownload(req.Peer, req.Name)
+		ok = c.pauseDownloadHash(req.Peer, req.Name, req.Hash)
 	case "resume":
-		ok = c.resumeDownload(req.Peer, req.Name)
+		ok = c.resumeDownloadHash(req.Peer, req.Name, req.Hash)
 	case "delete":
-		ok = c.deleteDownload(req.Peer, req.Name)
+		ok = c.deleteDownloadHash(req.Peer, req.Name, req.Hash)
 	default:
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
@@ -1096,7 +1249,11 @@ func (c *Client) handleDownloadControl(w http.ResponseWriter, r *http.Request) {
 // pauseDownload stops one active or queued download and lets the next queued file start.
 // The partial file is kept. A paused row does not occupy a slot.
 func (c *Client) pauseDownload(peerID, name string) (ok bool) {
-	key := peerID + "|" + name
+	return c.pauseDownloadHash(peerID, name, "")
+}
+
+// pauseDownloadHash pauses the download selected by name and hash.
+func (c *Client) pauseDownloadHash(peerID, name, hash string) (ok bool) {
 	c.downloadWriteMu.Lock()
 	promote := false
 	defer func() {
@@ -1106,14 +1263,35 @@ func (c *Client) pauseDownload(peerID, name string) (ok bool) {
 		}
 	}()
 	c.mu.Lock()
+	key := c.downloadControlKeyLocked(peerID, name, hash)
 	dl := c.downloads[key]
-	if dl == nil || (dl.Status != "active" && dl.Status != "queued") {
+	if dl == nil {
 		c.mu.Unlock()
 		return false
 	}
-	dl.Status = "paused"
-	resetTransferSpeed(dl)
+	paused := false
+	for _, row := range c.downloads {
+		if row == nil {
+			continue
+		}
+		if dl.Group == "" {
+			if row != dl {
+				continue
+			}
+		} else if row.Group != dl.Group {
+			continue
+		}
+		if row.Status != "active" && row.Status != "queued" {
+			continue
+		}
+		row.Status = "paused"
+		resetTransferSpeed(row)
+		paused = true
+	}
 	c.mu.Unlock()
+	if !paused {
+		return false
+	}
 	promote = true
 	return true
 }
@@ -1121,7 +1299,11 @@ func (c *Client) pauseDownload(peerID, name string) (ok bool) {
 // resumeDownload puts a paused download back on the queue, at the tail,
 // and starts it when a slot and the peer are free.
 func (c *Client) resumeDownload(peerID, name string) (ok bool) {
-	key := peerID + "|" + name
+	return c.resumeDownloadHash(peerID, name, "")
+}
+
+// resumeDownloadHash resumes the download selected by name and hash.
+func (c *Client) resumeDownloadHash(peerID, name, hash string) (ok bool) {
 	c.downloadWriteMu.Lock()
 	promote := false
 	defer func() {
@@ -1131,29 +1313,50 @@ func (c *Client) resumeDownload(peerID, name string) (ok bool) {
 		}
 	}()
 	c.mu.Lock()
+	key := c.downloadControlKeyLocked(peerID, name, hash)
 	dl := c.downloads[key]
-	if dl == nil || dl.Status != "paused" {
+	if dl == nil {
 		c.mu.Unlock()
 		return false
 	}
-	if !c.reusablePartialPathLocked(dl.Path, dl.Name) {
-		dl.Status = "error"
-		dl.RangeDone = false
-		resetTransferSpeed(dl)
-		c.mu.Unlock()
-		return false
+	resumed := false
+	now := time.Now().UnixNano()
+	for _, row := range c.downloads {
+		if row == nil {
+			continue
+		}
+		if dl.Group == "" {
+			if row != dl {
+				continue
+			}
+		} else if row.Group != dl.Group {
+			continue
+		}
+		if row.Status != "paused" {
+			continue
+		}
+		if !c.reusablePartialPathLocked(row.Path, row.Name) {
+			row.Status = "error"
+			row.RangeDone = false
+			resetTransferSpeed(row)
+			continue
+		}
+		if row.RangeDone {
+			// Do not request an already delivered range again. The other rows
+			// still own the completion of the logical file.
+			row.Status = "active"
+			resumed = true
+			continue
+		}
+		row.Status = "queued"
+		row.QueuedAt = now
+		resetTransferSpeed(row)
+		resumed = true
 	}
-	if dl.RangeDone {
-		// Do not request an already delivered range again. The other rows
-		// still own the completion of the logical file.
-		dl.Status = "active"
-		c.mu.Unlock()
-		promote = true
-		return true
-	}
-	dl.Status = "queued"
-	dl.QueuedAt = time.Now().UnixNano()
 	c.mu.Unlock()
+	if !resumed {
+		return false
+	}
 	promote = true
 	return true
 }
@@ -1189,7 +1392,11 @@ func (c *Client) retireCommunityDownloadsLocked(communityID string) []string {
 // multi-source group cancels the whole logical file, so no source is left writing
 // to a partial path after the user asked to remove it.
 func (c *Client) deleteDownload(peerID, name string) (ok bool) {
-	key := peerID + "|" + name
+	return c.deleteDownloadHash(peerID, name, "")
+}
+
+// deleteDownloadHash deletes the download selected by name and hash.
+func (c *Client) deleteDownloadHash(peerID, name, hash string) (ok bool) {
 	c.downloadWriteMu.Lock()
 	promote := false
 	defer func() {
@@ -1199,6 +1406,7 @@ func (c *Client) deleteDownload(peerID, name string) (ok bool) {
 		}
 	}()
 	c.mu.Lock()
+	key := c.downloadControlKeyLocked(peerID, name, hash)
 	dl := c.downloads[key]
 	if dl == nil || dl.Status == "done" {
 		c.mu.Unlock()
@@ -1295,6 +1503,11 @@ func (c *Client) admitUploadAtMetadataForSession(peerID, communityID, name, root
 	c.revokeInvalidUploadsLocked()
 	existing := c.uploads[key]
 	if existing != nil && existing.CommunityID != communityID {
+		return false, 0
+	}
+	if existing != nil && existing.LocalHash != "" && hash != "" && existing.LocalHash != hash && (existing.Status == "active" || existing.Status == "queued") {
+		// Frames carry the name, not the hash. Replacing this send would
+		// deliver the other file's bytes to the download already in flight.
 		return false, 0
 	}
 	gen := int64(1)
