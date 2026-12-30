@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"f2f/internal/protocol"
 )
@@ -88,6 +89,22 @@ func WaitPeerEvents(serverURL, communityID string, since int64, id *protocol.Pee
 
 // FetchPeers returns the list of other peers in the community.
 func FetchPeers(serverURL, communityID string, id *protocol.PeerIdentity, communitySecret string) ([]PeerInfo, error) {
+	return fetchPeers(httpClient, serverURL, communityID, id, communitySecret)
+}
+
+// FetchPeersWithin reloads the member list with a short deadline. An incoming
+// handshake uses it so a peer that just joined can be admitted before the
+// dialer abandons the nonce exchange.
+func FetchPeersWithin(serverURL, communityID string, id *protocol.PeerIdentity, communitySecret string, timeout time.Duration) ([]PeerInfo, error) {
+	if timeout <= 0 {
+		return FetchPeers(serverURL, communityID, id, communitySecret)
+	}
+	hc := &http.Client{Timeout: timeout, Transport: httpClient.Transport}
+	return fetchPeers(hc, serverURL, communityID, id, communitySecret)
+}
+
+// fetchPeers loads one signed member list with the supplied HTTP client.
+func fetchPeers(hc *http.Client, serverURL, communityID string, id *protocol.PeerIdentity, communitySecret string) ([]PeerInfo, error) {
 	st, err := SignStampWithCommunity(communityID, "list", id, communitySecret)
 	if err != nil {
 		return nil, err
@@ -106,7 +123,7 @@ func FetchPeers(serverURL, communityID string, id *protocol.PeerIdentity, commun
 	q.Set("community_signature", st.CommunitySignature)
 	u.RawQuery = q.Encode()
 
-	resp, err := GetURL(u.String())
+	resp, err := hc.Get(u.String())
 	if err != nil {
 		return nil, err
 	}

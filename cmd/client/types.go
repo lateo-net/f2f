@@ -107,48 +107,50 @@ type Client struct {
 	serverConfigMu sync.Mutex
 	// invalidShares marks loaded share roots that failed the current policy.
 	// Nil means that no configuration-load validation has been performed.
-	invalidShares    map[string]bool
-	peers            map[string][]PeerView
-	knownPeers       map[string]map[string]KnownPeer // community -> peer -> endpoint hints, never an admission list
-	lanPeers         map[string]lanHint              // peer -> local reachability hint, never an admission list
-	lanRates         map[string]lanSourceRate        // discovery source -> recent datagram count
-	lanMu            sync.Mutex                      // protects lanRates separately from c.mu
-	peerMiss         map[string]map[string]int       // community -> peer -> consecutive server lists that omitted the peer
-	peerListOK       map[string]bool                 // community -> last full peer list was accepted
-	dialRetryAt      map[string]time.Time            // community|peer -> next automatic direct dial
-	directClosedAt   map[string]time.Time            // community|peer -> last owned direct session close
-	knownPeersSaveMu sync.Mutex
-	profiles         map[string]map[string]peerProfile // community -> peer -> name and picture
-	profileAt        map[string]map[string]time.Time   // community -> peer -> last profile accepted
-	profileSent      map[string]map[string]string      // community -> peer -> hash of the profile last sent
-	linkCommunity    map[string]string                 // peer -> community used to reach them
-	profileRev       uint64                            // bumps when a stored name or picture changes
-	templateDropKey  string                            // last duplicate set already sent to the server
-	templateStamp    string                            // id and stylesheet hash of the appearance on screen
-	templateCheckMu  sync.Mutex                        // one active-theme check at a time
-	templateServerMu sync.Mutex                        // theme refresh versus server replacement
-	themeServer      string                            // server that owns the current theme revision
-	themeGeneration  uint64                            // increments when the server URL is replaced
-	themeRev         string                            // last theme-version revision already compared
-	themeRevWanted   string                            // latest revision the server announced
-	themeRevBusy     bool                              // one theme-version read at a time
-	sawThemeRev      bool                              // server announced a theme revision
-	themeListAsked   bool                              // startup theme list request already logged
-	themeRevLogged   bool                              // startup theme revision already logged
-	templateListMu   sync.Mutex                        // one remote theme-list read at a time
-	templateListBusy bool                              // a theme-list read is already running
-	templateListDone chan struct{}                     // closed when that read finishes
-	templateListBody []byte                            // last theme-list reply, reused by a waiting caller
-	conns            map[string]*session.SecureConn
-	dialing          map[string]bool            // community + peer keys currently being connected
-	relayMode        map[string]map[string]bool // community -> peer -> relay fallback
-	muted            map[string]bool
-	chat             map[string][]ChatMsg
-	wall             map[string][]ChatMsg
-	fileIdx          map[string]files.FileMeta
-	trigramIdx       map[string][]string // trigram -> file names
-	downloads        map[string]*Download
-	uploads          map[string]*Download
+	invalidShares      map[string]bool
+	peers              map[string][]PeerView
+	knownPeers         map[string]map[string]KnownPeer // community -> peer -> endpoint hints, never an admission list
+	lanPeers           map[string]lanHint              // peer -> local reachability hint, never an admission list
+	lanRates           map[string]lanSourceRate        // discovery source -> recent datagram count
+	lanMu              sync.Mutex                      // protects lanRates separately from c.mu
+	peerMiss           map[string]map[string]int       // community -> peer -> consecutive server lists that omitted the peer
+	peerListOK         map[string]bool                 // community -> last full peer list was accepted
+	admissionRefresh   map[string]chan struct{}        // community -> in-flight incoming admission reload
+	admissionRefreshAt map[string]time.Time            // community -> last incoming admission reload
+	dialRetryAt        map[string]time.Time            // community|peer -> next automatic direct dial
+	directClosedAt     map[string]time.Time            // community|peer -> last owned direct session close
+	knownPeersSaveMu   sync.Mutex
+	profiles           map[string]map[string]peerProfile // community -> peer -> name and picture
+	profileAt          map[string]map[string]time.Time   // community -> peer -> last profile accepted
+	profileSent        map[string]map[string]string      // community -> peer -> hash of the profile last sent
+	linkCommunity      map[string]string                 // peer -> community used to reach them
+	profileRev         uint64                            // bumps when a stored name or picture changes
+	templateDropKey    string                            // last duplicate set already sent to the server
+	templateStamp      string                            // id and stylesheet hash of the appearance on screen
+	templateCheckMu    sync.Mutex                        // one active-theme check at a time
+	templateServerMu   sync.Mutex                        // theme refresh versus server replacement
+	themeServer        string                            // server that owns the current theme revision
+	themeGeneration    uint64                            // increments when the server URL is replaced
+	themeRev           string                            // last theme-version revision already compared
+	themeRevWanted     string                            // latest revision the server announced
+	themeRevBusy       bool                              // one theme-version read at a time
+	sawThemeRev        bool                              // server announced a theme revision
+	themeListAsked     bool                              // startup theme list request already logged
+	themeRevLogged     bool                              // startup theme revision already logged
+	templateListMu     sync.Mutex                        // one remote theme-list read at a time
+	templateListBusy   bool                              // a theme-list read is already running
+	templateListDone   chan struct{}                     // closed when that read finishes
+	templateListBody   []byte                            // last theme-list reply, reused by a waiting caller
+	conns              map[string]*session.SecureConn
+	dialing            map[string]bool            // community + peer keys currently being connected
+	relayMode          map[string]map[string]bool // community -> peer -> relay fallback
+	muted              map[string]bool
+	chat               map[string][]ChatMsg
+	wall               map[string][]ChatMsg
+	fileIdx            map[string]files.FileMeta
+	trigramIdx         map[string][]string // trigram -> file names
+	downloads          map[string]*Download
+	uploads            map[string]*Download
 	// downloadWriteMu serializes partial-file writes and final renames. A
 	// multi-source file has several peers writing different ranges, so its
 	// completion check and rename must not overlap an in-flight chunk write.

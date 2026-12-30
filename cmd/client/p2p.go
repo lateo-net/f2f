@@ -355,80 +355,142 @@ func (c *Client) refreshPeers() {
 	c.mu.RUnlock()
 
 	for _, comm := range comms {
-		list, err := client.FetchPeers(server, comm.ID, c.identity, comm.Secret)
-		if err != nil {
-			if status, httpErr := client.HTTPStatus(err); httpErr {
-				c.noteServerHTTPStatus(status)
-			}
-			c.invalidatePeerAdmissionForConfig(comm, server, generation)
-			continue
+		if c.refreshCommunityPeers(comm, server, generation, 0) {
+			c.autoConnectCommunity(comm.ID)
 		}
-		var views []PeerView
-		for _, p := range list {
-			views = append(views, PeerView{
-				PeerID:         p.PeerID,
-				Endpoint:       p.Endpoint,
-				PublicEndpoint: p.PublicEndpoint,
-				PublicIP:       p.PublicIP,
-				Name:           p.Name,
-				LastSeen:       p.LastSeen,
-			})
-		}
-		c.mu.Lock()
-		if !c.communityRequestCurrentLocked(comm, server, generation) {
-			// The request belongs to the configuration snapshot used to sign it.
-			// A late response must not restore peers or profiles after leave.
-			c.mu.Unlock()
-			continue
-		}
-		if c.peerListOK == nil {
-			c.peerListOK = make(map[string]bool)
-		}
-		// Known endpoints are hints only. The fresh server list above is what
-		// authorizes attaching them and opening a new direct connection.
-		// One successful list may omit a peer during a short server gap. The
-		// previous view is kept for that single miss so a live LAN session stays up.
-		views = c.retainRecentPeersLocked(comm.ID, views)
-		for i := range views {
-			views[i].KnownEndpoints = c.knownEndpointsLocked(comm.ID, views[i].PeerID)
-		}
-		knownChanged := c.replaceKnownPeersLocked(comm.ID, views)
-		c.peerListOK[comm.ID] = true
-		c.peers[comm.ID] = views
-		present := make(map[string]bool, len(views))
-		var revoked []*session.SecureConn
-		profileChanged := false
-		for _, p := range views {
-			present[p.PeerID] = true
-			if c.notePresenceProfile(p.PeerID, comm.ID, p.Name) {
-				profileChanged = true
-			}
-		}
-		// A peer still absent after the grace miss is no longer a member.
-		// A leave, kick, or ban arrives as an offline event and closes at once.
-		for id := range c.conns {
-			if c.linkCommunity[id] == comm.ID && !present[id] {
-				if sec := c.revokeDirectConnLocked(id, comm.ID); sec != nil {
-					revoked = append(revoked, sec)
-				}
-			}
-		}
-		c.mu.Unlock()
-		for _, sec := range revoked {
-			sec.Close()
-		}
-		if knownChanged {
-			if err := c.saveKnownPeers(); err != nil {
-				log.Printf("save known peers: %v", err)
-			}
-		}
-		if profileChanged {
-			c.saveProfiles()
-		}
-		c.autoConnectCommunity(comm.ID)
 	}
 	c.resumePending()
 	c.reassignStalled()
+}
+
+// admissionRefreshTimeout bounds the member-list reload started by an incoming
+// handshake. The dialer waits 5 seconds for the nonce exchange, so this reload
+// stays at 2 seconds.
+const admissionRefreshTimeout = 2 * time.Second
+
+// admissionRefreshReuse is how long one incoming reload is reused before
+// another handshake may ask the server again. It limits a burst of unknown
+// peers to one list read per community.
+const admissionRefreshReuse = 2 * time.Second
+
+// refreshCommunityPeers replaces one community's member list from the server.
+// A zero timeout uses the ordinary peer-list read. The function reports whether
+// that fresh list was installed. It does not start outgoing dials.
+func (c *Client) refreshCommunityPeers(comm CommunityConfig, server string, generation uint64, timeout time.Duration) bool {
+	var list []client.PeerInfo
+	var err error
+	if timeout > 0 {
+		list, err = client.FetchPeersWithin(server, comm.ID, c.identity, comm.Secret, timeout)
+	} else {
+		list, err = client.FetchPeers(server, comm.ID, c.identity, comm.Secret)
+	}
+	if err != nil {
+		if status, httpErr := client.HTTPStatus(err); httpErr {
+			c.noteServerHTTPStatus(status)
+		}
+		c.invalidatePeerAdmissionForConfig(comm, server, generation)
+		return false
+	}
+	var views []PeerView
+	for _, p := range list {
+		views = append(views, PeerView{
+			PeerID:         p.PeerID,
+			Endpoint:       p.Endpoint,
+			PublicEndpoint: p.PublicEndpoint,
+			PublicIP:       p.PublicIP,
+			Name:           p.Name,
+			LastSeen:       p.LastSeen,
+		})
+	}
+	c.mu.Lock()
+	if !c.communityRequestCurrentLocked(comm, server, generation) {
+		// The request belongs to the configuration snapshot used to sign it.
+		// A late response must not restore peers or profiles after leave.
+		c.mu.Unlock()
+		return false
+	}
+	if c.peerListOK == nil {
+		c.peerListOK = make(map[string]bool)
+	}
+	// Known endpoints are hints only. The fresh server list above is what
+	// authorizes attaching them and opening a new direct connection.
+	// One successful list may omit a peer during a short server gap. The
+	// previous view is kept for that single miss so a live LAN session stays up.
+	views = c.retainRecentPeersLocked(comm.ID, views)
+	for i := range views {
+		views[i].KnownEndpoints = c.knownEndpointsLocked(comm.ID, views[i].PeerID)
+	}
+	knownChanged := c.replaceKnownPeersLocked(comm.ID, views)
+	c.peerListOK[comm.ID] = true
+	c.peers[comm.ID] = views
+	present := make(map[string]bool, len(views))
+	var revoked []*session.SecureConn
+	profileChanged := false
+	for _, p := range views {
+		present[p.PeerID] = true
+		if c.notePresenceProfile(p.PeerID, comm.ID, p.Name) {
+			profileChanged = true
+		}
+	}
+	// A peer still absent after the grace miss is no longer a member.
+	// A leave, kick, or ban arrives as an offline event and closes at once.
+	for id := range c.conns {
+		if c.linkCommunity[id] == comm.ID && !present[id] {
+			if sec := c.revokeDirectConnLocked(id, comm.ID); sec != nil {
+				revoked = append(revoked, sec)
+			}
+		}
+	}
+	c.mu.Unlock()
+	for _, sec := range revoked {
+		sec.Close()
+	}
+	if knownChanged {
+		if err := c.saveKnownPeers(); err != nil {
+			log.Printf("save known peers: %v", err)
+		}
+	}
+	if profileChanged {
+		c.saveProfiles()
+	}
+	return true
+}
+
+// refreshIncomingAdmission reloads one community list before an incoming
+// handshake is refused. A peer that has just joined can dial before this
+// client has received the join event. Concurrent handshakes share one reload,
+// and a reload newer than admissionRefreshReuse is not repeated.
+func (c *Client) refreshIncomingAdmission(comm CommunityConfig, server string, generation uint64) {
+	c.mu.Lock()
+	if c.admissionRefresh == nil {
+		c.admissionRefresh = make(map[string]chan struct{})
+	}
+	if c.admissionRefreshAt == nil {
+		c.admissionRefreshAt = make(map[string]time.Time)
+	}
+	if done := c.admissionRefresh[comm.ID]; done != nil {
+		c.mu.Unlock()
+		select {
+		case <-done:
+		case <-time.After(admissionRefreshTimeout):
+		}
+		return
+	}
+	if refreshed := c.admissionRefreshAt[comm.ID]; !refreshed.IsZero() && time.Since(refreshed) < admissionRefreshReuse {
+		c.mu.Unlock()
+		return
+	}
+	done := make(chan struct{})
+	c.admissionRefresh[comm.ID] = done
+	c.mu.Unlock()
+
+	c.refreshCommunityPeers(comm, server, generation, admissionRefreshTimeout)
+
+	c.mu.Lock()
+	c.admissionRefreshAt[comm.ID] = time.Now()
+	delete(c.admissionRefresh, comm.ID)
+	c.mu.Unlock()
+	close(done)
 }
 
 // peerListMissLimit is how many consecutive successful server lists may omit a
