@@ -40,6 +40,7 @@ func (s *Server) cleanup() {
 				if p.LastSeen < cutoff {
 					delete(c.peers, id)
 					delete(c.signals, id)
+					removeVoicePeerLocked(c, id)
 					left = append(left, gone{c, cid, id, p.LastSeen})
 					s.publishPeerLocked(c, peerEvent{PeerID: id, Online: false})
 				}

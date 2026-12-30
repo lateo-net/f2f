@@ -223,6 +223,7 @@ func configFileDefaults(lan bool) *orderedObject {
 	obj.setRaw("blocklists", []byte("[]"))
 	obj.setRaw("ip_whitelist", []byte("[]"))
 	obj.setRaw("client_ports", []byte("[]"))
+	obj.set("voice_room_metadata", cfg.VoiceRoomMetadata)
 	obj.setRaw("client_updates", mustCompact(clientUpdateDefaults(lan)))
 	obj.setRaw("server_updates", mustCompact(serverUpdateDefaults(lan)))
 	return obj

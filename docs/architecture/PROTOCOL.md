@@ -34,6 +34,8 @@ Les lectures sensibles exigent aussi `community_signature`, produite par la clé
 | GET | `/v1/peers` | Membres présents dans une communauté |
 | GET | `/v1/peer-events` | Changements récents de présence |
 | POST/GET | `/v1/signal` | Signalisation P2P et interrogation des signaux |
+| POST/GET | `/v1/voice/signal` | Signalisation vocale chiffrée et interrogation de sa file |
+| GET/POST | `/v1/voice/room` | Roster vocal optionnel selon `voice_room_metadata` |
 | POST | `/v1/relay` | Relais des messages quand le P2P échoue |
 | POST | `/v1/mod` | Silence, kick, ban et unban (créateur uniquement) |
 | POST | `/v1/community/leave` | Départ d’un membre |
@@ -85,6 +87,14 @@ Pour la présence, `endpoint` est l’endpoint privé déclaré par le client et
 `POST /v1/signal` accepte des corps de 256 Kio au plus et conserve jusqu’à 32 signaux par destinataire. `GET` interroge la file avec la signature pair et `community_signature`, toutes deux couvrant `signal-poll`, et une présence courante. Une communauté inconnue ou non admise est refusée, jamais créée.
 
 `POST /v1/relay` accepte des corps de 2 Mio au plus. Le destinataire doit être présent ; la file partagée avec les signaux est limitée à 32 messages. La signature pair couvre `to|payload`, y compris un destinataire vide pour une diffusion ; le serveur refuse toute modification de la destination. Une retransmission exacte est acquittée sans mettre le message en file une seconde fois, avec un cache borné. Les messages restent chiffrés avec le secret de communauté. Le relais ne transporte pas les fichiers. Un message `PROFILE` sur le lien direct, ou dans ce relais, porte le pseudonyme et, s'il y en a une, une image JPEG ou PNG d'au plus 96 pixels et 32 Ko. Le serveur ne voit pas cette image. Un client n'accepte qu'une mise à jour de ce profil toutes les 30 secondes. Une image qui n'est pas un JPEG ou un PNG est ignorée ; le pseudonyme est quand même retenu.
+
+### Signalisation vocale
+
+`POST /v1/voice/signal` transporte une charge opaque au format `call_id.scope.base64(ciphertext)`. Le serveur vérifie la signature Ed25519 couvrant `to|payload`, la présence de l’émetteur et du destinataire, puis conserve au plus 16 messages par destinataire ; le corps HTTP est limité à 256 Kio. `GET /v1/voice/signal` exige la signature pair et `community_signature` couvrant `voice-signal-poll`, ainsi qu’une présence courante. Le serveur ne déchiffre pas le message.
+
+La clé AES-256-GCM est dérivée localement par HKDF à partir du secret et de l’identifiant de communauté. Les données authentifiées associées sont `community_id|from|to|scope|call_id`, qui lient le ciphertext à son routage complet. Le client vérifie aussi que les champs internes du message correspondent à l’enveloppe avant de le remettre au navigateur. Les files, les caches de rejouement et les files du navigateur sont bornés.
+
+`GET /v1/voice/room` lit un roster avec les signatures `voice-room-read` ; `POST /v1/voice/room` signe une action `join` ou `leave`. Le mode `client` de `voice_room_metadata` désactive ces routes serveur. Les routes locales du client `/voice/config`, `/voice/signals` et `/voice/room` exigent le jeton de l’interface locale et n’exposent ni secret de communauté ni clé privée.
 
 ### Mur
 

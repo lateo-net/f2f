@@ -27,6 +27,15 @@ type SharedDir struct {
 	Community string `json:"community,omitempty"` // empty = all communities; otherwise restricted to this community name or ID
 }
 
+// VoiceICEServer describes one optional browser STUN/TURN endpoint. Credentials
+// stay in the private client configuration and are returned only to the
+// authenticated local voice configuration endpoint.
+type VoiceICEServer struct {
+	URLs       []string `json:"urls"`
+	Username   string   `json:"username,omitempty"`
+	Credential string   `json:"credential,omitempty"`
+}
+
 // serverHTTPTimeout is how long the client waits for a short server reply.
 // Shared hosting and the public internet often answer GET /v1/info in more
 // than three seconds. A tighter wait marked the link down while the server
@@ -82,6 +91,7 @@ type Config struct {
 	GitAutoInstall    bool              `json:"git_auto_install,omitempty"`
 	UpdateChannel     string            `json:"update_channel,omitempty"` // canal choisi seulement si l'administrateur l'a laissé libre
 	PersistChatOutbox bool              `json:"persist_chat_outbox,omitempty"`
+	VoiceICEServers   []VoiceICEServer  `json:"voice_ice_servers,omitempty"`
 	MaxDownloads      int               `json:"max_downloads,omitempty"`  // 0 means defaultMaxDownloads
 	MaxUploads        int               `json:"max_uploads,omitempty"`    // 0 means defaultMaxUploads
 	UploadMBps        int               `json:"upload_mbps,omitempty"`    // 0 means unlimited; a set cap is mebibytes per second, at least 1
@@ -186,27 +196,30 @@ type Client struct {
 	searchGeneration       uint64 // invalidates local and asynchronous results from an older search
 	// searchPeerGeneration records which UI generation asked each direct peer
 	// for results. A late response from an older request is not accepted.
-	searchPeerGeneration   map[string]uint64
-	searchUntil            time.Time
-	searchSeen             map[string]time.Time
-	lastUISearch           time.Time
-	lastGitUpdate          time.Time
-	lastGitCheck           time.Time
-	gitCheckForce          bool // prochain contrôle même si le précédent date de moins de deux minutes
-	gitCheckNote           string
-	gitCheckStatus         string
-	gitInstallAt           time.Time
-	gitInstallRetry        bool
-	gitAutoWake            chan struct{}
-	peerScores             map[string]int64
-	rateGlobal             *rate.Limiter
-	rateGlobalBps          int64 // byte rate of rateGlobal; rebuilt when the cap changes
-	ratePerPeer            map[string]*rate.Limiter
-	ln                     net.Listener
-	listenMu               sync.Mutex          // serializes the peer listener bind and a later rebind
-	clientPorts            protocol.PortRanges // empty: the server has not restricted peer ports
-	peerEventsHold         bool                // server keeps GET /v1/peer-events open; false until /v1/info says so
-	pm                     map[string][]ChatMsg
+	searchPeerGeneration map[string]uint64
+	searchUntil          time.Time
+	searchSeen           map[string]time.Time
+	lastUISearch         time.Time
+	lastGitUpdate        time.Time
+	lastGitCheck         time.Time
+	gitCheckForce        bool // prochain contrôle même si le précédent date de moins de deux minutes
+	gitCheckNote         string
+	gitCheckStatus       string
+	gitInstallAt         time.Time
+	gitInstallRetry      bool
+	gitAutoWake          chan struct{}
+	peerScores           map[string]int64
+	rateGlobal           *rate.Limiter
+	rateGlobalBps        int64 // byte rate of rateGlobal; rebuilt when the cap changes
+	ratePerPeer          map[string]*rate.Limiter
+	ln                   net.Listener
+	listenMu             sync.Mutex          // serializes the peer listener bind and a later rebind
+	clientPorts          protocol.PortRanges // empty: the server has not restricted peer ports
+	peerEventsHold       bool                // server keeps GET /v1/peer-events open; false until /v1/info says so
+	pm                   map[string][]ChatMsg
+	// voice holds ephemeral browser metadata. It is protected by its own
+	// mutex and is never persisted to disk.
+	voice                  voiceClientState
 	serverOK               bool
 	serverHTTPStatus       int // last HTTP error status, distinct from a network failure
 	serverInfoMu           sync.Mutex

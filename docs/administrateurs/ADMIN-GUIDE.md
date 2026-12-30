@@ -50,12 +50,15 @@ Aucun flag métier n’est nécessaire (seul `-config` ou `F2F_CONFIG`).
   "filter_words": true,
   "blocklist": "/etc/f2f/blocklist.txt",
   "ip_whitelist": [],
+  "voice_room_metadata": "hybrid",
   "auto_bluetack_level1": false,
   "blocklists": []
 }
 ```
 
 `ollama_url` peut désigner un endpoint local ou distant : proxy, load-balancer ou service LLM tel qu’Olla. Le serveur f2f appelle cette URL ; le service LLM n’a pas besoin d’être installé sur la même machine.
+
+`voice_room_metadata` contrôle le roster vocal optionnel : `client` désactive les routes de roster côté serveur, tandis que `hybrid` et `server` les autorisent. Le défaut est `hybrid`. Les messages vocaux restent chiffrés. La page `/voice` implémente les appels ; la validation de bout en bout avec deux navigateurs réels reste à faire.
 
 ### Commandes d’administration
 

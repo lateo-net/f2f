@@ -121,9 +121,11 @@ Légende :
 
 ## À faire — Communications et sondages
 
-- [ ] Chat vocal (PM et chatroom) :
-  - [ ] Indicateur visuel lorsqu’un participant est en train de parler.
-  - [ ] Coupe du son distincte pour tous les PM d’un côté et pour la chatroom de l’autre.
+- [~] Chat vocal (PM et chatroom) :
+  - [x] Signalisation chiffrée, file locale bornée et roster optionnel : API client/serveur et pont local implémentés avec tests.
+  - [~] Interface WebRTC pour les appels PM et chatroom : page `/voice` et flux simulés implémentés ; validation avec deux navigateurs réels à faire.
+  - [~] Indicateur visuel lorsqu’un participant est en train de parler : analyse locale de l’audio implémentée, validation navigateur à faire.
+  - [~] Coupe du son distincte pour tous les PM d’un côté et pour la chatroom de l’autre : deux flux microphone indépendants implémentés, validation navigateur à faire.
 - [~] Sondages de communauté :
   - [x] Tous les membres peuvent proposer un sondage.
   - [x] Maximum 2 sondages actifs par membre, sans limite pour le modérateur.

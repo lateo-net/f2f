@@ -41,7 +41,8 @@ type Config struct {
 	AutoBluetackL1         bool           `json:"auto_bluetack_level1"`
 	Terms                  string         `json:"terms"` // public terms; omitted uses defaultTerms, empty disables them
 	ProxyToken             string         `json:"proxy_token,omitempty"`
-	ClientPorts            []string       `json:"client_ports,omitempty"` // peer ports clients may use; empty means any
+	ClientPorts            []string       `json:"client_ports,omitempty"`        // peer ports clients may use; empty means any
+	VoiceRoomMetadata      string         `json:"voice_room_metadata,omitempty"` // client, hybrid, or server room roster policy
 	ClientUpdates          *update.Config `json:"client_updates,omitempty"`
 	ServerUpdates          *update.Config `json:"server_updates,omitempty"`
 	publishedUpdates       update.Policy  `json:"-"`
@@ -64,6 +65,7 @@ func loadConfig(path string) Config {
 		AutoBluetackL1:         false, // off by default (air-gap friendly)
 		Terms:                  defaultTerms,
 		FilterWords:            true, // omitted key stays on; "filter_words": false is the off switch
+		VoiceRoomMetadata:      protocol.VoiceMetadataHybrid,
 	}
 	if path == "" {
 		return cfg
@@ -79,6 +81,13 @@ func loadConfig(path string) Config {
 		// Unmarshal can apply fields before returning a type error. Return the
 		// original defaults rather than a partially parsed configuration.
 		return defaults
+	}
+	if cfg.VoiceRoomMetadata == "" {
+		cfg.VoiceRoomMetadata = protocol.VoiceMetadataHybrid
+	}
+	if !protocol.ValidVoiceMetadataMode(cfg.VoiceRoomMetadata) {
+		log.Printf("invalid voice_room_metadata %q; using client-only roster metadata", cfg.VoiceRoomMetadata)
+		cfg.VoiceRoomMetadata = protocol.VoiceMetadataClient
 	}
 	expandConfigPaths(&cfg)
 	cfg.MetricsIntervalMinutes = normalizeMetricsIntervalMinutes(cfg.MetricsIntervalMinutes)

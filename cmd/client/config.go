@@ -108,6 +108,9 @@ func (c *Client) loadConfig() error {
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		return err
 	}
+	if err := validateVoiceICEServers(cfg.VoiceICEServers); err != nil {
+		return err
+	}
 	var legacy struct {
 		RecentPeers json.RawMessage `json:"recent_peers"`
 	}

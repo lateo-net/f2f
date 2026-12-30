@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-// TestDocumentationButtonSitsBetweenReportsAndTerms checks that Documentation
-// is a separate button between the reports and Conditions controls.
-func TestDocumentationButtonSitsBetweenReportsAndTerms(t *testing.T) {
+// TestDocumentationAndTermsShareUserZone checks that Documentation and
+// Conditions stay together after the separate voice zone.
+func TestDocumentationAndTermsShareUserZone(t *testing.T) {
 	start := strings.Index(homePage, `<div class="topbar">`)
 	row := strings.Index(homePage, `<div class="status-row">`)
 	if start < 0 || row < start {
@@ -15,10 +15,12 @@ func TestDocumentationButtonSitsBetweenReportsAndTerms(t *testing.T) {
 	}
 	head := homePage[start:row]
 	reportsAt := strings.Index(head, `id="reports-open"`)
+	voiceAt := strings.Index(head, `class="topbar-voice"`)
+	userAt := strings.Index(head, `class="topbar-user"`)
 	docsAt := strings.Index(head, `id="docs-link"`)
 	termsAt := strings.Index(head, `id="terms-open"`)
-	if reportsAt < 0 || docsAt < reportsAt || termsAt < docsAt {
-		t.Fatalf("documentation button must be between reports and Conditions: %s", head)
+	if reportsAt < 0 || voiceAt < reportsAt || userAt < voiceAt || docsAt < userAt || termsAt < docsAt {
+		t.Fatalf("documentation and Conditions must follow the voice zone: %s", head)
 	}
 	if !strings.Contains(head, `<button type="button" class="ghost" id="docs-link"`) {
 		t.Fatal("Documentation must be a button in the title row")

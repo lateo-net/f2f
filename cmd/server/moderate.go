@@ -135,6 +135,7 @@ func (s *Server) handleMod(w http.ResponseWriter, r *http.Request) {
 		c.silenced[req.Target] = until
 		delete(c.peers, req.Target)
 		delete(c.signals, req.Target)
+		removeVoicePeerLocked(c, req.Target)
 		log.Printf("kick %s from %s by %s (silenced until %d)", shortID(req.Target), shortID(req.CommunityID), shortID(req.PeerID), until)
 		s.publishPeerLocked(c, peerEvent{PeerID: req.Target, Online: false})
 		unlock = false
@@ -146,6 +147,7 @@ func (s *Server) handleMod(w http.ResponseWriter, r *http.Request) {
 		}
 		delete(c.peers, req.Target)
 		delete(c.signals, req.Target)
+		removeVoicePeerLocked(c, req.Target)
 		c.banned[req.Target] = true
 		log.Printf("ban %s from %s by %s", shortID(req.Target), shortID(req.CommunityID), shortID(req.PeerID))
 		s.publishPeerLocked(c, peerEvent{PeerID: req.Target, Online: false})

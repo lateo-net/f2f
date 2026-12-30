@@ -338,6 +338,10 @@ func main() {
 	if s.maxClients <= 0 {
 		s.maxClients = defaultMaxClients
 	}
+	s.voiceRoomMetadata = cfg.VoiceRoomMetadata
+	if !protocol.ValidVoiceMetadataMode(s.voiceRoomMetadata) {
+		s.voiceRoomMetadata = protocol.VoiceMetadataClient
+	}
 	logStartupConfig(cfg, s.modLevel, s.maxClients, s.ollama, termsTooLong)
 	// Metrics run even when no LLM connector is configured. The same loop
 	// asks the connector about auth failures only when that connector exists.
@@ -369,6 +373,8 @@ func main() {
 	mux.HandleFunc("/v1/peers", s.handlePeers)
 	mux.HandleFunc("/v1/peer-events", s.handlePeerEvents)
 	mux.HandleFunc("/v1/signal", s.handleSignal)
+	mux.HandleFunc("/v1/voice/signal", s.handleVoiceSignal)
+	mux.HandleFunc("/v1/voice/room", s.handleVoiceRoom)
 	mux.HandleFunc("/v1/bot", s.handleBot)
 	mux.HandleFunc("/v1/mod", s.handleMod)
 	mux.HandleFunc("/v1/role", s.handleRole)

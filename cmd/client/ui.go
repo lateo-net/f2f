@@ -50,17 +50,18 @@ func (c *Client) probeServer() {
 		}
 		if ok {
 			var info struct {
-				ReviewReported bool            `json:"review_reported"`
-				Ollama         bool            `json:"ollama"`
-				OllamaUp       bool            `json:"ollama_up"`
-				OllamaExpert   bool            `json:"ollama_expert"`
-				TermsSHA256    string          `json:"terms_sha256"`
-				FilterWords    *bool           `json:"filter_words"`
-				ClientPorts    [][]int         `json:"client_ports"`
-				ThemesRev      string          `json:"themes_rev"`
-				PeerEventsHold bool            `json:"peer_events_hold"`
-				CommunityItems *bool           `json:"community_items"`
-				ClientUpdates  json.RawMessage `json:"client_updates"`
+				ReviewReported    bool            `json:"review_reported"`
+				Ollama            bool            `json:"ollama"`
+				OllamaUp          bool            `json:"ollama_up"`
+				OllamaExpert      bool            `json:"ollama_expert"`
+				TermsSHA256       string          `json:"terms_sha256"`
+				FilterWords       *bool           `json:"filter_words"`
+				ClientPorts       [][]int         `json:"client_ports"`
+				ThemesRev         string          `json:"themes_rev"`
+				PeerEventsHold    bool            `json:"peer_events_hold"`
+				CommunityItems    *bool           `json:"community_items"`
+				ClientUpdates     json.RawMessage `json:"client_updates"`
+				VoiceRoomMetadata string          `json:"voice_room_metadata"`
 			}
 			decodeErr := json.Unmarshal(infoResult.body, &info)
 			review = info.ReviewReported
@@ -85,6 +86,7 @@ func (c *Client) probeServer() {
 				c.noteThemeRevForConfig(info.ThemesRev, raw, themeGeneration)
 				c.notePeerEventsHold(info.PeerEventsHold)
 				c.noteUpdatePolicy(raw, info.ClientUpdates)
+				c.setVoiceMetadata(info.VoiceRoomMetadata)
 			}
 			latency = time.Since(started)
 			c.noteTerms(raw, info.TermsSHA256)
@@ -822,6 +824,14 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 		c.handleIcon(w, r)
 	case "/state":
 		c.handleState(w, r)
+	case "/voice":
+		c.renderVoicePage(w, r)
+	case "/voice/config":
+		c.handleVoiceConfig(w, r)
+	case "/voice/signals":
+		c.handleVoiceSignals(w, r)
+	case "/voice/room":
+		c.handleVoiceRoom(w, r)
 	case "/browse":
 		c.handleBrowse(w, r)
 	case "/remove-dir":

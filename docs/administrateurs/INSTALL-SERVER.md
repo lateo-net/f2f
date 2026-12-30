@@ -55,6 +55,7 @@ Principaux champs :
 - `blocklists` : URLs HTTPS supplémentaires (optionnel) ; redirections refusées, taille bornée
 - `ip_whitelist` : plages CIDR IPv4/IPv6 autorisées uniquement ; vide ou absent désactive la restriction
 - `client_ports` : ports pair-à-pair que les clients peuvent annoncer. Vide ou absent : tous les ports autorisés (1025–65535). Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#ports-des-clients)
+- `voice_room_metadata` : politique du roster vocal optionnel (`client`, `hybrid` ou `server` ; défaut `hybrid`). `client` désactive les routes de roster côté serveur ; les messages vocaux restent chiffrés et ne sont jamais lisibles par le serveur
 - `metrics_interval_minutes` : intervalle des métriques et de la ligne `resources:` du journal. Multiple de 8, défaut 16. `F2F_METRICS_INTERVAL_MINUTES` le surcharge
 - `client_updates` : politique de mise à jour imposée aux clients. Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#mise-à-jour-des-clients)
 - `server_updates` : source locale des mises à jour du serveur. Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#mise-à-jour-du-serveur)

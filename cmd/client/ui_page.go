@@ -28,7 +28,9 @@ h1 { margin-bottom: .2rem; }
 .topbar-user:not(:has(button:not([hidden]))),
 .topbar-admin:not(:has(button:not([hidden]))) { display: none; }
 .topbar-admin:has(button:not([hidden])) { margin-right: .75rem; }
-#terms-open, #reports-open, #docs-link { flex: none; margin: 0; }
+/* The voice zone is logical only: its link joins the parent flex row. */
+.topbar-voice { display: contents; }
+#terms-open, #reports-open, #docs-link, #voice-link { flex: none; margin: 0; }
 #terms-box, #reports-box { position: fixed; inset: 0; z-index: 90; background: rgba(28, 28, 28, .45); display: flex; align-items: center; justify-content: center; padding: 1rem; }
 .terms-card { background: #fff; color: #1c1c1c; width: min(100%, 40rem); max-height: min(80vh, 36rem); overflow: auto; border-radius: 10px; padding: 1rem 1.1rem; box-sizing: border-box; }
 /* The report list scrolls. The cross stays in the header, so closing does not
@@ -326,9 +328,13 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
 <div class="topbar">
 <h1 class="brand"><img class="mark" src="/f2f_alt.png" alt="" width="53" height="53">f2f</h1>
 <div class="topbar-actions">
-<div class="topbar-admin"></div>
-<div class="topbar-user">
+<div class="topbar-admin">
 <button type="button" class="ghost" id="reports-open" hidden data-t="reports_open" data-tip-key="reports_help"></button>
+</div>
+<div class="topbar-voice">
+<a class="ghost" id="voice-link" href="/voice" data-t="voice_title"></a>
+</div>
+<div class="topbar-user">
 <button type="button" class="ghost" id="docs-link" data-t="tab_docs"></button>
 <button type="button" class="ghost" id="terms-open" hidden data-t="terms_open" data-tip-key="terms_help"></button>
 </div>

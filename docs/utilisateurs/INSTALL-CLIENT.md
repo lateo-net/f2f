@@ -141,6 +141,9 @@ Dans `f2f-config.json` :
 - `shared_dirs`
 - `listen_addr` (écoute pair-à-pair ; le client peut le remplacer par un port des plages publiées par le serveur). Le défaut `0.0.0.0:0` ouvre aussi IPv6 lorsque cette famille est disponible, et l’adresse annoncée sur le réseau local préfère IPv4. Une adresse précise reste limitée à cette adresse. `[::]:0` demande explicitement les deux familles
 - `public_endpoint` (facultatif ; `hôte public:port` lorsque la box redirige ce port vers la machine)
+- `voice_ice_servers` (facultatif) : serveurs STUN/TURN du navigateur, par exemple `[{"urls":["stun:stun.example.org:3478"]}]`. Les identifiants TURN restent dans ce fichier local et ne sont remis au navigateur que par la route authentifiée `/voice/config`
+
+Le client chiffre les messages de signalement vocal avec une clé dérivée du secret de communauté. Les routes locales `/voice/signals` et `/voice/room` sont réservées à l’interface et exigent son jeton ; le secret de communauté et la clé privée ne sont jamais transmis au navigateur. La page `/voice` implémente les appels PM et le mesh de chatroom ; la validation de bout en bout avec deux navigateurs réels reste à faire.
 
 Les indices de pairs sont stockés séparément dans `known-peers.enc`, chiffrés localement et jamais utilisés comme liste d’admission.
 

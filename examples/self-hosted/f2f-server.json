@@ -26,6 +26,7 @@
   ],
   "ip_whitelist": [],
   "client_ports": [],
+  "voice_room_metadata": "hybrid",
   "proxy_token": "",
   "client_updates": {
     "enabled": true,

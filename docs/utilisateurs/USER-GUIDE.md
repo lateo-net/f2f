@@ -25,6 +25,17 @@ L’onglet **Documentation** affiche les guides du projet. Il utilise les fichie
 
 Si le client redémarre alors qu’une page de son interface est ouverte, celle-ci recharge automatiquement toute la page pour prendre en compte la nouvelle version de l’interface.
 
+## Appels vocaux
+
+La page **`/voice`** (lien dans la barre supérieure) permet de faire un appel privé ou de rejoindre l’appel d’une chatroom. Le navigateur demande l’accès au microphone seulement lorsque tu commences ou rejoins un appel.
+
+- **Appel privé** : choisis un pair, clique sur **Appeler**, puis accepte ou refuse l’appel entrant.
+- **Chatroom** : clique sur **Rejoindre l’appel**. Les participants sont reliés en mesh ; **Quitter l’appel** ferme ta participation.
+- **Couper les PM** et **Couper la chatroom** agissent sur deux flux microphone distincts.
+- Les participants qui parlent sont signalés dans la liste **Participants qui parlent**. Si le navigateur bloque la lecture audio, utilise le lecteur audio affiché.
+
+Les messages de signalement sont chiffrés avec le secret de communauté. Le serveur ne voit pas le son, les descriptions SDP ou les candidats ICE.
+
 ## Créer ou rejoindre une communauté
 
 ### Création

@@ -52,6 +52,12 @@ type Community struct {
 	peerSeq      int64
 	peerLog      []peerEvent // recent presence changes, capped
 	peerWake     chan struct{}
+	// Voice signaling and the optional server-side room roster are deliberately
+	// separate from text signals. Voice payloads remain opaque to the server.
+	voiceSignals map[string][]SignalMsg
+	voiceSeen    map[string]time.Time
+	voiceRoom    map[string]int64
+	voiceRoomRev uint64
 }
 
 // peerEvent is one presence change pushed to the other members.
@@ -134,6 +140,11 @@ type Server struct {
 	wallFetches            map[string]*wallFetch
 	writeLimiter           map[string]*rate.Limiter // wall, relay, and signal writes; not the index budget
 	wallPeerLimiter        map[string]*rate.Limiter // wall appends per signing key
+	voiceWriteLimiter      map[string]*rate.Limiter // voice signaling writes per address
+	voicePeerWriteLimiter  map[string]*rate.Limiter // voice signaling writes per member/community
+	voiceReadLimiter       map[string]*rate.Limiter // voice signaling and roster reads
+	voiceRoomLimiter       map[string]*rate.Limiter // room join/leave writes
+	voiceRoomMetadata      string                   // client, hybrid, or server roster policy
 	proxyFront             bool                     // true when a local reverse proxy is the public entry
 	ollamaWatched          atomic.Bool              // true while the periodic availability watcher is active
 	hookMu                 sync.Mutex
@@ -196,6 +207,11 @@ func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, bloc
 		indexReplaceLimiter:    make(map[string]*rate.Limiter),
 		writeLimiter:           make(map[string]*rate.Limiter),
 		wallPeerLimiter:        make(map[string]*rate.Limiter),
+		voiceWriteLimiter:      make(map[string]*rate.Limiter),
+		voicePeerWriteLimiter:  make(map[string]*rate.Limiter),
+		voiceReadLimiter:       make(map[string]*rate.Limiter),
+		voiceRoomLimiter:       make(map[string]*rate.Limiter),
+		voiceRoomMetadata:      protocol.VoiceMetadataHybrid,
 		expertBotLimit:         make(map[string]*rate.Limiter),
 		expertBotSlots:         make(chan struct{}, expertBotConcurrency),
 		botGenerationLimit:     make(map[string]*rate.Limiter),
@@ -238,6 +254,9 @@ func newCommunity(creator, communityKey string, bans map[string]bool) *Community
 		indexes:      make(map[string][]byte),
 		indexTS:      make(map[string]int64),
 		peerWake:     make(chan struct{}),
+		voiceSignals: make(map[string][]SignalMsg),
+		voiceSeen:    make(map[string]time.Time),
+		voiceRoom:    make(map[string]int64),
 	}
 }
 

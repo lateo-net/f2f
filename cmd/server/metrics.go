@@ -261,18 +261,20 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	level, pct, _, _ := s.indexUse()
 	info := map[string]any{
-		"allow_create":     s.allowCreate,
-		"community_items":  !s.communityItemsDisabled,
-		"review_reported":  s.reviewReported,
-		"filter_words":     s.filterWords,
-		"ollama":           s.ollama.Enabled(),
-		"ollama_up":        s.ollama.Up(),
-		"ollama_expert":    s.ollamaExpert != nil && s.ollamaExpert.Enabled(),
-		"terms_sha256":     s.termsHash,
-		"client_ports":     s.clientPorts.Pairs(),
-		"themes_rev":       s.themeCatalogRev(),
-		"peer_events_hold": s.peerEventsHold(),
-		"client_updates":   s.publishedClientUpdates(),
+		"allow_create":        s.allowCreate,
+		"community_items":     !s.communityItemsDisabled,
+		"review_reported":     s.reviewReported,
+		"filter_words":        s.filterWords,
+		"ollama":              s.ollama.Enabled(),
+		"ollama_up":           s.ollama.Up(),
+		"ollama_expert":       s.ollamaExpert != nil && s.ollamaExpert.Enabled(),
+		"terms_sha256":        s.termsHash,
+		"client_ports":        s.clientPorts.Pairs(),
+		"voice":               true,
+		"voice_room_metadata": s.voiceMetadataMode(),
+		"themes_rev":          s.themeCatalogRev(),
+		"peer_events_hold":    s.peerEventsHold(),
+		"client_updates":      s.publishedClientUpdates(),
 	}
 	q := r.URL.Query()
 	authFields := []string{"community_id", "peer_id", "timestamp", "signature", "public_key", "community_signature"}

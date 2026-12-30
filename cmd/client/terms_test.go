@@ -56,11 +56,9 @@ func TestTermsButtonSitsOnTheTitleLine(t *testing.T) {
 	}
 }
 
-// TestReportsButtonSitsBesideTerms checks the moderator control is on the
-// title row, in the user group to the left of Conditions, and that a
-// member does not see it. Conditions stays the rightmost user button.
-// The admin group is the other group and stays empty of these buttons.
-func TestReportsButtonSitsBesideTerms(t *testing.T) {
+// TestTopbarActionZones checks the three logical action groups: moderation,
+// voice, then Documentation and Conditions. The groups have no visible frame.
+func TestTopbarActionZones(t *testing.T) {
 	start := strings.Index(homePage, `<div class="topbar">`)
 	row := strings.Index(homePage, `<div class="status-row">`)
 	if start < 0 || row < start {
@@ -68,14 +66,23 @@ func TestReportsButtonSitsBesideTerms(t *testing.T) {
 	}
 	head := homePage[start:row]
 	adminAt := strings.Index(head, `class="topbar-admin"`)
+	voiceAt := strings.Index(head, `class="topbar-voice"`)
 	userAt := strings.Index(head, `class="topbar-user"`)
 	termsAt := strings.Index(head, `id="terms-open"`)
 	reportsAt := strings.Index(head, `id="reports-open"`)
-	if adminAt < 0 || userAt < adminAt || reportsAt < userAt || termsAt < reportsAt {
-		t.Fatalf("reports belong left of Conditions, in the user group: %s", head)
+	docsAt := strings.Index(head, `id="docs-link"`)
+	if adminAt < 0 || voiceAt < adminAt || userAt < voiceAt || reportsAt < adminAt || reportsAt > voiceAt || docsAt < userAt || termsAt < docsAt {
+		t.Fatalf("topbar zones are out of order: %s", head)
 	}
-	if strings.Contains(head[adminAt:userAt], `id="reports-open"`) || strings.Contains(head[adminAt:userAt], `id="terms-open"`) {
-		t.Fatal("user buttons belong in the user group")
+	adminZone := head[adminAt:voiceAt]
+	voiceZone := head[voiceAt:userAt]
+	userZone := head[userAt:]
+	if !strings.Contains(adminZone, `id="reports-open"`) || !strings.Contains(voiceZone, `href="/voice"`) ||
+		!strings.Contains(userZone, `id="docs-link"`) || !strings.Contains(userZone, `id="terms-open"`) {
+		t.Fatalf("buttons are not in their logical zones: %s", head)
+	}
+	if strings.Contains(adminZone, `id="docs-link"`) || strings.Contains(userZone, `id="reports-open"`) {
+		t.Fatal("moderation and user buttons must stay in separate zones")
 	}
 	if !strings.Contains(head, `id="reports-open" hidden`) {
 		t.Fatal("reports button should start hidden")

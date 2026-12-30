@@ -564,6 +564,7 @@ func (c *Client) forgetCommunity(id, name string) {
 	// the file between these two operations.
 	_ = os.Remove(c.wallPath(id))
 	c.mu.Unlock()
+	c.clearVoiceCommunity(id)
 	for _, path := range downloadPaths {
 		_ = os.Remove(path)
 	}

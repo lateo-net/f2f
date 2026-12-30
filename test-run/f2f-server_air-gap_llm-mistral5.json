@@ -39,5 +39,6 @@
     "forge": "forgejo",
     "url": "",
     "allow_http": false
-  }
+  },
+  "voice_room_metadata": "hybrid"
 }

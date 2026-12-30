@@ -172,6 +172,10 @@ func main() {
 	// UI first — never block on indexing or server contact before the user can see the URL
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", c.handleUI)
+	mux.HandleFunc("/voice", c.handleUI)
+	mux.HandleFunc("/voice/config", c.handleUI)
+	mux.HandleFunc("/voice/signals", c.handleUI)
+	mux.HandleFunc("/voice/room", c.handleUI)
 	mux.HandleFunc("/chat", c.handleUI)
 	mux.HandleFunc("/wall", c.handleUI)
 	mux.HandleFunc("/wall-delete", c.handleUI)
@@ -270,6 +274,7 @@ func main() {
 	go c.gitAutoLoop()
 	go c.heartbeatLoop()
 	go c.signalLoop()
+	go c.voiceLoop()
 	go c.peerEventLoop()
 	go c.lanDiscoveryLoop()
 	go c.communityItemInitialRefresh()
