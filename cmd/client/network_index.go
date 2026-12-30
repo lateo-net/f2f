@@ -20,7 +20,7 @@ const networkIndexRetry = 16 * time.Second
 
 // maxNetworkFilesPerPeer bounds one member's decrypted list so a huge
 // blob cannot fill this process. The extra names are dropped.
-const maxNetworkFilesPerPeer = 1 << 16
+const maxNetworkFilesPerPeer = 1 << 17
 
 // networkFile is one name from another member's encrypted index.
 // Path is never kept: it is that member's folder, not a download handle.
@@ -318,6 +318,7 @@ func decodeNetworkIndex(comm CommunityConfig, blobs map[string][]byte, comms []C
 			continue
 		}
 		if len(metas) > maxNetworkFilesPerPeer {
+			log.Printf("network index %s: %d files kept from %s", shortID(comm.ID), maxNetworkFilesPerPeer, shortID(peerID))
 			metas = metas[:maxNetworkFilesPerPeer]
 		}
 		for _, m := range metas {

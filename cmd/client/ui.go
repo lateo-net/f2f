@@ -498,6 +498,7 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"server_checked":          !c.serverChecked.IsZero(),
 		"indexing":                c.indexJobs > 0,
 		"indexing_since":          c.indexStarted.Unix(),
+		"indexing_files":          c.indexHashed.Load(),
 		"index_paused":            c.indexPaused.Load(),
 		"index_full_pending":      c.indexFullPending.Load(),
 		"nickname":                c.config.Nickname,

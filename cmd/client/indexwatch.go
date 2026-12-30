@@ -225,8 +225,8 @@ func shareStampChanged(root string, indexed map[string]fileStamp, published []fi
 		if relErr != nil {
 			return relErr
 		}
-		if _, err := guard.RegularFileInfo(rel); err != nil {
-			return err
+		if files.MultipleLinks(info) {
+			return nil
 		}
 		key := filepath.Clean(path)
 		if _, indexedPath := indexed[key]; !indexedPath {

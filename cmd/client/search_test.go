@@ -253,15 +253,16 @@ func TestLoadIndexDropsSensitiveNames(t *testing.T) {
 	if err := os.WriteFile(path, b, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if c.loadIndex() {
-		t.Fatal("a cache with dropped rows must request a rebuild")
+	if !c.loadIndex() {
+		t.Fatal("a cache with a dropped sensitive row should stay loaded")
 	}
 	c.mu.RLock()
 	_, kept := c.fileIdx["keep.txt"]
 	_, dropped := c.fileIdx["tokens.txt"]
+	incomplete := c.indexIncomplete
 	c.mu.RUnlock()
-	if !kept || dropped {
-		t.Fatalf("index %+v", c.fileIdx)
+	if !kept || dropped || !incomplete {
+		t.Fatalf("index %+v incomplete=%v", c.fileIdx, incomplete)
 	}
 	saved, err := os.ReadFile(path)
 	if err != nil {

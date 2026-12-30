@@ -526,8 +526,8 @@ func (c *Client) searchLocal(query, kind string) []files.FileMeta {
 	need := len(tris)
 	for name, n := range counts {
 		if n >= need && containsFold(name, query) && (kind == "" || fileKind(name) == kind) {
-			for _, m := range c.fileIdx {
-				if m.Name == name && !files.SensitiveMeta(name, m) {
+			for _, m := range c.nameIdx[name] {
+				if !files.SensitiveMeta(name, m) {
 					matches = append(matches, m)
 				}
 			}

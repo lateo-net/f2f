@@ -2595,6 +2595,7 @@ function paintIndex() {
   if (!paused) {
     var sec = Math.floor(Date.now() / 1000 - (state.indexing_since || 0));
     text = (T.indexing || '') + ' — ' + (T.indexing_elapsed || '') + ' ' + formatDuration(sec);
+    if (state.indexing_files > 0) text += ' — ' + state.indexing_files + ' ' + (T.indexing_files || '');
     btn.textContent = T.index_pause || '';
     btn.dataset.pause = '1';
   }

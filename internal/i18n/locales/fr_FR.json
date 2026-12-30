@@ -150,6 +150,7 @@
   "template_not_moderator": "Seul un modérateur peut traiter un signalement de thème.",
   "indexing": "Indexation en cours…",
   "indexing_elapsed": "temps écoulé :",
+  "indexing_files": "fichiers lus",
   "server_ok_help": "Le serveur répond. Les autres membres peuvent te trouver, et le mur peut être mis à jour.",
   "server_down_help": "Le client n'arrive pas à joindre le serveur. Une connexion est nécessaire : c'est le serveur qui permet de découvrir les autres membres, de créer ou rejoindre une communauté, et de conserver le mur. Vérifie l'adresse dans l'onglet Paramètres. Le client réessaie automatiquement.",
   "index_memory_high": "Les index de fichiers occupent {pct} % de la mémoire que le serveur leur réserve. On s'approche du maximum : un prochain envoi peut être refusé.",

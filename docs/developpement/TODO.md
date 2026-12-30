@@ -57,7 +57,7 @@ Légende :
 - [x] Mur & PM : Indicateur d'attente dans le formulaire, si évaluation LLM. 
 - [x] Recherche (trigrammes > 20 480, priorité pairs rapides, requête 2–64 caractères, 256 réponses, 4 s entre deux demandes)
 - [x] Téléchargement multi-sources, reprise, score de pairs, bascule
-- [x] Indexation parallèle, vérification toutes les 8 min (noms, tailles, dates, sans hachage si rien n'a changé), push au démarrage / ajout
+- [x] Indexation parallèle selon les CPU et la charge, vérification toutes les 16 min (noms, tailles, dates, sans hachage si rien n'a changé), push au démarrage / ajout
 - [x] Persistance locale de l’index (`f2f-index.json`, dossier de configuration du compte)
 - [x] Index incrémental (mtime + taille)
 - [x] i18n (fr_FR défaut, en_US)

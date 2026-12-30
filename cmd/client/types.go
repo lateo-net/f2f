@@ -148,7 +148,8 @@ type Client struct {
 	chat               map[string][]ChatMsg
 	wall               map[string][]ChatMsg
 	fileIdx            map[string]files.FileMeta
-	trigramIdx         map[string][]string // trigram -> file names
+	trigramIdx         map[string][]string         // trigram -> file names
+	nameIdx            map[string][]files.FileMeta // file name -> rows, including distinct hashes
 	downloads          map[string]*Download
 	uploads            map[string]*Download
 	// downloadWriteMu serializes partial-file writes and final renames. A
@@ -246,6 +247,7 @@ type Client struct {
 	indexPassMu      sync.Mutex // serializes full and incremental index passes
 	indexJobs        int
 	indexStarted     time.Time
+	indexHashed      atomic.Int64 // files hashed in the current pass
 	indexPaused      atomic.Bool
 	indexFullPending atomic.Bool // one requested full pass is running or waiting
 	// downloadIndexPending means a finished shared download already started
