@@ -24,10 +24,14 @@ type File struct {
 }
 
 // Manifest is the signed release description for unstable or stable.
+// Seq is a monotonic counter, the Unix time of signing. A client that already
+// accepted a higher seq refuses this manifest, so an old signed release cannot
+// be replayed as an update.
 type Manifest struct {
 	Channel string          `json:"channel"`
 	Commit  string          `json:"commit"`
 	Date    string          `json:"date"`
+	Seq     int64           `json:"seq"`
 	Files   map[string]File `json:"files"`
 }
 
@@ -49,6 +53,9 @@ func ParseManifest(body []byte, wantChannel string) (Manifest, error) {
 	}
 	if utf8.RuneCountInString(m.Date) != maxDateRunes {
 		return Manifest{}, fmt.Errorf("date du manifeste refusée")
+	}
+	if m.Seq <= 0 {
+		return Manifest{}, fmt.Errorf("séquence du manifeste refusée")
 	}
 	if len(m.Files) == 0 || len(m.Files) > 16 {
 		return Manifest{}, fmt.Errorf("fichiers du manifeste refusés")

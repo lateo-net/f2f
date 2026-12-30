@@ -323,6 +323,7 @@ func main() {
 	s.termsHash = termsHash
 	s.reviewReported = cfg.ReviewReported
 	s.filterWords = cfg.FilterWords
+	s.themeModerators = themeModeratorSet(cfg.ThemeModerators)
 	ranges, skipped := protocol.ParsePortRanges(cfg.ClientPorts)
 	for _, entry := range skipped {
 		log.Printf("client ports: ignored %q", entry)
@@ -342,6 +343,7 @@ func main() {
 	if !protocol.ValidVoiceMetadataMode(s.voiceRoomMetadata) {
 		s.voiceRoomMetadata = protocol.VoiceMetadataClient
 	}
+	s.applySizeLimits(cfg)
 	logStartupConfig(cfg, s.modLevel, s.maxClients, s.ollama, termsTooLong)
 	// Metrics run even when no LLM connector is configured. The same loop
 	// asks the connector about auth failures only when that connector exists.
@@ -391,6 +393,10 @@ func main() {
 	mux.HandleFunc("/v1/community/challenge", s.handleCommunityChallenge)
 	mux.HandleFunc("/v1/community/create", s.handleCreateCommunity)
 	mux.HandleFunc("/v1/community/migrate", s.handleMigrateCommunity)
+	mux.HandleFunc("/v1/community/rotate", s.handleRotateCommunity)
+	mux.HandleFunc("/v1/community/rekey", s.handleCommunityRekey)
+	mux.HandleFunc("/v1/community/wall-rekey", s.handleWallRekey)
+	mux.HandleFunc("/v1/community/item-rekey", s.handleItemRekey)
 	mux.HandleFunc("/v1/community/leave", s.handleLeave)
 	mux.HandleFunc("/v1/community/transfer", s.handleTransfer)
 	if !s.communityItemsDisabled {
@@ -487,7 +493,16 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	httpServer := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	// ReadTimeout covers a slow upload. WriteTimeout covers an expert
+	// generation (8 minutes) and a peer-events hold. IdleTimeout bounds a
+	// kept-alive connection that is no longer sending.
+	httpServer := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       128 * time.Second,
+		WriteTimeout:      512 * time.Second,
+		IdleTimeout:       128 * time.Second,
+	}
 	_, _, adminCleanup, adminErr := startAdminServer(s, controlPath, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

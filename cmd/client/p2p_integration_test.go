@@ -62,17 +62,7 @@ func TestPeerConnectionExchangesChatFrames(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		if _, _, _, err := clientapi.HandleHandshake(conn, remote); err != nil {
-			remoteErrCh <- err
-			return
-		}
-		localNonce, remoteNonce, err := session.ExchangeNonces(conn)
-		if err != nil {
-			remoteErrCh <- err
-			return
-		}
-		sendKey, recvKey := session.DeriveSessionKeys(comm.Secret, localNonce, remoteNonce, false)
-		sec, err := session.NewSecureConn(conn, sendKey, recvKey)
+		sec, _, _, err := clientapi.AcceptHandshake(conn, remote)
 		if err != nil {
 			remoteErrCh <- err
 			return

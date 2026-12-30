@@ -355,7 +355,7 @@ func (c *Client) acceptChatDeliveryForSession(from, communityID, id string, payl
 	c.seenDeliveries[key] = time.Now()
 	c.mu.Unlock()
 	if !muted {
-		c.logChatMessage(from, communityID, text, pm)
+		c.logChatMessage(from, communityID, text, pm, false)
 	}
 	c.sendChatDeliveryAckForSession(from, communityID, id, sec)
 }

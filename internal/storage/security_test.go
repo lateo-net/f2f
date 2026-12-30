@@ -5,6 +5,8 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+
+	"f2f/internal/protocol"
 )
 
 // TestSetCreatorRequiresAnApprovedCommunity checks that a role update cannot
@@ -150,5 +152,39 @@ func TestTemplateRelatedRowsRequireStoredTheme(t *testing.T) {
 		if n != 0 {
 			t.Fatalf("%s contains %d orphan rows", table, n)
 		}
+	}
+}
+
+// TestRotateCommunitySecretHonorsPeriod checks that a rotation is refused
+// before 32 days and that a later rotation keeps the previous public key.
+func TestRotateCommunitySecretHonorsPeriod(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "f2f.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.CreateCommunity("cid", "alice", "key-1"); err != nil {
+		t.Fatal(err)
+	}
+	now := int64(1_800_000_000)
+	if err := s.RotateCommunitySecret("cid", "alice", "key-1", "key-2", 0, []byte("blob-one"), now); !errors.Is(err, ErrCommunityRotateTooSoon) {
+		t.Fatalf("early rotation error = %v", err)
+	}
+	period := int64(protocol.SecretRotatePeriod.Seconds())
+	if _, err := s.db.Exec(`UPDATE communities SET created_at = ? WHERE id = ?`, now-period, "cid"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RotateCommunitySecret("cid", "alice", "key-1", "key-2", 0, []byte("blob-one"), now); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.GetCommunityRotation("cid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.PublicKey != "key-2" || st.PreviousKey != "key-1" || st.Generation != 1 || string(st.RekeyBlob) != "blob-one" {
+		t.Fatalf("rotation state = %+v", st)
+	}
+	if err := s.RotateCommunitySecret("cid", "alice", "key-2", "key-3", 1, []byte("blob-two"), now+period-1); !errors.Is(err, ErrCommunityRotateTooSoon) {
+		t.Fatalf("second early rotation error = %v", err)
 	}
 }

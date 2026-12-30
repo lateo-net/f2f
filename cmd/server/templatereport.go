@@ -10,6 +10,8 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"f2f/internal/protocol"
@@ -91,16 +93,11 @@ func (s *Server) themeSignatureOK(w http.ResponseWriter, r *http.Request, raw th
 	return true
 }
 
-// signedTemplateUploader checks an optional signature on a theme upload.
-// No peer, time, signature, or key means an anonymous upload: the peer is
-// empty and the theme can be saved. Any of those fields requires a valid
-// signature over template-upload|id. A bad signature is refused here, and
-// the caller must not save the theme. The returned peer is the signer.
-// The free-text author label is not this user.
+// signedTemplateUploader checks the required signature on a theme upload.
+// The signature covers template-upload|id. A missing or bad signature is
+// refused here, and the caller must not save the theme. The returned peer
+// is the signer. The free-text author label is not this user.
 func (s *Server) signedTemplateUploader(w http.ResponseWriter, r *http.Request, id, peerID, signature, publicKey string, ts int64) (string, bool) {
-	if peerID == "" && ts == 0 && signature == "" && publicKey == "" {
-		return "", true
-	}
 	pubBytes, err := base64.StdEncoding.DecodeString(publicKey)
 	pub := ed25519.PublicKey(pubBytes)
 	sig, sigErr := base64.StdEncoding.DecodeString(signature)
@@ -112,32 +109,86 @@ func (s *Server) signedTemplateUploader(w http.ResponseWriter, r *http.Request, 
 	return peerID, true
 }
 
-// peerModerates reports whether this peer is the creator of any community.
-// Theme removal and ignoring are global, so any moderator of this server may ask.
-// SQLite is authoritative when available; memory is only a no-store fallback.
+// themeModeratorSet keeps the configured peer ids that may moderate themes.
+// An empty or invalid list means no peer can ignore or remove a theme.
+func themeModeratorSet(ids []string) map[string]bool {
+	out := map[string]bool{}
+	for _, id := range ids {
+		id = strings.ToLower(strings.TrimSpace(id))
+		if validPeerID(id) {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+// themeRoleFromList reads an optional signature on GET /v1/templates.
+// No signature leaves the public list unsigned. A partial or bad signature
+// is refused. A valid signature reports whether this peer is a theme moderator.
+func (s *Server) themeRoleFromList(w http.ResponseWriter, r *http.Request) (moderator, signed, ok bool) {
+	q := r.URL.Query()
+	peerID := q.Get("peer_id")
+	tsRaw := q.Get("timestamp")
+	sigRaw := q.Get("signature")
+	pubRaw := q.Get("public_key")
+	if peerID == "" && tsRaw == "" && sigRaw == "" && pubRaw == "" {
+		return false, false, true
+	}
+	ts, err := strconv.ParseInt(tsRaw, 10, 64)
+	pub, sig, keyOK := parsePeerKey(pubRaw, sigRaw)
+	if err != nil || !keyOK || !validPeerID(peerID) ||
+		!signedPeer(pub, protocol.TemplateScope, peerID, ts, []byte(protocol.TemplateRolePayload()), sig) {
+		s.rejectSig(w, r, protocol.TemplateScope)
+		return false, false, false
+	}
+	return s.peerModerates(peerID), true, true
+}
+
+// peerModerates reports whether this peer is listed as a theme moderator.
+// Theme removal and ignoring are global. Creating a community is not enough:
+// any member can create one, so that role would let a stranger delete themes.
 func (s *Server) peerModerates(peerID string) bool {
 	if !validPeerID(peerID) {
 		return false
 	}
-	if s.store != nil {
-		ok, err := s.store.PeerIsCreator(peerID)
-		return err == nil && ok
-	}
 	s.mu.RLock()
-	list := make([]*Community, 0, len(s.communities))
-	for _, c := range s.communities {
-		list = append(list, c)
+	defer s.mu.RUnlock()
+	return s.themeModerators[peerID]
+}
+
+// themeCatalogHasRoom refuses a new uploaded theme when the catalog is full.
+// A re-upload of an id already stored is allowed. Built-in light and dark
+// do not count. The caller has already sanitized the upload.
+func (s *Server) themeCatalogHasRoom(w http.ResponseWriter, id string) bool {
+	if s.store == nil {
+		http.Error(w, "db error", http.StatusInternalServerError)
+		return false
 	}
-	s.mu.RUnlock()
-	for _, c := range list {
-		c.mu.RLock()
-		yes := c.creator == peerID
-		c.mu.RUnlock()
-		if yes {
-			return true
+	exists, err := s.store.TemplateExists(id)
+	if err != nil {
+		http.Error(w, "db error", http.StatusInternalServerError)
+		return false
+	}
+	if exists {
+		return true
+	}
+	list, err := s.store.ListTemplates()
+	if err != nil {
+		http.Error(w, "db error", http.StatusInternalServerError)
+		return false
+	}
+	n := 0
+	for _, row := range list {
+		if row["id"] == "light" || row["id"] == "dark" {
+			continue
 		}
+		n++
 	}
-	return false
+	if n >= maxUploadedThemes {
+		http.Error(w, "theme catalog full", http.StatusRequestEntityTooLarge)
+		return false
+	}
+	return true
 }
 
 // handleTemplateReport stores one member's report of an uploaded theme.

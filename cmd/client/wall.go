@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -243,34 +244,8 @@ func (c *Client) syncWallForConfig(comm CommunityConfig, server string, generati
 		c.noteWallMiss(communityID, offset)
 		return false
 	}
-	query := url.Values{}
-	query.Set("community_id", communityID)
-	query.Set("peer_id", c.identity.ID)
-	query.Set("timestamp", fmt.Sprintf("%d", st.Timestamp))
-	query.Set("signature", st.Signature)
-	query.Set("public_key", st.PublicKey)
-	query.Set("community_signature", st.CommunitySignature)
-	query.Set("offset", fmt.Sprintf("%d", offset))
-	query.Set("limit", fmt.Sprintf("%d", wallPageSize))
-	requestURL := strings.TrimRight(server, "/") + "/v1/wall?" + query.Encode()
-	resp, err := httpClient.Get(requestURL)
+	out, err := c.fetchWallChain(server, communityID, st)
 	if err != nil {
-		c.noteWallMiss(communityID, offset)
-		return false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		c.noteWallMiss(communityID, offset)
-		return false
-	}
-	// The chain cap is 48 MiB of ciphertext. Stop past that so a huge body is not buffered.
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 52<<20))
-	if err != nil {
-		c.noteWallMiss(communityID, offset)
-		return false
-	}
-	var out wallDownload
-	if json.Unmarshal(body, &out) != nil {
 		c.noteWallMiss(communityID, offset)
 		return false
 	}
@@ -282,6 +257,72 @@ func (c *Client) syncWallForConfig(comm CommunityConfig, server string, generati
 	}
 	c.absorbWallHeld(communityID, secret, offset, out)
 	return true
+}
+
+// wallServerPage is how many chain records one GET /v1/wall returns.
+// The local window stays wallPageSize messages. The client concatenates
+// server pages from record offset 0 before folding the chain.
+const wallServerPage = 128
+
+// fetchWallChain downloads every server page from record offset 0 and
+// concatenates the records. The UI offset is the already-shown message
+// count and is not a server record offset.
+func (c *Client) fetchWallChain(server, communityID string, st client.Stamp) (wallDownload, error) {
+	var all wallDownload
+	plan := c.wallFetchPlan()
+	var rawBytes int64
+	for page := 0; page < plan.pages; page++ {
+		query := url.Values{}
+		query.Set("community_id", communityID)
+		query.Set("peer_id", c.identity.ID)
+		query.Set("timestamp", fmt.Sprintf("%d", st.Timestamp))
+		query.Set("signature", st.Signature)
+		query.Set("public_key", st.PublicKey)
+		query.Set("community_signature", st.CommunitySignature)
+		query.Set("offset", fmt.Sprintf("%d", page*wallServerPage))
+		query.Set("limit", fmt.Sprintf("%d", wallServerPage))
+		requestURL := strings.TrimRight(server, "/") + "/v1/wall?" + query.Encode()
+		resp, err := httpClient.Get(requestURL)
+		if err != nil {
+			return wallDownload{}, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			return wallDownload{}, fmt.Errorf("wall status %d", resp.StatusCode)
+		}
+		// One page cannot exceed the published chain, encoded as base64.
+		body, err := io.ReadAll(io.LimitReader(resp.Body, plan.pageBytes+1))
+		resp.Body.Close()
+		if err != nil {
+			return wallDownload{}, err
+		}
+		if int64(len(body)) > plan.pageBytes {
+			return wallDownload{}, fmt.Errorf("wall page too large")
+		}
+		var out wallDownload
+		if json.Unmarshal(body, &out) != nil {
+			return wallDownload{}, fmt.Errorf("bad wall")
+		}
+		if page == 0 {
+			all.Legacy = out.Legacy
+			all.Tip = out.Tip
+		}
+		all.Records = append(all.Records, out.Records...)
+		for _, rec := range out.Records {
+			// Body is base64. The chain cap counts the decoded ciphertext.
+			rawBytes += int64(base64.StdEncoding.DecodedLen(len(rec.Body)))
+		}
+		if out.Tip != "" {
+			all.Tip = out.Tip
+		}
+		if len(all.Records) > plan.records || rawBytes > plan.chain {
+			return wallDownload{}, fmt.Errorf("wall chain too large")
+		}
+		if len(out.Records) < wallServerPage {
+			return all, nil
+		}
+	}
+	return all, nil
 }
 
 // wallWindow picks the wall messages to show.

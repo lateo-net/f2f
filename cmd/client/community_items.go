@@ -306,7 +306,7 @@ func (c *Client) readCommunityItems(comm CommunityConfig, server, kind string, a
 			continue
 		}
 		var plain communityItemPlain
-		if err := index.DecryptWall(comm.Secret, raw, &plain); err != nil {
+		if err := decryptWallSecrets(comm, raw, &plain); err != nil {
 			debugHTTPf("community item %s could not be decrypted", shortID(view.ID))
 			continue
 		}

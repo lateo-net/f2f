@@ -7,7 +7,7 @@ import (
 )
 
 // schemaVersion is the newest migration. Each step runs once and is recorded.
-const schemaVersion = 16
+const schemaVersion = 17
 
 // migrationDB is implemented by sql.DB, sql.Tx, and sql.Conn. Migration steps
 // run on one transaction so concurrent opens cannot interleave DDL statements.
@@ -343,6 +343,38 @@ func (m *migrationRunner) migrate() error {
 		m.logf("database migration 16 applied (community item responses)")
 		v = 16
 	}
+	if v < 17 {
+		// previous_community_key, secret_generation, rotated_at, rekey_blob,
+		// and wall_epoch let a community rotate its secret without changing
+		// the frozen identifier. The blob is ciphertext; the secret is never stored.
+		if _, err := m.db.Exec(`CREATE TABLE IF NOT EXISTS communities (
+			id TEXT PRIMARY KEY,
+			creator TEXT,
+			created_at INTEGER
+		)`); err != nil {
+			return fmt.Errorf("migration 17: %w", err)
+		}
+		columns := []struct {
+			column     string
+			definition string
+		}{
+			{"previous_community_key", "TEXT NOT NULL DEFAULT ''"},
+			{"secret_generation", "INTEGER NOT NULL DEFAULT 0"},
+			{"rotated_at", "INTEGER NOT NULL DEFAULT 0"},
+			{"rekey_blob", "BLOB"},
+			{"wall_epoch", "INTEGER NOT NULL DEFAULT 0"},
+		}
+		for _, column := range columns {
+			if err := m.addColumnIfMissing("communities", column.column, column.definition); err != nil {
+				return fmt.Errorf("migration 17: %w", err)
+			}
+		}
+		if err := m.markSchema(17); err != nil {
+			return err
+		}
+		m.logf("database migration 17 applied (community secret rotation)")
+		v = 17
+	}
 	if v != schemaVersion {
 		return fmt.Errorf("database schema %d, this server expects %d", v, schemaVersion)
 	}
@@ -395,6 +427,11 @@ func (m *migrationRunner) reconcileSchema() error {
 		definition string
 	}{
 		{"communities", "community_public_key", "TEXT NOT NULL DEFAULT ''"},
+		{"communities", "previous_community_key", "TEXT NOT NULL DEFAULT ''"},
+		{"communities", "secret_generation", "INTEGER NOT NULL DEFAULT 0"},
+		{"communities", "rotated_at", "INTEGER NOT NULL DEFAULT 0"},
+		{"communities", "rekey_blob", "BLOB"},
+		{"communities", "wall_epoch", "INTEGER NOT NULL DEFAULT 0"},
 		{"templates", "uploader", "TEXT NOT NULL DEFAULT ''"},
 		{"templates", "version", "INTEGER NOT NULL DEFAULT 0"},
 		{"template_previews", "template_version", "INTEGER NOT NULL DEFAULT 0"},

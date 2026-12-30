@@ -393,7 +393,10 @@ func (c *Client) startMultiDownloadHash(communityID, name, hash string, total in
 		return false
 	}
 	for _, row := range rows {
-		log.Printf("multi-source queued: %s [%d-%d] from %s", name, row.offset, row.end, shortID(row.peerID))
+		logFileNote(
+			fmt.Sprintf("multi-source queued: %s [%d-%d] from %s", name, row.offset, row.end, shortID(row.peerID)),
+			fmt.Sprintf("file receive from %s", shortID(row.peerID)),
+		)
 	}
 	return true
 }
@@ -1024,6 +1027,16 @@ func (c *Client) handleBinaryDataForSession(from, communityID, name string, offs
 		}
 	}
 	if renameErr == nil {
+		// Length alone does not prove the bytes. Recalculate SHA-256 before
+		// the partial file is published under the user's final name.
+		sum, _, hashErr := files.HashRegular(filepath.Dir(path), filepath.Base(path))
+		if hashErr != nil {
+			renameErr = hashErr
+		} else if dl.Hash == "" || !strings.EqualFold(sum, dl.Hash) {
+			renameErr = errors.New("download hash does not match the offered file")
+		}
+	}
+	if renameErr == nil {
 		renameErr = files.RenameWithin(filepath.Dir(path), filepath.Base(path), finalBase)
 	}
 	if renameErr != nil {
@@ -1042,7 +1055,7 @@ func (c *Client) handleBinaryDataForSession(from, communityID, name string, offs
 	}
 	completed = true
 	promote = true
-	log.Printf("download complete: %s from %s", name, shortID(from))
+	logFileReceive(from, name, "complete")
 }
 
 // reassignStalled moves a stalled active download to a faster connected peer.
@@ -1139,7 +1152,10 @@ func (c *Client) reassignStalled() {
 		jobs = append(jobs, downloadJob{
 			peer: newPeer, community: want, name: dl.Name, offset: remainingStart, length: remainingLen, conn: c.conns[newPeer], row: dl,
 		})
-		log.Printf("reassigned %s [%d..] from %s → %s", dl.Name, remainingStart, shortID(old), shortID(newPeer))
+		logFileNote(
+			fmt.Sprintf("reassigned %s [%d..] from %s → %s", dl.Name, remainingStart, shortID(old), shortID(newPeer)),
+			fmt.Sprintf("file receive from %s", shortID(newPeer)),
+		)
 	}
 	c.mu.Unlock()
 	c.downloadWriteMu.Unlock()

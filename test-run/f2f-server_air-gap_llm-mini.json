@@ -9,6 +9,10 @@
   "mod_prompt": "Espace de travail. Ton professionnel et respectueux. Interdis : hors-sujet excessif, insultes, contenu NSFW, spam. Autorise : discussions techniques, feedback constructif, humour léger. Réponds uniquement YES ou NO.",
   "index_ttl_hours": 128,
   "max_clients": 32,
+  "max_index_kib": 32768,
+  "max_wall_record_kib": 768,
+  "max_wall_chain_kib": 49152,
+  "max_wall_records": 4096,
   "metrics_interval_minutes": 16,
   "allow_create": true,
   "allow_private": true,
@@ -25,6 +29,7 @@
   "silence_minutes": 30,
   "proxy_token": "",
   "client_ports": [],
+  "theme_moderators": [],
   "client_updates": {
     "enabled": true,
     "source": "forge",

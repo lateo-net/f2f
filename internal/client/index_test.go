@@ -58,7 +58,7 @@ func TestFetchFileIndexReadsCiphertext(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	got, err := FetchFileIndex(srv.URL, cid, id, secret)
+	got, err := FetchFileIndex(srv.URL, cid, id, secret, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

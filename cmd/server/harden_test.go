@@ -223,6 +223,16 @@ func TestAdminRoutesStayLocal(t *testing.T) {
 		t.Fatalf("local metrics: %d %s", rec.Code, rec.Body.String())
 	}
 
+	// The proxy socket is loopback, but the forwarded visitor is not.
+	proxied := httptest.NewRequest(http.MethodGet, "/v1/metrics", nil)
+	proxied.RemoteAddr = "127.0.0.1:9"
+	proxied = proxied.WithContext(context.WithValue(proxied.Context(), clientIPContextKey{}, "8.8.8.8"))
+	rec = httptest.NewRecorder()
+	s.handleMetrics(rec, proxied)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("proxied metrics: %d", rec.Code)
+	}
+
 	alert := httptest.NewRequest(http.MethodGet, "/v1/alert", nil)
 	alert.RemoteAddr = "8.8.8.8:9"
 	rec = httptest.NewRecorder()

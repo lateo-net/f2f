@@ -31,7 +31,8 @@ type PeerInfo struct {
 	PublicKey      string `json:"public_key"`          // base64
 	Name           string `json:"name,omitempty"`
 	LastSeen       int64  `json:"last_seen"`
-	Version        string `json:"-"` // claimed build, logs only; not sent to other members
+	Version        string `json:"version"` // claimed build; unsigned, a log hint
+	Compat         int    `json:"compat"`  // claimed direct-link number; 0 if the peer announced none
 	pub            ed25519.PublicKey
 }
 
@@ -40,24 +41,34 @@ type Community struct {
 	peers   map[string]*PeerInfo
 	signals map[string][]SignalMsg
 	// relaySeen bounds accepted relay signatures for idempotent retries.
-	relaySeen    map[string]time.Time
-	creator      string
-	communityKey string // base64 public key derived from the community secret
-	banned       map[string]bool
-	silenced     map[string]int64 // peerID -> unix until (0 = permanent)
-	indexes      map[string][]byte
-	indexTS      map[string]int64
-	wall         []byte
-	wallRev      uint64 // bumps when a wall record is added or hidden
-	peerSeq      int64
-	peerLog      []peerEvent // recent presence changes, capped
-	peerWake     chan struct{}
+	relaySeen            map[string]time.Time
+	creator              string
+	communityKey         string // base64 public key derived from the current community secret
+	previousCommunityKey string // base64 public key of the previous secret, accepted during grace
+	secretGeneration     int
+	createdAt            int64
+	rotatedAt            int64
+	rekeyBlob            []byte
+	banned               map[string]bool
+	silenced             map[string]int64 // peerID -> unix until (0 = permanent)
+	indexes              map[string][]byte
+	indexTS              map[string]int64
+	wall                 []byte
+	wallRev              uint64 // bumps when a wall record is added or hidden
+	peerSeq              int64
+	peerLog              []peerEvent // recent presence changes, capped
+	peerWake             chan struct{}
 	// Voice signaling and the optional server-side room roster are deliberately
 	// separate from text signals. Voice payloads remain opaque to the server.
 	voiceSignals map[string][]SignalMsg
 	voiceSeen    map[string]time.Time
 	voiceRoom    map[string]int64
 	voiceRoomRev uint64
+	// claimAnnounced remembers the last version and compat published for a
+	// peer. A claim-only change is stored at once, but it is logged and
+	// pushed at most once per claimAnnounceGap so a member cannot fill the
+	// event log by rewriting an unsigned claim.
+	claimAnnounced map[string]claimAnnounce
 }
 
 // peerEvent is one presence change pushed to the other members.
@@ -69,6 +80,8 @@ type peerEvent struct {
 	PublicEndpoint string `json:"public_endpoint,omitempty"`
 	PublicIP       string `json:"public_ip,omitempty"`
 	Name           string `json:"name,omitempty"`
+	Version        string `json:"version,omitempty"`
+	Compat         int    `json:"compat"`
 	Online         bool   `json:"online"`
 }
 
@@ -119,7 +132,12 @@ type Server struct {
 	createCount            map[string][]int64
 	maxCreates             int
 	indexBytes             int64
-	maxClients             int // indexes kept per community, one per allowed client
+	maxClients             int   // indexes kept per community, one per allowed client
+	maxIndexBlob           int   // largest encrypted file index, in bytes
+	maxWallRecord          int   // largest decoded wall record, in bytes
+	maxWallChain           int64 // largest stored wall chain, in bytes
+	maxWallCount           int   // wall records kept for one community
+	maxWallRequest         int64 // POST /v1/wall body cap, derived from the record size
 	indexLevel             string
 	indexLevelLog          time.Time
 	powChallenges          map[string]time.Time
@@ -140,6 +158,10 @@ type Server struct {
 	wallFetches            map[string]*wallFetch
 	writeLimiter           map[string]*rate.Limiter // wall, relay, and signal writes; not the index budget
 	wallPeerLimiter        map[string]*rate.Limiter // wall appends per signing key
+	wallReadLimiter        map[string]*rate.Limiter // GET /v1/wall, per address
+	themeModerators        map[string]bool          // peer ids that may ignore or remove a reported theme
+	peerEventPeer          map[string]int           // community|peer -> concurrent /v1/peer-events holds
+	peerEventIP            map[string]int           // address -> concurrent /v1/peer-events holds
 	voiceWriteLimiter      map[string]*rate.Limiter // voice signaling writes per address
 	voicePeerWriteLimiter  map[string]*rate.Limiter // voice signaling writes per member/community
 	voiceReadLimiter       map[string]*rate.Limiter // voice signaling and roster reads
@@ -207,6 +229,10 @@ func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, bloc
 		indexReplaceLimiter:    make(map[string]*rate.Limiter),
 		writeLimiter:           make(map[string]*rate.Limiter),
 		wallPeerLimiter:        make(map[string]*rate.Limiter),
+		wallReadLimiter:        make(map[string]*rate.Limiter),
+		themeModerators:        map[string]bool{},
+		peerEventPeer:          map[string]int{},
+		peerEventIP:            map[string]int{},
 		voiceWriteLimiter:      make(map[string]*rate.Limiter),
 		voicePeerWriteLimiter:  make(map[string]*rate.Limiter),
 		voiceReadLimiter:       make(map[string]*rate.Limiter),
@@ -244,19 +270,20 @@ func newCommunity(creator, communityKey string, bans map[string]bool) *Community
 		bans = make(map[string]bool)
 	}
 	return &Community{
-		peers:        make(map[string]*PeerInfo),
-		signals:      make(map[string][]SignalMsg),
-		relaySeen:    make(map[string]time.Time),
-		creator:      creator,
-		communityKey: communityKey,
-		banned:       bans,
-		silenced:     make(map[string]int64),
-		indexes:      make(map[string][]byte),
-		indexTS:      make(map[string]int64),
-		peerWake:     make(chan struct{}),
-		voiceSignals: make(map[string][]SignalMsg),
-		voiceSeen:    make(map[string]time.Time),
-		voiceRoom:    make(map[string]int64),
+		peers:          make(map[string]*PeerInfo),
+		signals:        make(map[string][]SignalMsg),
+		relaySeen:      make(map[string]time.Time),
+		creator:        creator,
+		communityKey:   communityKey,
+		banned:         bans,
+		silenced:       make(map[string]int64),
+		indexes:        make(map[string][]byte),
+		indexTS:        make(map[string]int64),
+		peerWake:       make(chan struct{}),
+		claimAnnounced: make(map[string]claimAnnounce),
+		voiceSignals:   make(map[string][]SignalMsg),
+		voiceSeen:      make(map[string]time.Time),
+		voiceRoom:      make(map[string]int64),
 	}
 }
 
@@ -269,7 +296,7 @@ func (s *Server) readCommunity(cid string) (*Community, error) {
 	if s.store == nil {
 		return nil, errors.New("community store unavailable")
 	}
-	creator, communityKey, err := s.store.GetCommunity(cid)
+	st, err := s.store.GetCommunityRotation(cid)
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +305,13 @@ func (s *Server) readCommunity(cid string) (*Community, error) {
 		return nil, err
 	}
 	// Permanent indexes stay in SQLite. Loading them here would put them back in RAM.
-	return newCommunity(creator, communityKey, bans), nil
+	c := newCommunity(st.Creator, st.PublicKey, bans)
+	c.previousCommunityKey = st.PreviousKey
+	c.secretGeneration = st.Generation
+	c.createdAt = st.CreatedAt
+	c.rotatedAt = st.RotatedAt
+	c.rekeyBlob = append([]byte(nil), st.RekeyBlob...)
+	return c, nil
 }
 
 // loadCommunity loads an approved community without creating it.

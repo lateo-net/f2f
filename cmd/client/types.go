@@ -17,9 +17,11 @@ import (
 )
 
 type CommunityConfig struct {
-	Name   string `json:"name"`
-	Secret string `json:"secret"`
-	ID     string `json:"id"`
+	Name             string `json:"name"`
+	Secret           string `json:"secret"`
+	PreviousSecret   string `json:"previous_secret,omitempty"`
+	SecretGeneration int    `json:"secret_generation,omitempty"`
+	ID               string `json:"id"`
 }
 
 type SharedDir struct {
@@ -108,6 +110,8 @@ type Client struct {
 	mu       sync.RWMutex
 	identity *protocol.PeerIdentity
 	config   Config
+	// handshakeSlots bounds incoming peer handshakes. A full channel closes the new socket.
+	handshakeSlots chan struct{}
 	// configGeneration changes when the server or community list changes.
 	// Asynchronous requests carry this value so a late response cannot be
 	// published into a later leave/rejoin or server configuration.
@@ -128,6 +132,7 @@ type Client struct {
 	admissionRefresh   map[string]chan struct{}        // community -> in-flight incoming admission reload
 	admissionRefreshAt map[string]time.Time            // community -> last incoming admission reload
 	dialRetryAt        map[string]time.Time            // community|peer -> next automatic direct dial
+	directStop         map[string]string               // community|peer -> compatibility claim that already failed the handshake
 	directClosedAt     map[string]time.Time            // community|peer -> last owned direct session close
 	knownPeersSaveMu   sync.Mutex
 	profiles           map[string]map[string]peerProfile // community -> peer -> name and picture
@@ -241,13 +246,20 @@ type Client struct {
 	ollamaUp               bool // that endpoint has answered
 	ollamaExpert           bool // server administrator configured an optional expert profile
 	moderator              bool
+	themeModerator         bool // administrator listed this peer in theme_moderators
 	creatorOf              map[string]bool
+	secretRotateDue        map[string]bool // community -> the server allows a secret rotation
 	modPolicy              map[string]communityPolicy
 	wallModOnly            map[string]bool     // community -> members cannot publish
 	wallBanned             map[string]bool     // community -> this client cannot publish
 	wallBannedPeers        map[string][]string // community -> peers whose posting privilege is revoked
 	wallAuthor             map[string]string   // community -> moderator peer id
 	filterWords            bool                // server default for chat word lists; true until /v1/info says otherwise
+	maxIndexBytes          int64               // published index blob cap; 0 until /v1/info sends one
+	maxWallRecordBytes     int                 // published wall record cap; 0 until /v1/info sends one
+	maxWallChainBytes      int64               // published wall chain cap; 0 until /v1/info sends one
+	maxWallRecords         int                 // published wall record count; 0 until /v1/info sends one
+	maxClients             int                 // published community client cap; 0 until /v1/info sends one
 	wordFilter             map[string]string   // community -> explicit "on" or "off"; absent follows filterWords
 	hookOn                 map[string]bool     // last pull: the server still has a workflow address
 	hookPulling            atomic.Bool
@@ -298,7 +310,8 @@ type Client struct {
 	lastWallReact              time.Time
 	termsHash                  string // hex SHA-256 from the last /v1/info that also returned a matching text
 	termsText                  string // public terms for termsHash; empty when the server publishes none
-	serverVer                  string // last server version logged after an accepted presence
+	serverVer                  string // last server version announced by /v1/info or an accepted presence
+	serverCompatBad            bool   // last successful /v1/info omitted compat or published another number
 	updatePolicy               update.Policy
 	updatePolicyOK             bool
 	updatePolicyStale          bool
@@ -597,5 +610,8 @@ type PeerView struct {
 	PublicIP       string   `json:"public_ip,omitempty"`
 	Name           string   `json:"name,omitempty"`
 	LastSeen       int64    `json:"last_seen"`
+	Version        string   `json:"-"`
+	Compat         int      `json:"-"`
+	CompatKnown    bool     `json:"-"` // false when the server omitted the claim
 	KnownEndpoints []string `json:"-"` // hints from the encrypted cache, used only after fresh admission
 }

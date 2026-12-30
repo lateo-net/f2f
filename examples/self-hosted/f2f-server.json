@@ -9,6 +9,10 @@
   "mod_prompt": "Cette communauté est familiale. Pas de contenu sexuel, violent ou haineux. On peut plaisanter mais sans blesser. Réponds uniquement YES ou NO.",
   "index_ttl_hours": 128,
   "max_clients": 32,
+  "max_index_kib": 32768,
+  "max_wall_record_kib": 768,
+  "max_wall_chain_kib": 49152,
+  "max_wall_records": 4096,
   "metrics_interval_minutes": 16,
   "allow_create": true,
   "community_items": true,
@@ -27,6 +31,7 @@
   "ip_whitelist": [],
   "client_ports": [],
   "voice_room_metadata": "hybrid",
+  "theme_moderators": [],
   "proxy_token": "",
   "client_updates": {
     "enabled": true,

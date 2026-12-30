@@ -4,7 +4,6 @@ package main
 
 import (
 	"crypto/ed25519"
-	"encoding/base64"
 	"errors"
 	"log"
 	"net/http"
@@ -17,13 +16,9 @@ import (
 )
 
 // Generous body caps. They stop one request from allocating without bound.
-// They are intentionally wide: a real wall, relay, or signal still fits.
-// Tests may tighten a value and restore it.
+// They are intentionally wide: a real relay, signal, or presence still fits.
+// Wall and index sizes are administrator settings; see limits.go.
 var (
-	maxWallRequest  int64 = 1 << 20
-	maxWallRecord         = 700 << 10
-	maxWallChain    int64 = 48 << 20
-	maxWallCount          = 4096
 	maxRelayBody    int64 = 2 << 20
 	maxSignalBody   int64 = 256 << 10
 	maxPresenceBody int64 = 16 << 10
@@ -164,18 +159,18 @@ func (s *Server) authorizeCommunityRead(w http.ResponseWriter, r *http.Request, 
 	}
 	c.mu.RLock()
 	communityKey := c.communityKey
+	previousKey := c.previousCommunityKey
 	c.mu.RUnlock()
 	if communityKey == "" {
 		http.Error(w, "community migration required", http.StatusUpgradeRequired)
 		return nil, false
 	}
-	communityKeyBytes, err := base64.StdEncoding.DecodeString(communityKey)
-	if err != nil || len(communityKeyBytes) != ed25519.PublicKeySize {
-		log.Printf("community %s has an invalid public key", shortID(cid))
-		http.Error(w, "community unavailable", http.StatusInternalServerError)
-		return nil, false
-	}
-	if !protocol.VerifyCommunity(ed25519.PublicKey(communityKeyBytes), cid, peerID, ts, payload, communitySig) {
+	if _, ok := matchCommunityProof(communityKey, previousKey, cid, peerID, ts, payload, communitySig); !ok {
+		if !validCommunityPublicKey(communityKey) {
+			log.Printf("community %s has an invalid public key", shortID(cid))
+			http.Error(w, "community unavailable", http.StatusInternalServerError)
+			return nil, false
+		}
 		s.failAuth(w, r, cid)
 		return nil, false
 	}

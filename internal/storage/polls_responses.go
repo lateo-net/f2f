@@ -127,3 +127,68 @@ func (s *Store) ListCommunityItemResponses(cid, kind, responseKind string, archi
 	}
 	return out, rows.Err()
 }
+
+// CommunityItemResponseRekey is one replacement ciphertext for a stored vote
+// or reaction. ResponseKind is vote or reaction.
+type CommunityItemResponseRekey struct {
+	ItemKind     string
+	ItemID       string
+	PeerID       string
+	ResponseKind string
+	Body         []byte
+}
+
+// ListAllCommunityItemResponses returns every stored vote and reaction for
+// non-deleted items, including archived ones.
+func (s *Store) ListAllCommunityItemResponses(cid string) ([]CommunityItemResponseRekey, error) {
+	rows, err := s.db.Query(`SELECT r.item_kind, r.item_id, r.peer_id, r.response_kind, r.body
+		FROM community_item_responses r
+		JOIN community_items i
+		  ON i.community_id = r.community_id AND i.kind = r.item_kind AND i.id = r.item_id
+		WHERE r.community_id = ? AND i.deleted_at IS NULL
+		ORDER BY r.item_kind, r.item_id, r.peer_id, r.response_kind`, cid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CommunityItemResponseRekey
+	for rows.Next() {
+		var rec CommunityItemResponseRekey
+		if err := rows.Scan(&rec.ItemKind, &rec.ItemID, &rec.PeerID, &rec.ResponseKind, &rec.Body); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// ReplaceCommunityItemResponseBodies stores new opaque response bodies.
+// A missing row is refused so a partial rewrite cannot succeed.
+func (s *Store) ReplaceCommunityItemResponseBodies(cid string, items []CommunityItemResponseRekey) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, item := range items {
+		if !protocol.ValidCommunityItemResponseKind(item.ItemKind, item.ResponseKind) ||
+			!protocol.ValidCommunityItemID(item.ItemID) || !protocol.ValidPeerIDHash(item.PeerID) ||
+			len(item.Body) == 0 {
+			return fmt.Errorf("invalid community item response rekey")
+		}
+		result, err := tx.Exec(`UPDATE community_item_responses SET body = ?
+			WHERE community_id = ? AND item_kind = ? AND item_id = ? AND peer_id = ? AND response_kind = ?`,
+			item.Body, cid, item.ItemKind, item.ItemID, item.PeerID, item.ResponseKind)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return ErrCommunityItemNotFound
+		}
+	}
+	return tx.Commit()
+}

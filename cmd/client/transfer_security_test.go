@@ -43,8 +43,8 @@ func TestMultiSourceWaitsForEveryRange(t *testing.T) {
 	c := &Client{
 		config: Config{DownloadDir: dir, Communities: []CommunityConfig{{ID: community}}},
 		downloads: map[string]*Download{
-			peerA + "|" + name: {CommunityID: community, Name: name, PeerID: peerA, Status: "active", Path: part, Total: 8, End: 4, Group: "group"},
-			peerB + "|" + name: {CommunityID: community, Name: name, PeerID: peerB, Status: "active", Path: part, Total: 8, End: 8, Offset: 4, Group: "group"},
+			peerA + "|" + name: {CommunityID: community, Name: name, PeerID: peerA, Hash: "e5c1edb50ff8b4fcc3ead3a845ffbe1ad51c9dae5d44335a5c333b57ac8df062", Status: "active", Path: part, Total: 8, End: 4, Group: "group"},
+			peerB + "|" + name: {CommunityID: community, Name: name, PeerID: peerB, Hash: "e5c1edb50ff8b4fcc3ead3a845ffbe1ad51c9dae5d44335a5c333b57ac8df062", Status: "active", Path: part, Total: 8, End: 8, Offset: 4, Group: "group"},
 		},
 		peers:      map[string][]PeerView{community: {{PeerID: peerA}, {PeerID: peerB}}},
 		peerScores: map[string]int64{},
@@ -116,7 +116,7 @@ func TestEmptyDownloadCreatesTheFinalFile(t *testing.T) {
 	c := &Client{
 		config: Config{DownloadDir: dir, Communities: []CommunityConfig{{ID: community}}},
 		downloads: map[string]*Download{
-			peer + "|" + name: {CommunityID: community, Name: name, PeerID: peer, Status: "active", Path: part, Total: 0},
+			peer + "|" + name: {CommunityID: community, Name: name, PeerID: peer, Hash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", Status: "active", Path: part, Total: 0},
 		},
 		peers:      map[string][]PeerView{community: {{PeerID: peer}}},
 		peerScores: map[string]int64{},

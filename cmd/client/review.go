@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -182,16 +181,26 @@ const wallReviewTimeout = 136 * time.Second
 // askWallReview signs the hash of the prose and reads the action.
 // The call can wait on the model, so it uses its own timeout, longer than the usual server client.
 func (c *Client) askWallReview(server, communityID, prose, purpose string) (string, error) {
-	ts := time.Now().Unix()
-	sig := c.identity.Sign(communityID, c.identity.ID, ts, []byte(protocol.ModeratePurposePayload(prose, purpose)))
+	c.mu.RLock()
+	comm, joined := c.communityByID(communityID)
+	c.mu.RUnlock()
+	if !joined || comm.Secret == "" || c.identity == nil {
+		return "", errWallReviewDown
+	}
+	payload := protocol.ModeratePurposePayload(prose, purpose)
+	st, err := f2fclient.SignStampWithCommunity(communityID, payload, c.identity, comm.Secret)
+	if err != nil {
+		return "", err
+	}
 	body := map[string]any{
-		"text":         prose,
-		"purpose":      purpose,
-		"community_id": communityID,
-		"peer_id":      c.identity.ID,
-		"timestamp":    ts,
-		"signature":    base64.StdEncoding.EncodeToString(sig),
-		"public_key":   base64.StdEncoding.EncodeToString(c.identity.PublicKey),
+		"text":                prose,
+		"purpose":             purpose,
+		"community_id":        communityID,
+		"peer_id":             c.identity.ID,
+		"timestamp":           st.Timestamp,
+		"signature":           st.Signature,
+		"public_key":          st.PublicKey,
+		"community_signature": st.CommunitySignature,
 	}
 	b, err := json.Marshal(body)
 	if err != nil {

@@ -637,6 +637,7 @@ func TestStartupConfigIsLogged(t *testing.T) {
 		"[config] private ranges allowed",
 		"[config] client ports any",
 		"[config] file indexes in memory, up to half the available RAM, 32 per community",
+		"[config] size limits index 32768 KiB, wall record 768 KiB, wall chain 49152 KiB, wall records 4096, wall read burst 40, wall reload log 72",
 		"[config] local blocklist none",
 		"[config] extra blocklists 1",
 		"[config] bluetack level1 off",
@@ -840,7 +841,7 @@ func TestWallReloadSpamIsLogged(t *testing.T) {
 		t.Fatalf("one reload should be visible, got %q", got)
 	}
 	buf.Reset()
-	for i := 0; i < wallFetchLimit; i++ {
+	for i := 0; i < s.wallFetchLimit(); i++ {
 		get()
 	}
 	got = buf.String()

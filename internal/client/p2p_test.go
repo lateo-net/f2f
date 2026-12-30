@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"f2f/internal/protocol"
-	"f2f/internal/session"
 )
 
 // TestDialPeerEndpointsFallsBackAndAuthenticatesResponder performs a complete
@@ -35,17 +34,7 @@ func TestDialPeerAuthenticatesResponder(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		if _, _, _, err := HandleHandshake(conn, serverID); err != nil {
-			serverErr <- err
-			return
-		}
-		localNonce, remoteNonce, err := session.ExchangeNonces(conn)
-		if err != nil {
-			serverErr <- err
-			return
-		}
-		sendKey, recvKey := session.DeriveSessionKeys(secret, localNonce, remoteNonce, false)
-		sec, err := session.NewSecureConn(conn, sendKey, recvKey)
+		sec, _, _, err := AcceptHandshake(conn, serverID)
 		if err == nil {
 			err = sec.Close()
 		}
@@ -76,6 +65,41 @@ func TestTuneTCPIgnoresNonTCP(t *testing.T) {
 	defer right.Close()
 	TuneTCP(left)
 }
+
+// TestHandshakeMismatchRecognizesAProtocolFailure checks that a completed
+// TCP exchange with the wrong handshake is distinct from a dial failure.
+func TestHandshakeMismatchRecognizesAProtocolFailure(t *testing.T) {
+	if HandshakeMismatch(nil) {
+		t.Fatal("nil error marked as a mismatch")
+	}
+	if HandshakeMismatch(errString("dial tcp 127.0.0.1:1: connection refused")) {
+		t.Fatal("dial failure marked as a mismatch")
+	}
+	if !HandshakeMismatch(errString("bad handshake response")) {
+		t.Fatal("wrong handshake line was not a mismatch")
+	}
+	if !HandshakeMismatch(errString("parse hello")) {
+		t.Fatal("unreadable hello was not a mismatch")
+	}
+	if !HandshakeMismatch(errString("bad challenge")) {
+		t.Fatal("bad challenge was not a mismatch")
+	}
+	if HandshakeMismatch(errString("bad handshake auth")) {
+		t.Fatal("authentication failure marked as a mismatch")
+	}
+	if HandshakeMismatch(errString("bad responder signature")) {
+		t.Fatal("signature failure marked as a mismatch")
+	}
+	if HandshakeMismatch(errString("bad responder timestamp")) {
+		t.Fatal("timestamp failure marked as a mismatch")
+	}
+}
+
+// errString is a fixed error used by handshake classification tests.
+type errString string
+
+// Error returns the stored handshake failure text.
+func (e errString) Error() string { return string(e) }
 
 // TestReadBoundedLineRejectsLongLine checks the handshake memory bound.
 func TestReadBoundedLineRejectsLongLine(t *testing.T) {

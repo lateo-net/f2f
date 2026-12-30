@@ -15,6 +15,15 @@ import (
 
 	"f2f/internal/protocol"
 	"f2f/internal/storage"
+	"golang.org/x/time/rate"
+)
+
+// wallPageDefault is the GET /v1/wall page when the client omits limit.
+// wallPageMax is the largest page this server will return. The wall-read
+// burst follows max_wall_records so one full chain download still fits.
+const (
+	wallPageDefault = 128
+	wallPageMax     = 128
 )
 
 // wallKinds are the only append kinds. drop is a separate signed action.
@@ -78,6 +87,15 @@ func (s *Server) handleWall(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.allowWallRead(clientIP(r)) {
+		http.Error(w, "rate limit", http.StatusTooManyRequests)
+		return
+	}
+	offset, limit, ok := wallPage(q.Get("offset"), q.Get("limit"))
+	if !ok {
+		http.Error(w, "bad page", http.StatusBadRequest)
+		return
+	}
 	s.noteWallFetch(cid, clientIP(r))
 	// Take a final admission check and both wall snapshots under the same
 	// community lock. Wall appends and kicks use that lock too, so a revocation
@@ -105,8 +123,21 @@ func (s *Server) handleWall(w http.ResponseWriter, r *http.Request) {
 	if recs == nil {
 		recs = []storage.WallRecord{}
 	}
-	out := make([]map[string]any, 0, len(recs))
-	for _, rec := range recs {
+	if offset > len(recs) {
+		offset = len(recs)
+	}
+	end := offset + limit
+	if end > len(recs) {
+		end = len(recs)
+	}
+	page := recs[offset:end]
+	// The legacy blob is the old whole-wall ciphertext. Later pages omit it
+	// so a client concatenating pages does not apply that prefix twice.
+	if offset > 0 {
+		legacy = nil
+	}
+	out := make([]map[string]any, 0, len(page))
+	for _, rec := range page {
 		// at is the server receipt time. The ciphertext is not opened to find it.
 		row := map[string]any{
 			"hash":    rec.Hash,
@@ -125,7 +156,41 @@ func (s *Server) handleWall(w http.ResponseWriter, r *http.Request) {
 		"tip":     tip,
 		"legacy":  base64.StdEncoding.EncodeToString(legacy),
 		"records": out,
+		"offset":  offset,
+		"limit":   limit,
 	})
+}
+
+// allowWallRead is the per-address budget for GET /v1/wall.
+// Two reads per second. The burst follows max_wall_records: one token per
+// page of 128, plus eight, so a full chain download fits without a separate setting.
+func (s *Server) allowWallRead(ip string) bool {
+	return s.allowLimiter(&s.wallReadLimiter, ip, rate.Limit(2), s.wallReadBurst())
+}
+
+// wallPage reads offset and limit. An omitted limit uses wallPageDefault.
+// A limit above wallPageMax is cut to that cap. A negative or unreadable
+// value is refused.
+func wallPage(offsetRaw, limitRaw string) (offset, limit int, ok bool) {
+	limit = wallPageDefault
+	if offsetRaw != "" {
+		n, err := strconv.Atoi(offsetRaw)
+		if err != nil || n < 0 {
+			return 0, 0, false
+		}
+		offset = n
+	}
+	if limitRaw != "" {
+		n, err := strconv.Atoi(limitRaw)
+		if err != nil || n <= 0 {
+			return 0, 0, false
+		}
+		if n > wallPageMax {
+			n = wallPageMax
+		}
+		limit = n
+	}
+	return offset, limit, true
 }
 
 // bumpWallRev advances the presence hint after a visible wall change.
@@ -204,7 +269,7 @@ func (s *Server) postWallRecord(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "rate limit", http.StatusTooManyRequests)
 		return
 	}
-	body, tooBig, err := readBody(r.Body, maxWallRequest)
+	body, tooBig, err := readBody(r.Body, s.wallRequestLimit())
 	if err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
@@ -291,7 +356,7 @@ func (s *Server) postWallRecord(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	if len(raw) > maxWallRecord {
+	if len(raw) > s.wallRecordLimit() {
 		http.Error(w, "wall too large", http.StatusRequestEntityTooLarge)
 		return
 	}
@@ -341,7 +406,7 @@ func (s *Server) postWallRecord(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not moderator", http.StatusForbidden)
 		return
 	}
-	hash, tip, state, err := s.store.AppendWallRecord(req.CommunityID, req.PeerID, req.Prev, req.Kind, raw, maxWallCount, maxWallChain)
+	hash, tip, state, err := s.store.AppendWallRecord(req.CommunityID, req.PeerID, req.Prev, req.Kind, raw, s.wallCountLimit(), s.wallChainLimit())
 	if err != nil {
 		c.mu.Unlock()
 		log.Printf("wall append %s: %v", shortID(req.CommunityID), err)
@@ -461,13 +526,8 @@ type wallFetch struct {
 	spamAt   time.Time
 	last     time.Time // last request, used to expire a saturated history safely
 	count    int       // requests in this episode, including timestamps not retained
-	overflow bool      // the rolling history exceeded wallFetchLimit
+	overflow bool      // the rolling history exceeded the reload log threshold
 }
-
-// wallFetchLimit is how many reloads of one community from one address
-// fit in a minute before the server calls it spam. A client asks about
-// twice a minute, so this still leaves room for a few older-page clicks.
-const wallFetchLimit = 12
 
 // pruneWallFetches removes entries with no request or log activity in the
 // current minute. The caller must hold s.mu for writing. In particular, a
@@ -494,11 +554,13 @@ func pruneWallFetches(entries map[string]*wallFetch, cut time.Time) {
 
 // noteWallFetch counts a wall reload.
 // One line per minute records that this address read this community, with the count.
-// Past wallFetchLimit the line says spam, still at most once a minute.
+// Past the reload threshold the line says spam, still at most once a minute.
+// The threshold follows max_wall_records, so a normal chain download is not spam.
 // The ciphertext is never included. A full live map refuses a new key rather
 // than discarding another address's counters.
 func (s *Server) noteWallFetch(cid, ip string) {
 	const window = time.Minute
+	limit := s.wallFetchLimit()
 	now := time.Now()
 	key := ip + "|" + cid
 	cut := now.Add(-window)
@@ -530,7 +592,7 @@ func (s *Server) noteWallFetch(cid, ip string) {
 		f.logged = time.Time{}
 		f.spamAt = time.Time{}
 	}
-	if f.overflow && f.count <= wallFetchLimit {
+	if f.overflow && f.count <= limit {
 		f.overflow = false
 	}
 	f.last = now
@@ -551,8 +613,8 @@ func (s *Server) noteWallFetch(cid, ip string) {
 				kept = append(kept, t)
 			}
 		}
-		if len(kept) >= wallFetchLimit+1 {
-			// Keep at most wallFetchLimit+1 timestamps. Further requests use
+		if len(kept) >= limit+1 {
+			// Keep at most limit+1 timestamps. Further requests use
 			// count and last instead of growing this per-key slice forever.
 			f.at = kept
 			f.overflow = true
@@ -563,10 +625,10 @@ func (s *Server) noteWallFetch(cid, ip string) {
 			f.at = append(kept, now)
 			f.count = len(f.at)
 			n = f.count
-			if n > wallFetchLimit {
+			if n > limit {
 				f.overflow = true
 			}
-			spam = n > wallFetchLimit && (f.spamAt.IsZero() || now.Sub(f.spamAt) >= window)
+			spam = n > limit && (f.spamAt.IsZero() || now.Sub(f.spamAt) >= window)
 			routine = !spam && (f.logged.IsZero() || now.Sub(f.logged) >= window)
 		}
 	}

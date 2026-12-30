@@ -20,6 +20,18 @@ import (
 // presenceTTL is how long (seconds) a peer stays listed without a new heartbeat.
 const presenceTTL int64 = 128
 
+// claimAnnounceGap is the shortest interval between claim-only presence
+// announcements for one peer. The stored claim still changes immediately.
+const claimAnnounceGap = 32 * time.Second
+
+// claimAnnounce is the version and compatibility number last logged and
+// pushed for one peer.
+type claimAnnounce struct {
+	at      time.Time
+	version string
+	compat  int
+}
+
 // cleanup drops peers and silences that have expired and forgets expired
 // community-creation challenges.
 func (s *Server) cleanup() {
@@ -41,6 +53,7 @@ func (s *Server) cleanup() {
 					delete(c.peers, id)
 					delete(c.signals, id)
 					removeVoicePeerLocked(c, id)
+					forgetClaimAnnounceLocked(c, id)
 					left = append(left, gone{c, cid, id, p.LastSeen})
 					s.publishPeerLocked(c, peerEvent{PeerID: id, Online: false})
 				}
@@ -86,6 +99,7 @@ type PresenceReq struct {
 	PublicKey          string `json:"public_key"`
 	Name               string `json:"name,omitempty"`
 	Version            string `json:"version,omitempty"` // claimed build; not part of the signature
+	Compat             int    `json:"compat,omitempty"`  // claimed direct-link number; not part of the signature
 	Timestamp          int64  `json:"timestamp"`
 	Signature          string `json:"signature"`
 }
@@ -152,6 +166,7 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	claimed := version.Clip(req.Version)
+	claimedCompat := protocol.ClipCompat(req.Compat)
 	if !protocol.ValidCommunityID(req.CommunityID) || !protocol.ValidPeerIDHash(req.PeerID) {
 		http.Error(w, "invalid community or peer id", http.StatusBadRequest)
 		return
@@ -206,6 +221,7 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 	}
 	c.mu.RLock()
 	communityKey := c.communityKey
+	previousKey := c.previousCommunityKey
 	banned := c.banned[req.PeerID]
 	c.mu.RUnlock()
 	if banned {
@@ -217,14 +233,14 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "community migration required", http.StatusUpgradeRequired)
 		return
 	}
-	communityKeyBytes, err := base64.StdEncoding.DecodeString(communityKey)
 	communitySig, sigErr := base64.StdEncoding.DecodeString(req.CommunitySignature)
-	if err != nil || sigErr != nil || len(communityKeyBytes) != ed25519.PublicKeySize ||
-		!protocol.VerifyCommunity(ed25519.PublicKey(communityKeyBytes), req.CommunityID, req.PeerID, req.Timestamp, payload, communitySig) {
+	matchedKey, proofOK := matchCommunityProof(communityKey, previousKey, req.CommunityID, req.PeerID, req.Timestamp, payload, communitySig)
+	if sigErr != nil || !proofOK {
 		s.logRejected(req.PeerID, req.CommunityID, claimed, "invalid community signature")
 		s.rejectSig(w, r, req.CommunityID)
 		return
 	}
+	communityKey = matchedKey
 	c, reason, accepted := s.admitPresence(c, req.CommunityID, communityKey, &PeerInfo{
 		PeerID:         req.PeerID,
 		Endpoint:       req.Endpoint,
@@ -233,6 +249,7 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 		PublicKey:      req.PublicKey,
 		Name:           name,
 		Version:        claimed,
+		Compat:         claimedCompat,
 		LastSeen:       time.Now().Unix(),
 		pub:            pub,
 	}, cached)
@@ -292,48 +309,119 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 	} else {
 		w.Header().Set(protocol.SignalHeader, "0")
 	}
+	c.mu.RLock()
+	generation := c.secretGeneration
+	due := protocol.SecretRotateDue(c.createdAt, c.rotatedAt, time.Now().Unix())
+	c.mu.RUnlock()
+	w.Header().Set(protocol.SecretGenerationHeader, strconv.Itoa(generation))
+	if due {
+		w.Header().Set(protocol.SecretDueHeader, "1")
+	} else {
+		w.Header().Set(protocol.SecretDueHeader, "0")
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // updatePeerLocked records a heartbeat while the caller holds c.mu for writing.
-// It returns whether this is a join and whether the public presence changed.
-func updatePeerLocked(c *Community, next *PeerInfo) (joined, changed bool) {
+// presenceChanged covers endpoint, address, and nickname. claimChanged covers
+// the unsigned version and compatibility number, which are stored immediately.
+func updatePeerLocked(c *Community, next *PeerInfo) (joined, presenceChanged, claimChanged bool) {
 	prev := c.peers[next.PeerID]
 	joined = prev == nil
-	changed = joined || prev.Endpoint != next.Endpoint || prev.PublicEndpoint != next.PublicEndpoint ||
-		prev.PublicIP != next.PublicIP || prev.Name != next.Name || prev.Version != next.Version
+	if !joined {
+		presenceChanged = prev.Endpoint != next.Endpoint || prev.PublicEndpoint != next.PublicEndpoint ||
+			prev.PublicIP != next.PublicIP || prev.Name != next.Name
+		claimChanged = prev.Version != next.Version || prev.Compat != next.Compat
+	}
 	c.peers[next.PeerID] = next
-	return joined, changed
+	return joined, presenceChanged, claimChanged
 }
 
 // announcePeerChangeLocked logs and publishes a presence change while the
 // caller holds c.mu. Publishing in the same critical section as the peer update
 // keeps event sequence numbers in the order in which state changed.
-func (s *Server) announcePeerChangeLocked(c *Community, cid string, next *PeerInfo, joined, changed bool) {
-	if !changed {
+// A join or a real presence change is announced immediately. A claim-only
+// change is stored at once and announced at most once per claimAnnounceGap.
+func (s *Server) announcePeerChangeLocked(c *Community, cid string, next *PeerInfo, joined, presenceChanged, claimChanged bool) {
+	if joined || presenceChanged {
+		s.publishClaimLocked(c, cid, next, joined)
 		return
 	}
-	if joined {
-		log.Printf("peer %s joined %s version %s", shortID(next.PeerID), shortID(cid), next.Version)
-	} else {
-		log.Printf("peer %s updated in %s version %s", shortID(next.PeerID), shortID(cid), next.Version)
+	if !claimChanged && !claimDiffersLocked(c, next) {
+		return
 	}
+	if !claimAnnounceDueLocked(c, next.PeerID) {
+		return
+	}
+	s.publishClaimLocked(c, cid, next, false)
+}
+
+// publishClaimLocked logs one presence update and pushes the current claim.
+// The caller holds c.mu.
+func (s *Server) publishClaimLocked(c *Community, cid string, next *PeerInfo, joined bool) {
+	if joined {
+		log.Printf("peer %s joined %s version %s compat %d", shortID(next.PeerID), shortID(cid), next.Version, next.Compat)
+	} else {
+		log.Printf("peer %s updated in %s version %s compat %d", shortID(next.PeerID), shortID(cid), next.Version, next.Compat)
+	}
+	rememberClaimLocked(c, next)
 	s.publishPeerLocked(c, peerEvent{
 		PeerID:         next.PeerID,
 		Endpoint:       next.Endpoint,
 		PublicEndpoint: next.PublicEndpoint,
 		PublicIP:       next.PublicIP,
 		Name:           next.Name,
+		Version:        next.Version,
+		Compat:         next.Compat,
 		Online:         true,
 	})
 }
 
-// notePeer records a heartbeat. A first sight, a new endpoint, a new
-// nickname, or a new version is logged and pushed. A plain heartbeat only refreshes LastSeen.
+// claimDiffersLocked reports whether the stored claim is newer than the last
+// announcement. The caller holds c.mu.
+func claimDiffersLocked(c *Community, next *PeerInfo) bool {
+	if c.claimAnnounced == nil {
+		return next.Version != "" || next.Compat != 0
+	}
+	prev, ok := c.claimAnnounced[next.PeerID]
+	return !ok || prev.version != next.Version || prev.compat != next.Compat
+}
+
+// claimAnnounceDueLocked reports whether a claim-only announcement may be
+// published now. The caller holds c.mu.
+func claimAnnounceDueLocked(c *Community, peerID string) bool {
+	if c.claimAnnounced == nil {
+		return true
+	}
+	prev, ok := c.claimAnnounced[peerID]
+	return !ok || time.Since(prev.at) >= claimAnnounceGap
+}
+
+// rememberClaimLocked records the claim just published. The caller holds c.mu.
+func rememberClaimLocked(c *Community, next *PeerInfo) {
+	if c.claimAnnounced == nil {
+		c.claimAnnounced = make(map[string]claimAnnounce)
+	}
+	c.claimAnnounced[next.PeerID] = claimAnnounce{at: time.Now(), version: next.Version, compat: next.Compat}
+}
+
+// forgetClaimAnnounceLocked drops the claim timer when a peer leaves.
+// The caller holds c.mu.
+func forgetClaimAnnounceLocked(c *Community, peerID string) {
+	if c == nil || c.claimAnnounced == nil {
+		return
+	}
+	delete(c.claimAnnounced, peerID)
+}
+
+// notePeer records a heartbeat. A first sight, a new endpoint, or a new
+// nickname is logged and pushed immediately. A version or compatibility
+// change is stored immediately and announced at most once per claim gap.
+// A plain heartbeat only refreshes LastSeen.
 func (s *Server) notePeer(c *Community, cid string, next *PeerInfo) {
 	c.mu.Lock()
-	joined, changed := updatePeerLocked(c, next)
-	s.announcePeerChangeLocked(c, cid, next, joined, changed)
+	joined, presenceChanged, claimChanged := updatePeerLocked(c, next)
+	s.announcePeerChangeLocked(c, cid, next, joined, presenceChanged, claimChanged)
 	c.mu.Unlock()
 }
 
@@ -355,7 +443,7 @@ func (s *Server) notePeerAdmitted(c *Community, cid, expectedKey string, next *P
 		c.mu.Unlock()
 		return "migration", false
 	}
-	if c.communityKey != expectedKey {
+	if c.communityKey != expectedKey && c.previousCommunityKey != expectedKey {
 		c.mu.Unlock()
 		return "key_changed", false
 	}
@@ -366,8 +454,8 @@ func (s *Server) notePeerAdmitted(c *Community, cid, expectedKey string, next *P
 		c.mu.Unlock()
 		return "full", false
 	}
-	joined, changed := updatePeerLocked(c, next)
-	s.announcePeerChangeLocked(c, cid, next, joined, changed)
+	joined, presenceChanged, claimChanged := updatePeerLocked(c, next)
+	s.announcePeerChangeLocked(c, cid, next, joined, presenceChanged, claimChanged)
 	c.mu.Unlock()
 	return "", true
 }
@@ -473,6 +561,11 @@ func (s *Server) handlePeerEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.takePeerEventSlot(cid, peerID, clientIP(r)) {
+		http.Error(w, "too many event polls", http.StatusTooManyRequests)
+		return
+	}
+	defer s.releasePeerEventSlot(cid, peerID, clientIP(r))
 
 	since := int64(0)
 	if rawSince := q.Get("since"); rawSince != "" {
@@ -525,6 +618,54 @@ func (s *Server) handlePeerEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-r.Context().Done():
 			return
+		}
+	}
+}
+
+// maxPeerEventsPerPeer is how many long polls one member may hold in one community.
+const maxPeerEventsPerPeer = 1
+
+// maxPeerEventsPerIP is how many long polls one address may hold at once.
+const maxPeerEventsPerIP = 16
+
+// takePeerEventSlot reserves one concurrent /v1/peer-events hold.
+// One member may hold one poll per community. One address may hold sixteen.
+func (s *Server) takePeerEventSlot(cid, peerID, ip string) bool {
+	if cid == "" || peerID == "" || ip == "" {
+		return false
+	}
+	key := cid + "\x00" + peerID
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.peerEventPeer == nil {
+		s.peerEventPeer = map[string]int{}
+	}
+	if s.peerEventIP == nil {
+		s.peerEventIP = map[string]int{}
+	}
+	if s.peerEventPeer[key] >= maxPeerEventsPerPeer || s.peerEventIP[ip] >= maxPeerEventsPerIP {
+		return false
+	}
+	s.peerEventPeer[key]++
+	s.peerEventIP[ip]++
+	return true
+}
+
+// releasePeerEventSlot frees the hold taken by takePeerEventSlot.
+func (s *Server) releasePeerEventSlot(cid, peerID, ip string) {
+	key := cid + "\x00" + peerID
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.peerEventPeer[key] > 0 {
+		s.peerEventPeer[key]--
+		if s.peerEventPeer[key] == 0 {
+			delete(s.peerEventPeer, key)
+		}
+	}
+	if s.peerEventIP[ip] > 0 {
+		s.peerEventIP[ip]--
+		if s.peerEventIP[ip] == 0 {
+			delete(s.peerEventIP, ip)
 		}
 	}
 }

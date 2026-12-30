@@ -238,3 +238,64 @@ func (s *Store) ListCommunityItems(cid, kind string, archived bool) ([]protocol.
 	}
 	return out, nil
 }
+
+// ListAllCommunityItems returns every non-deleted poll and idea, including
+// archived ones. A secret rotation rewrites those opaque bodies.
+func (s *Store) ListAllCommunityItems(cid string) ([]protocol.CommunityItem, error) {
+	rows, err := s.db.Query(`SELECT id, kind, creator, body, anonymous, created_at, archived_at
+		FROM community_items WHERE community_id = ? AND deleted_at IS NULL
+		ORDER BY created_at, id`, cid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]protocol.CommunityItem, 0)
+	for rows.Next() {
+		var rec protocol.CommunityItem
+		var anonymous int
+		var archivedAt sql.NullInt64
+		if err := rows.Scan(&rec.ID, &rec.Kind, &rec.Creator, &rec.Body, &anonymous, &rec.CreatedAt, &archivedAt); err != nil {
+			return nil, err
+		}
+		rec.Anonymous = anonymous != 0
+		rec.ArchivedAt = archivedAt.Int64
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// CommunityItemRekey is one replacement ciphertext for a stored poll or idea.
+type CommunityItemRekey struct {
+	Kind string
+	ID   string
+	Body []byte
+}
+
+// ReplaceCommunityItemBodies stores new opaque bodies for the listed items.
+// Unknown or deleted items are refused so a partial rewrite cannot succeed.
+func (s *Store) ReplaceCommunityItemBodies(cid string, items []CommunityItemRekey) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, item := range items {
+		if !protocol.ValidCommunityItemKind(item.Kind) || !protocol.ValidCommunityItemID(item.ID) || len(item.Body) == 0 {
+			return fmt.Errorf("invalid community item rekey")
+		}
+		result, err := tx.Exec(`UPDATE community_items SET body = ?
+			WHERE community_id = ? AND kind = ? AND id = ? AND deleted_at IS NULL`,
+			item.Body, cid, item.Kind, item.ID)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return ErrCommunityItemNotFound
+		}
+	}
+	return tx.Commit()
+}

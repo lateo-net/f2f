@@ -123,10 +123,10 @@ func (c *Client) postTemplateAction(server, path, payload string, id string) (in
 	return resp.StatusCode, buf, nil
 }
 
-// fetchTemplateReports asks the server for theme reports when this peer is a moderator.
+// fetchTemplateReports asks the server for theme reports when this peer is a theme moderator.
 // A refusal or an old server yields an empty list. The text of a theme is not requested.
-func (c *Client) fetchTemplateReports(server string, moderator bool) []templateReportLine {
-	if server == "" || !moderator {
+func (c *Client) fetchTemplateReports(server string, themeModerator bool) []templateReportLine {
+	if server == "" || !themeModerator {
 		return []templateReportLine{}
 	}
 	code, buf, err := c.postTemplateAction(server, "/v1/templates/reports", protocol.TemplateReportsPayload(), "")

@@ -11,6 +11,7 @@ Ce document s’adresse à la personne qui déploie et administre le serveur f2f
 - Gérer la blocklist
 - Surveiller les logs
 - L’admin **ne voit jamais** les secrets de communauté, le contenu des fichiers, ni le mur en clair
+- Le renouvellement du secret est fait par le client du modérateur, au plus tous les 32 jours. Le serveur conserve seulement les clés publiques courante et précédente, plus un blob opaque. Un redémarrage du serveur applique la migration SQLite correspondante.
 
 ## Installation
 
@@ -42,12 +43,17 @@ Aucun flag métier n’est nécessaire (seul `-config` ou `F2F_CONFIG`).
   "mod_level": "warn",
   "index_ttl_hours": 128,
   "max_clients": 32,
+  "max_index_kib": 32768,
+  "max_wall_record_kib": 768,
+  "max_wall_chain_kib": 49152,
+  "max_wall_records": 4096,
   "metrics_interval_minutes": 16,
   "allow_create": true,
   "community_items": true,
   "allow_private": false,
   "allow_loopback": false,
   "filter_words": true,
+  "theme_moderators": [],
   "blocklist": "/etc/f2f/blocklist.txt",
   "ip_whitelist": [],
   "voice_room_metadata": "hybrid",
@@ -137,7 +143,7 @@ La configuration est relue au démarrage. Après une modification, redémarre le
 
 Les métriques sont historisées dans un fichier séparé (`*.metrics`). Un échantillon est enregistré selon `metrics_interval_minutes` (défaut **16**, multiple de **8**), même sans endpoint compatible Ollama. Le premier échantillon est écrit au démarrage. Chaque échantillon journalise aussi une ligne `resources:` avec le RSS et le CPU du serveur Go. Derrière le reverse proxy local, `SIGHUP` est ignoré et journalisé ; `SIGTERM` et l’interruption journalisent `shutdown:` puis arrêtent le serveur. L’analyse LLM des échecs d’authentification n’a lieu que si cet endpoint est configuré.  
 Les échantillons de plus de **30 jours** sont purgés automatiquement (toutes les 6 h).  
-`GET /v1/metrics` et `GET /v1/alert` ne répondent qu’à une connexion locale (boucle locale, ou le proxy local).  
+`GET /v1/metrics` et `GET /v1/alert` ne répondent qu’à une connexion locale. Le pair TCP doit être cette machine ou le proxy local, et l’adresse visiteur doit être en boucle locale. Derrière le proxy, un visiteur Internet reçoit 403. Les exemples Nginx et Caddy répondent 403 sur `/v1/metrics`, `/v1/alert` et `/v1/blocklist/update` avant de transmettre le reste.  
 `f2f-server metrics` affiche ces échantillons en tableaux.
 
 ### Persistance des index chiffrés
@@ -269,7 +275,8 @@ sudo systemctl start f2f-server
 - `update rollback` remet le fichier `.prev`. Ne le fais que si le schéma n’a pas changé ; sinon restaure aussi la sauvegarde de la base.
 - L’unité systemd d’exemple a `ProtectSystem=strict` et n’écrit que dans `/var/lib/f2f`. Le service en cours ne peut donc pas remplacer `/usr/local/bin/f2f-server`. Lance `update apply` hors de ce service, avec les droits d’écriture sur le binaire.
 - Un binaire lancé par `go run` est refusé : le fichier temporaire disparaît au prochain démarrage.
-- Les téléchargements restent bornés : délai, taille maximale, peu de redirections, source personnalisée limitée au LAN.
+- Les téléchargements restent bornés : délai, taille maximale, peu de redirections, source personnalisée limitée au LAN. Une redirection de forge vers une adresse locale, privée ou link-local est refusée.
+- Le manifeste signé porte un numéro `seq`. Le serveur retient le dernier numéro accepté à côté du fichier de contrôle. Un manifeste plus ancien est refusé.
 
 Les variables d’environnement correspondantes sont `F2F_SERVER_UPDATES`, `F2F_SERVER_UPDATE_SOURCE`, `F2F_SERVER_UPDATE_CHANNEL`, `F2F_SERVER_UPDATE_FORGE`, `F2F_SERVER_UPDATE_URL` et `F2F_SERVER_UPDATE_ALLOW_HTTP`. Le journal de démarrage écrit `[config] server updates ...`.
 
@@ -299,7 +306,7 @@ Les exemples de configuration sont dans le dossier `examples/` :
 
 Les utilisateurs choisissent une apparence dans la liste renvoyée par `GET /v1/templates`. `light` (apparence d’origine) et `dark` sont toujours disponibles. Les utilisateurs peuvent aussi soumettre un template avec `POST /v1/templates`. Le client conserve une copie des thèmes déjà récupérés : tant que la version du serveur correspond, le thème est appliqué depuis cette copie, sans nouveau téléchargement ; une version absente ou différente déclenche une vérification du stylesheet, même si la date reste inchangée. Sans serveur, ces thèmes restent sélectionnables. Un thème retiré du serveur disparaît de cette copie dès que le client revoit la liste. `GET /v1/info` publie `themes_rev`, et la présence acceptée publie `X-F2f-Themes` : la révision des thèmes envoyés. Elle change à l’ajout, à un nouvel enregistrement, à un renommage ou à un retrait. Tant que cette révision ne change pas, le client ne relit pas la liste. Lorsqu’elle change, il lit les versions et met à jour le thème actif si besoin. `light` et `dark` n’entrent pas dans cette révision. Au démarrage, le client journalise `template list requested` et `template revision` suivi de la révision reçue. Un téléchargement de feuille de style journalise `template <id> downloaded` côté client et `template <id> downloaded by <adresse>` côté serveur. Un envoi ou une mise à jour journalise `template <id> added` ou `updated`, avec la nouvelle révision.
 
-Les templates sont **globaux**, sans lien avec une communauté, et filtrés à l’ingestion : pas de script ni d’événement, balises limitées à une liste autorisée. Les images doivent être incluses dans l’archive (PNG, JPEG ou GIF) ; les adresses distantes ne sont pas acceptées. L’archive fait au plus 1024 Ko et huit fichiers. Le thème stocké, images intégrées, fait au plus 2048 Ko. Le nom est capitalisé. `POST /v1/templates/drop` retire une copie plus ancienne du même nom ; `light` et `dark` ne sont pas concernés. La requête doit porter une signature `template-drop|id1,id2,...` sous la portée `templates`, couvrant la liste exacte des identifiants ; elle est refusée sans signature. L’adresse est limitée à quelques appels. `GET /v1/templates` inclut `history` : pour chaque nom capitalisé, les 25 derniers envois (`id`, date unix `at`, `add` ou `update`). `add` est le premier enregistrement de cet identifiant. `update` est un nouvel envoi du même identifiant. L’ancienne feuille de style n’est pas conservée. Le même GET inclut `reported`, les identifiants signalés. `POST /v1/templates/report` enregistre un signalement signé. `POST /v1/templates/remove` ne retire un thème que pour un modérateur, et seulement si ce thème a été signalé. `POST /v1/templates/ignore` efface les signalements d’un thème et le conserve. `light` et `dark` restent. `GET /v1/template/preview` sert un JPEG d’au plus 480 pixels, aux proportions de l’image. Il est créé au dépôt, puis toutes les 24 heures pour les thèmes qui n’en ont pas. Un dépôt signé (`template-upload|id`) enregistre le pair dans `uploader`. `POST /v1/templates/reports` renvoie ce pair. Le champ `author` reste un libellé.
+Les templates sont **globaux**, sans lien avec une communauté, et filtrés à l’ingestion : pas de script ni d’événement, balises limitées à une liste autorisée. Les images doivent être incluses dans l’archive (PNG, JPEG ou GIF) ; les adresses distantes ne sont pas acceptées. L’archive fait au plus 1024 Ko et huit fichiers. Le thème stocké, images intégrées, fait au plus 2048 Ko. Le nom est capitalisé. `POST /v1/templates/drop` retire une copie plus ancienne du même nom ; `light` et `dark` ne sont pas concernés. La requête doit porter une signature `template-drop|id1,id2,...` sous la portée `templates`, couvrant la liste exacte des identifiants ; elle est refusée sans signature. L’adresse est limitée à quelques appels. `GET /v1/templates` inclut `history` : pour chaque nom capitalisé, les 25 derniers envois (`id`, date unix `at`, `add` ou `update`). `add` est le premier enregistrement de cet identifiant. `update` est un nouvel envoi du même identifiant. L’ancienne feuille de style n’est pas conservée. Le même GET inclut `reported`, les identifiants signalés. `POST /v1/templates/report` enregistre un signalement signé. `POST /v1/templates` exige la signature `template-upload|id` et enregistre ce pair dans `uploader`. Un dépôt sans signature est refusé. Le catalogue garde au plus 256 thèmes envoyés ; `light` et `dark` n’entrent pas dans ce plafond. Un nouvel envoi du même identifiant reste accepté lorsque le catalogue est plein. `theme_moderators` liste les pairs qui peuvent ignorer ou retirer un thème signalé. Une liste vide refuse ces actions. Créer une communauté ne donne pas ce droit. `POST /v1/templates/remove` ne retire un thème que pour un pair de cette liste, et seulement si ce thème a été signalé. `POST /v1/templates/ignore` efface les signalements d’un thème et le conserve, pour le même rôle. `light` et `dark` restent. `GET /v1/template/preview` sert un JPEG d’au plus 480 pixels, aux proportions de l’image. Il est créé au dépôt, puis toutes les 24 heures pour les thèmes qui n’en ont pas. `POST /v1/templates/reports` renvoie le pair `uploader`. Le champ `author` reste un libellé.
 
 Voir `../utilisateurs/TEMPLATE-GUIDE.md`.
 
@@ -324,7 +331,7 @@ Lorsqu’un client appartient à plusieurs communautés, son client espace les h
 
 `max_clients` (défaut **32**, ou `F2F_MAX_CLIENTS`) est le nombre de clients autorisés dans une communauté. Le serveur conserve au plus un index par client autorisé, et refuse un client de plus à la présence.
 
-Un index fait au plus **32 Mio**. La somme de tous les index peut atteindre **la moitié de la RAM encore disponible** sur la machine. Ce chiffre est recalculé à chaque envoi. Au-delà, l’envoi est refusé.
+Un index fait au plus **32 Mio** par défaut. `max_index_kib` règle ce plafond, de 1 024 à 65 536 Kio. `max_wall_record_kib` règle un enregistrement du mur, de 256 à 2 048 Kio, défaut 768. `max_wall_chain_kib` règle la chaîne d’une communauté, de 2 048 à 262 144 Kio, défaut 49 152, et au moins la taille d’un enregistrement. `max_wall_records` règle le nombre d’enregistrements, multiple de 8, de 128 à 16 384, défaut 4 096. La rafale de `GET /v1/wall` suit ce plafond : une unité par page de 128, plus 8. Au défaut, elle vaut 40. Une clé absente ou nulle garde le défaut. Une valeur hors plage est journalisée et le défaut s’applique. `GET /v1/info` publie les plafonds effectifs. Le client refuse alors un envoi trop grand avant de le poster. Redémarre le serveur après un changement. La somme de tous les index peut atteindre **la moitié de la RAM encore disponible** sur la machine. Ce chiffre est recalculé à chaque envoi. Au-delà, l’envoi est refusé.
 
 À partir de **80 %** du budget, le serveur écrit un avertissement dans ses logs, au plus toutes les 10 minutes tant que la pression persiste, puis à chaque refus. Le créateur de la communauté voit aussi cet avertissement dans son client.
 
@@ -420,7 +427,7 @@ Si le créateur d’une communauté définit son propre niveau / prompt, **le pl
 
 ### Endpoint utile
 
-- `POST /v1/moderate-text` — évalue un texte signé sur son empreinte SHA-256 (4 096 caractères au plus). Limite : une requête par adresse toutes les 2 secondes, rafale de 4. Le texte et la règle ne sont pas journalisés. Si un endpoint compatible Ollama est configuré mais indisponible, l’action est `unavailable` et le client ne publie pas le message du mur. Sans endpoint compatible Ollama, la route utilise une courte liste de mots-clés.
+- `POST /v1/moderate-text` — évalue un texte signé sur son empreinte SHA-256 (4 096 caractères au plus). La preuve de communauté et l’admission courante sont exigées. Limite : une requête par adresse toutes les 2 secondes, rafale de 4. La génération courte partage le plafond de deux générations standard. Le texte et la règle ne sont pas journalisés. Si un endpoint compatible Ollama est configuré mais indisponible, l’action est `unavailable` et le client ne publie pas le message du mur. Sans endpoint compatible Ollama, la route utilise une courte liste de mots-clés.
 - `GET` et `POST /v1/community/mod` — le modérateur lit ou remplace le niveau et la règle de sa communauté. La lecture exige les signatures pair et de communauté (`mod-read`) ainsi qu’une présence courante ; l’écriture conserve la signature pair et le contrôle du rôle. Le texte de la règle n’est pas journalisé. Le formulaire client se trouve dans **Paramètres** ; il est inactif sans endpoint compatible Ollama.
 - `GET` et `POST /v1/community/wall-post` — le modérateur réserve (`wallpost|mod`) ou rouvre (`wallpost|all`) la publication. La lecture (`wallpost-read`) donne les restrictions individuelles. Une réponse de modération `ban` révoque le droit de publier sur le mur, stocké dans SQLite ; le modérateur le rétablit avec `wallpost-restore|<peer_id>`. Le serveur refuse les publications d’un pair absent, d’un pair révoqué ou d’un autre membre quand le mur est réservé. Les réactions et les avis relayés par le modérateur restent possibles.
 - `GET` et `POST /v1/community/word-filter` — configure le masquage des grossièretés dans le salon et le chat privé. La lecture est signée `wordfilter-read` ; l’écriture, réservée au modérateur, est signée `wordfilter|on` ou `wordfilter|off`. Sans réglage de communauté, les clients suivent `filter_words` (vrai par défaut).
@@ -433,7 +440,7 @@ Si le créateur d’une communauté définit son propre niveau / prompt, **le pl
 - Listes distantes optionnelles : HTTPS uniquement, redirections refusées et taille bornée (les anciennes URL Bluetack sont converties en HTTPS)
 - Plages IPv4/IPv6, adresses seules et CIDR acceptées dans les fichiers PeerGuardian
 - `auto_bluetack_level1` : **désactivé par défaut** (compatible air-gap)
-- Mise à jour manuelle : `POST /v1/blocklist/update` recharge les listes configurées. La route n’accepte qu’une connexion locale.
+- Mise à jour manuelle : `POST /v1/blocklist/update` recharge les listes configurées. La route n’accepte qu’une connexion locale : pair TCP local et adresse visiteur en boucle locale.
 
 La whitelist CIDR décrite dans [Whitelist d’adresses IP](#whitelist-dadresses-ip) fonctionne en complément : elle limite les adresses sources autorisées avant l’application de la blocklist.
 
@@ -485,6 +492,11 @@ server {
 
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_prefer_server_ciphers on;
+
+    # Metrics, alerts, and blocklist reload stay on the machine itself.
+    location = /v1/metrics { return 403; }
+    location = /v1/alert { return 403; }
+    location = /v1/blocklist/update { return 403; }
 
     location / {
         if ($ssl_client_verify != SUCCESS) {
@@ -590,6 +602,9 @@ Nginx refuse la connexion (`403`) si le certificat est absent ou invalide.
 
 ```caddy
 f2f.example.com {
+    @localadmin path /v1/metrics /v1/alert /v1/blocklist/update
+    respond @localadmin 403
+
     reverse_proxy 127.0.0.1:8080 {
         header_up X-Real-IP {remote_host}
         header_up X-F2F-Proxy-Token "REPLACE_WITH_A_LONG_RANDOM_SECRET"
@@ -631,9 +646,9 @@ Surveille notamment :
 
 ## Journal
 
-Le serveur journalise les arrivées, départs, changements d’adresse, de pseudonyme ou de version, ainsi que la réception d’un index chiffré. Un renouvellement de présence identique ne produit pas de ligne. Les refus sont limités à une ligne par minute pour un même pair, une même raison et une même version.
+Le serveur journalise les arrivées, départs, changements d’adresse ou de pseudonyme, ainsi que la réception d’un index chiffré. Un changement de version ou de numéro de compatibilité est journalisé au plus une fois toutes les 32 secondes pour un même pair. Un renouvellement de présence identique ne produit pas de ligne. Les refus sont limités à une ligne par minute pour un même pair, une même raison et une même version.
 
-La version annoncée par le client contient le commit court, la date et `clean` ou `dirty`. Elle n’est pas signée et ne prouve donc pas quel binaire est exécuté. La version serveur est envoyée après acceptation dans `X-F2f-Version`. Un binaire compilé hors du dépôt sans `scripts/version-ldflags.sh` annonce `unknown unknown unknown`.
+La version annoncée par le client contient le commit court, la date et `clean` ou `dirty`. Elle n’est pas signée et ne prouve donc pas quel binaire est exécuté. Le client annonce aussi `compat`, le numéro de compatibilité du lien direct. `GET /v1/peers` et `GET /v1/peer-events` renvoient ces deux champs aux autres membres. Un changement qui ne porte que sur la version ou sur `compat` est enregistré tout de suite. Il n’est journalisé, et poussé aux autres membres, qu’au plus une fois toutes les 32 secondes pour un même pair. La liste `GET /v1/peers` montre déjà la nouvelle valeur. `GET /v1/info` publie aussi `version` et `compat`. La version serveur est envoyée après acceptation dans `X-F2f-Version`. Un binaire compilé hors du dépôt sans `scripts/version-ldflags.sh` annonce `unknown unknown unknown`.
 
 ## Maintenance
 
@@ -661,7 +676,7 @@ La base SQLite conserve les créateurs, exclusions de communauté, restrictions 
 
 Les avis GitHub / Forgejo en attente sont stockés dans SQLite. Le serveur ne conserve que l’empreinte du jeton, mais le texte d’un avis reste lisible jusqu’à sa publication par le client du modérateur sur le mur chiffré. Voir [Webhooks](../moderateurs/WEBHOOKS.md).
 
-Les rechargements fréquents du mur sont limités dans les logs : au plus une ligne `wall reload` par adresse, communauté et minute. Au-delà de 12 lectures par minute, la ligne devient `wall reload spam`. Aucun contenu chiffré n’est journalisé.
+Les rechargements fréquents du mur sont limités dans les logs : au plus une ligne `wall reload` par adresse, communauté et minute. Le seuil suit `max_wall_records` : deux téléchargements complets de la chaîne, plus 8. Au défaut de 4 096 enregistrements, la ligne devient `wall reload spam` au-delà de 72 lectures par minute. Aucun contenu chiffré n’est journalisé.
 
 ## Dépannage
 

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"f2f/internal/client"
-	"f2f/internal/session"
 )
 
 // wallFetchDue reports whether the wall download should run.
@@ -281,7 +280,7 @@ func (c *Client) pollCommunityForConfig(comm CommunityConfig, server string, gen
 				log.Printf("invalid relay payload from %s", shortID(from))
 				continue
 			}
-			plain, decryptErr := session.DecryptRelay(comm.Secret, comm.ID, ciphertext)
+			plain, decryptErr := decryptRelaySecrets(comm, ciphertext)
 			if decryptErr != nil {
 				log.Printf("could not decrypt relay payload from %s", shortID(from))
 				continue
@@ -297,8 +296,9 @@ func (c *Client) pollCommunityForConfig(comm CommunityConfig, server string, gen
 			// fresh-admission boundary as an automatic dial. Existing sessions
 			// are not removed when this check fails.
 			admitted := c.peerListOK[comm.ID] && c.peerAdmittedLocked(from, comm.ID)
+			blocked := admitted && c.peerIncompatibleLocked(from, comm.ID)
 			endpoints := []string{endpoint}
-			if admitted {
+			if admitted && !blocked {
 				for _, peer := range c.peers[comm.ID] {
 					if peer.PeerID == from {
 						if known := c.peerDialEndpointsLocked(peer); len(known) > 0 {
@@ -309,7 +309,7 @@ func (c *Client) pollCommunityForConfig(comm CommunityConfig, server string, gen
 				}
 			}
 			c.mu.RUnlock()
-			if !admitted {
+			if !admitted || blocked {
 				continue
 			}
 			log.Printf("received DIAL request to %s", endpoint)
@@ -322,6 +322,11 @@ func (c *Client) pollCommunityForConfig(comm CommunityConfig, server string, gen
 					continue
 				}
 				if !c.peerListOK[comm.ID] {
+					c.mu.Unlock()
+					continue
+				}
+				if client.HandshakeMismatch(err) {
+					c.noteDirectStopLocked(from, comm.ID)
 					c.mu.Unlock()
 					continue
 				}

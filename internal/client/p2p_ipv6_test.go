@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"f2f/internal/protocol"
-	"f2f/internal/session"
 )
 
 // TestDialPeerEndpointsIPv6ExchangesFrames verifies that an IPv6 peer can
@@ -40,17 +39,7 @@ func TestDialPeerEndpointsIPv6ExchangesFrames(t *testing.T) {
 		}
 		defer conn.Close()
 		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-		if _, _, _, err := HandleHandshake(conn, remoteID); err != nil {
-			serverErr <- err
-			return
-		}
-		localNonce, remoteNonce, err := session.ExchangeNonces(conn)
-		if err != nil {
-			serverErr <- err
-			return
-		}
-		sendKey, recvKey := session.DeriveSessionKeys(secret, localNonce, remoteNonce, false)
-		sec, err := session.NewSecureConn(conn, sendKey, recvKey)
+		sec, _, _, err := AcceptHandshake(conn, remoteID)
 		if err != nil {
 			serverErr <- err
 			return

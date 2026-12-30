@@ -54,7 +54,7 @@ Le client envoie l’archive au serveur, qui l’extrait et la vérifie. Le nom 
 
 ### Ce que voit le modérateur
 
-**Supprimer** n’est proposé au modérateur que si le thème a déjà été signalé. Sans signalement, le serveur refuse la suppression.
+**Supprimer** n’est proposé que si l’administrateur a inscrit ce pair dans `theme_moderators`, et seulement si le thème a déjà été signalé. Sans signalement, le serveur refuse la suppression. Créer une communauté ne donne pas ce droit.
 
 Dans **Signalements**, sous **Thèmes** :
 
@@ -67,7 +67,7 @@ L’aperçu est un JPEG dont le plus grand côté fait au plus 480 pixels, aux p
 
 ### Qui a envoyé le thème
 
-Le client signe le dépôt. Le serveur enregistre ce pair comme l’utilisateur qui a envoyé le thème, une seule fois. Le champ `author` reste un libellé libre. Un dépôt sans signature laisse cet utilisateur inconnu.
+Le client signe le dépôt. Le serveur enregistre ce pair comme l’utilisateur qui a envoyé le thème, une seule fois. Le champ `author` reste un libellé libre. Un dépôt sans signature est refusé. Le catalogue garde au plus 256 thèmes envoyés. Un nouvel envoi du même identifiant reste accepté lorsque le catalogue est plein.
 
 Le nettoyage d’un doublon de nom est une autre demande : il retire la copie plus ancienne, pas un thème signalé.
 
@@ -85,7 +85,7 @@ curl -X POST http://serveur:8080/v1/templates \
   }'
 ```
 
-Cet exemple n’est pas signé : le thème est enregistré, et l’utilisateur qui l’a envoyé reste inconnu. Pour le nommer, le client ajoute `peer_id`, `timestamp`, `signature` et `public_key`. La signature couvre `template-upload|id` sous la portée `templates`, où `id` est l’identifiant de la page déjà nettoyée.
+Cet exemple n’est pas signé : le serveur le refuse. Le client ajoute `peer_id`, `timestamp`, `signature` et `public_key`. La signature couvre `template-upload|id` sous la portée `templates`, où `id` est l’identifiant de la page déjà nettoyée.
 
 ## Limites acceptées
 

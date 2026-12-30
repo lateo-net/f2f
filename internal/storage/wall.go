@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
+	"fmt"
 	"strconv"
 
 	"f2f/internal/protocol"
@@ -85,12 +86,14 @@ func (s *Store) ListWallBannedPosters(cid string) ([]string, error) {
 // WallRecord is one opaque wall entry. Body is ciphertext. Kind is clear
 // so the server can tell a message from a reaction without reading the text.
 // At is the unix time the server stored the row. It is not inside the ciphertext.
+// Hidden is set when the row was withdrawn; a rekey still rewrites that row.
 type WallRecord struct {
 	Hash   string
 	PeerID string
 	Prev   string
 	Kind   string
 	Body   []byte
+	Hidden bool
 	At     int64
 }
 
@@ -164,10 +167,14 @@ func (s *Store) WallRevision(cid string) (uint64, error) {
 		FROM wall_records WHERE community_id = ?`, cid).Scan(&maxSeq, &count, &hidden); err != nil {
 		return 0, err
 	}
-	if maxSeq == 0 && count == 0 && hidden == 0 {
+	var epoch int64
+	if err := s.db.QueryRow(`SELECT COALESCE(wall_epoch, 0) FROM communities WHERE id = ?`, cid).Scan(&epoch); err != nil && err != sql.ErrNoRows {
+		return 0, err
+	}
+	if maxSeq == 0 && count == 0 && hidden == 0 && epoch == 0 {
 		return 0, nil
 	}
-	material := strconv.FormatInt(maxSeq, 10) + ":" + strconv.FormatInt(count, 10) + ":" + strconv.FormatInt(hidden, 10)
+	material := strconv.FormatInt(maxSeq, 10) + ":" + strconv.FormatInt(count, 10) + ":" + strconv.FormatInt(hidden, 10) + ":" + strconv.FormatInt(epoch, 10)
 	sum := sha256.Sum256([]byte(material))
 	return binary.BigEndian.Uint64(sum[:8]), nil
 }
@@ -245,4 +252,118 @@ func (s *Store) LoadWall(cid string) ([]byte, error) {
 		return nil, nil
 	}
 	return blob, err
+}
+
+// ListAllWallRecords returns every chain row, including hidden ones, in seq
+// order. A rekey must rewrite withdrawn records too, because their hashes
+// still link the tip.
+func (s *Store) ListAllWallRecords(cid string) ([]WallRecord, error) {
+	rows, err := s.db.Query(`SELECT hash, peer_id, prev, kind, body, hidden, created_at
+		FROM wall_records WHERE community_id = ? ORDER BY seq ASC`, cid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var recs []WallRecord
+	for rows.Next() {
+		var rec WallRecord
+		var hidden int
+		var at sql.NullInt64
+		if err := rows.Scan(&rec.Hash, &rec.PeerID, &rec.Prev, &rec.Kind, &rec.Body, &hidden, &at); err != nil {
+			return nil, err
+		}
+		rec.Hidden = hidden != 0
+		if at.Valid {
+			rec.At = at.Int64
+		}
+		recs = append(recs, rec)
+	}
+	return recs, rows.Err()
+}
+
+// WallRekey is one replacement ciphertext for an existing chain row.
+// Hash is the current record hash. Body is the new opaque ciphertext.
+type WallRekey struct {
+	Hash string
+	Body []byte
+}
+
+// ReplaceWallChain rewrites every record body and rebuilds the hash chain.
+// expectedTip must still be the current tip, so a concurrent append is refused.
+// The legacy blob is replaced when legacy is non-nil. wall_epoch is incremented
+// so clients reload the rewritten chain.
+func (s *Store) ReplaceWallChain(cid, expectedTip string, replacements []WallRekey, legacy []byte) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	tip, err := wallTipTx(tx, cid)
+	if err != nil {
+		return err
+	}
+	if tip != expectedTip {
+		return fmt.Errorf("wall tip changed")
+	}
+	rows, err := tx.Query(`SELECT seq, hash, peer_id, kind FROM wall_records
+		WHERE community_id = ? ORDER BY seq ASC`, cid)
+	if err != nil {
+		return err
+	}
+	type row struct {
+		seq  int64
+		hash string
+		peer string
+		kind string
+	}
+	var stored []row
+	for rows.Next() {
+		var rec row
+		if err := rows.Scan(&rec.seq, &rec.hash, &rec.peer, &rec.kind); err != nil {
+			rows.Close()
+			return err
+		}
+		stored = append(stored, rec)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if len(stored) != len(replacements) {
+		return fmt.Errorf("wall rekey count mismatch")
+	}
+	byHash := make(map[string][]byte, len(replacements))
+	for _, item := range replacements {
+		if item.Hash == "" || len(item.Body) == 0 {
+			return fmt.Errorf("invalid wall rekey")
+		}
+		if _, exists := byHash[item.Hash]; exists {
+			return fmt.Errorf("duplicate wall rekey")
+		}
+		byHash[item.Hash] = item.Body
+	}
+	prev := ""
+	for _, rec := range stored {
+		body, ok := byHash[rec.hash]
+		if !ok {
+			return fmt.Errorf("wall rekey missing record")
+		}
+		hash := protocol.WallRecordHash(cid, rec.peer, prev, rec.kind, body)
+		if _, err := tx.Exec(`UPDATE wall_records SET hash = ?, prev = ?, body = ? WHERE seq = ? AND community_id = ?`,
+			hash, prev, body, rec.seq, cid); err != nil {
+			return err
+		}
+		prev = hash
+	}
+	if legacy != nil {
+		if _, err := tx.Exec(`INSERT INTO walls (community_id, blob, updated_at) VALUES (?, ?, strftime('%s','now'))
+			ON CONFLICT(community_id) DO UPDATE SET blob = excluded.blob, updated_at = excluded.updated_at`, cid, legacy); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE communities SET wall_epoch = wall_epoch + 1 WHERE id = ?`, cid); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

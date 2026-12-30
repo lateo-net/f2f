@@ -263,7 +263,7 @@ func TestWallFetchPruningKeepsRecentlyUsedEntry(t *testing.T) {
 			spamAt:   old,
 			last:     now,
 			overflow: true,
-			count:    wallFetchLimit + 2,
+			count:    wallFetchLimit(defaultMaxWallRecords) + 2,
 		},
 	}
 	pruneWallFetches(entries, now.Add(-time.Minute))
@@ -276,7 +276,8 @@ func TestWallFetchPruningKeepsRecentlyUsedEntry(t *testing.T) {
 // do not grow its timestamp slice, and that an idle saturated entry resets.
 func TestWallFetchHistoryStaysBounded(t *testing.T) {
 	s := &Server{}
-	const requests = wallFetchLimit + 100
+	limit := s.wallFetchLimit()
+	requests := limit + 100
 	for i := 0; i < requests; i++ {
 		s.noteWallFetch("cid", "192.0.2.1")
 	}
@@ -284,7 +285,7 @@ func TestWallFetchHistoryStaysBounded(t *testing.T) {
 	if f == nil {
 		t.Fatal("wall-fetch entry was not recorded")
 	}
-	if len(f.at) != wallFetchLimit+1 || f.count != requests || !f.overflow || f.last.IsZero() {
+	if len(f.at) != limit+1 || f.count != requests || !f.overflow || f.last.IsZero() {
 		t.Fatalf("saturated history is not bounded: at=%d count=%d overflow=%v last=%v", len(f.at), f.count, f.overflow, f.last)
 	}
 	f.last = time.Now().Add(-2 * time.Minute)

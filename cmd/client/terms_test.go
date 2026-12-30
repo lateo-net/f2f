@@ -95,8 +95,8 @@ func TestTopbarActionZones(t *testing.T) {
 	if closeAt < 0 || listAt < closeAt || !strings.Contains(homePage, `class="ghost dialog-x"`) || !strings.Contains(homePage, `data-tip-key="reports_close"`) {
 		t.Fatal("the close cross belongs in the header, above the report list")
 	}
-	if !strings.Contains(homePage, "state.moderator") || !strings.Contains(homePage, "open.hidden = !mod") {
-		t.Fatal("reports button should stay hidden unless this peer is the moderator")
+	if !strings.Contains(homePage, "state.moderator") || !strings.Contains(homePage, "state.theme_moderator") || !strings.Contains(homePage, "open.hidden = !(mod || themeMod)") {
+		t.Fatal("reports button should stay hidden unless this peer moderates a community or the themes")
 	}
 	for _, needle := range []string{
 		`data-report="ignore"`,

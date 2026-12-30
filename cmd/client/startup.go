@@ -32,8 +32,9 @@ func NewClient() (*Client, error) {
 		return nil, err
 	}
 	return &Client{
-		identity:     id,
-		uiInstanceID: hex.EncodeToString(uiInstance[:]),
+		identity:       id,
+		uiInstanceID:   hex.EncodeToString(uiInstance[:]),
+		handshakeSlots: make(chan struct{}, maxPeerHandshakes),
 		config: Config{
 			ServerURL:     "http://localhost:8080",
 			Communities:   []CommunityConfig{},
@@ -53,6 +54,7 @@ func NewClient() (*Client, error) {
 		admissionRefresh:           make(map[string]chan struct{}),
 		admissionRefreshAt:         make(map[string]time.Time),
 		dialRetryAt:                make(map[string]time.Time),
+		directStop:                 make(map[string]string),
 		directClosedAt:             make(map[string]time.Time),
 		profiles:                   make(map[string]map[string]peerProfile),
 		profileAt:                  make(map[string]map[string]time.Time),
@@ -251,17 +253,17 @@ func main() {
 	if err := os.WriteFile(urlPath, []byte(uiURL+"\n"), 0600); err != nil {
 		log.Printf("warning: cannot write %s: %v", urlPath, err)
 	} else {
-		log.Printf("URL écrite dans %s", urlPath)
+		log.Printf("URL written to %s", urlPath)
 	}
 
 	log.Printf("========================================")
-	log.Printf("UI web : %s", uiURL)
+	log.Printf("web UI: http://%s/", localUIAddr)
 	log.Printf("========================================")
 	log.Printf("peer_id=%s", c.identity.ID)
 
 	uiLn, err := net.Listen("tcp", localUIAddr)
 	if err != nil {
-		log.Fatalf("cannot bind UI on %s: %v (port déjà utilisé ?)", localUIAddr, err)
+		log.Fatalf("cannot bind UI on %s: %v (port already in use?)", localUIAddr, err)
 	}
 	// Local walls must be in memory before the first sync, otherwise an empty
 	// server answer is all the interface has.

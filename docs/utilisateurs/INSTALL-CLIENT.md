@@ -16,7 +16,7 @@ Tourne en arrière-plan, UI web sur localhost.
 go build -ldflags="-s -w $(bash scripts/version-ldflags.sh)" -o f2f-client ./cmd/client
 ```
 
-`scripts/build.sh` et l’intégration continue gravent la même version (commit, date, `clean` ou `dirty`). Un `go build` ou un `go run` lancé dans le dépôt la lit dans git au démarrage. Un binaire copié hors du dépôt sans ces options journalise `unknown unknown unknown`. Après une présence acceptée, le client écrit une fois la version du serveur (`server version`).
+`scripts/build.sh` et l’intégration continue gravent la même version (commit, date, `clean` ou `dirty`). Un `go build` ou un `go run` lancé dans le dépôt la lit dans git au démarrage. Un binaire copié hors du dépôt sans ces options journalise `unknown unknown unknown`. Lorsque `GET /v1/info` ou une présence acceptée annonce la version du serveur, le client écrit une fois cette version (`server version`).
 
 La mise à jour du client suit la politique publiée par le serveur. Si le serveur est sur Internet et que l’administrateur n’a rien paramétré, le client utilise la source publique GitHub. Si le serveur est en LAN, une adresse doit être fournie. La source et l’adresse sont en lecture seule dans les paramètres. Si l’administrateur n’a pas défini le canal, le client peut en choisir un. S’il l’a défini, le canal reste verrouillé. Un changement de canal relance la vérification lorsque celle-ci est automatique. L’installation automatique dépend de la vérification automatique. Le détail est dans le guide utilisateur.
 
@@ -36,15 +36,15 @@ La mise à jour du client suit la politique publiée par le serveur. Si le serve
 ./f2f-client -daemon "amis" "supersecret"
 ```
 
-- UI : http://127.0.0.1:1337/?token=...
-- L’URL complète est affichée dans les logs et écrite dans `f2f-ui.url`
+- UI : http://127.0.0.1:1337/
+- Le journal affiche cette adresse sans jeton. L’URL complète, avec le jeton, est écrite dans `f2f-ui.url`. Après la première visite, la page retire `?token=` de la barre d’adresse.
 - Sous Windows, `-daemon` place le signe `docs/f2f_alt.png` dans la zone de notification. Le clic ouvre un menu ; **Open UI** lance la page locale dans le navigateur. Le journal indique seulement `open UI`, sans le jeton.
-- Sous macOS, une compilation locale avec CGO place ce signe dans la barre de menus, avec le même menu. Les binaires `f2f-client-darwin-amd64` et `f2f-client-darwin-arm64` publiés par les workflows sont compilés sans CGO : `-daemon` tourne alors sans icône, et la page s’ouvre par l’URL des logs ou par `f2f-ui.url`.
-- Sous Linux et FreeBSD, `-daemon` laisse le client tourner sans icône. La page s’ouvre par l’URL des logs ou par `f2f-ui.url`.
+- Sous macOS, une compilation locale avec CGO place ce signe dans la barre de menus, avec le même menu. Les binaires `f2f-client-darwin-amd64` et `f2f-client-darwin-arm64` publiés par les workflows sont compilés sans CGO : `-daemon` tourne alors sans icône, et la page s’ouvre par `f2f-ui.url`.
+- Sous Linux et FreeBSD, `-daemon` laisse le client tourner sans icône. La page s’ouvre par `f2f-ui.url`.
 - Au démarrage, la configuration effective forme un bloc entre deux rangées de `=`. Chaque ligne commence par `[config]` : dossier, serveur, écoute pair-à-pair, identité, langue, apparence, communautés (nom et identifiant court, sans le secret), partages, téléchargements, limites, index, cases de mise à jour. Le secret, la clé privée, le jeton de l’interface et l’image d’avatar n’y figurent pas.
 - Avant d’écouter, le client lit `GET /v1/info`. Le journal note `connected to` ou `disconnected from` suivi de l’adresse du serveur, seulement quand ce lien ou cette adresse change. Le client attend jusqu’à 16 secondes cette réponse, et les autres lectures courtes vers le serveur. Une seule lecture de la liste des thèmes part à la fois. Le client n’ouvre l’attente `GET /v1/peer-events` que si `GET /v1/info` publie `peer_events_hold`. Sinon le battement relit la liste des pairs. Une réponse plus lente marque le serveur comme injoignable. Si le serveur publie `client_ports`, le port pair-à-pair est choisi dans ces plages. Le port `1337` de l’interface locale ne change pas. Si le serveur est injoignable, l’écoute habituelle est conservée, puis le port est corrigé lorsque les plages deviennent connues.
 - Config : `f2f-config.json` dans le dossier de configuration du compte, créé au premier lancement
-- `-debug` ajoute les durées et statuts HTTP au journal. Les refus d’index affichent aussi un extrait borné de la réponse, sans journaliser l’index lui-même. Les traces de tentative de récupération des sondages et idées sont émises uniquement en mode `-debug`, avec la route, le statut et la durée, jamais les signatures ni les ciphertexts. Les compteurs actifs sont lus dans les en-têtes de présence, sans requête `/count` périodique.
+- `-debug` ajoute les durées et statuts HTTP au journal. Les refus d’index affichent aussi un extrait borné de la réponse, sans journaliser l’index lui-même. Les traces de tentative de récupération des sondages et idées sont émises uniquement en mode `-debug`, avec la route, le statut et la durée, jamais les signatures ni les ciphertexts. Les compteurs actifs sont lus dans les en-têtes de présence, sans requête `/count` périodique. Hors mode debug, le journal du client n’écrit pas le texte des messages ni le nom des fichiers transférés : il note `broadcast message from`, `broadcast message to`, `private message from` ou `private message to` pour le chat, et `file send to` ou `file receive from` pour un transfert, suivi de l’identifiant court du pair ou, pour un message de salon envoyé, de la communauté. `-debug` rétablit le détail.
 
 `go run` place son binaire dans un dossier temporaire différent à chaque démarrage. La configuration n’y est plus écrite : un redémarrage conserverait sinon ni les communautés, ni les partages, ni l’identité du pair.
 
@@ -54,7 +54,7 @@ La mise à jour du client suit la politique publiée par le serveur. Si le serve
 | macOS | `~/Library/Application Support/f2f/` |
 | Windows | `%AppData%\f2f\` |
 
-Ce dossier contient `f2f-config.json` (communautés, partages, clé du pair), `f2f-ui.url`, `f2f-index.json`, `f2f-update-policy.json`, `walls/` et `templates/`. `f2f-update-policy.json` garde la dernière politique de mise à jour de l’adresse serveur courante. Le dossier `templates/` garde les thèmes déjà récupérés. Un thème déjà présent y est appliqué sans être retéléchargé, et il reste choisissable si le serveur ne répond pas. Au premier lancement, un fichier déjà présent à côté d’un binaire installé, dans le répertoire courant, ou à côté d’un ancien `go run` encore sur le disque, est repris s’il contient au moins une communauté ou un partage. `F2F_CLIENT_DIR` force un autre dossier.
+Ce dossier contient `f2f-config.json` (communautés, partages, clé du pair), `f2f-ui.url`, `f2f-index.json`, `f2f-update-policy.json`, `f2f-update-seq.json`, `walls/` et `templates/`. `f2f-update-seq.json` retient le dernier numéro de manifeste accepté pour chaque canal. `f2f-update-policy.json` garde la dernière politique de mise à jour de l’adresse serveur courante. Le dossier `templates/` garde les thèmes déjà récupérés. Un thème déjà présent y est appliqué sans être retéléchargé, et il reste choisissable si le serveur ne répond pas. Au premier lancement, un fichier déjà présent à côté d’un binaire installé, dans le répertoire courant, ou à côté d’un ancien `go run` encore sur le disque, est repris s’il contient au moins une communauté ou un partage. `F2F_CLIENT_DIR` force un autre dossier.
 
 ## Réseau et pare-feu
 
@@ -110,7 +110,7 @@ sudo firewall-cmd --reload
 
 Le client conserve `known-peers.enc`, un cache local chiffré d’indices d’endpoints. Ce fichier ne constitue jamais une liste d’admission : au démarrage, il ne permet pas à lui seul d’ouvrir une connexion. Toute nouvelle session directe, automatique ou manuelle, exige une liste de pairs fraîche reçue du serveur et la présence courante du pair. Les indices chiffrés ne sont utilisés que comme repli après cette admission. Si un membre compose juste après avoir rejoint le serveur, le client destinataire relit une fois la liste de cette communauté avant de refuser la connexion. Un pair toujours absent de cette liste fraîche reste refusé.
 
-Pendant une panne du serveur, les sessions P2P déjà établies peuvent continuer. Le client ne les ferme pas simplement parce qu’une actualisation ou une sonde a échoué ; il bloque en revanche les nouvelles sessions jusqu’à une liste fraîche. Si une liste réussie omet une seule fois un pair encore connecté, la session directe reste ouverte. La liste suivante, ou un événement de départ, d’exclusion ou de bannissement, la ferme. Si une session directe se ferme alors que la dernière liste est encore fraîche et que le pair y figure toujours, le client recompose tout de suite, sans attendre le battement suivant. Une seconde fermeture du même lien dans les 8 secondes reprend le délai habituel, pour qu’un pair qui accepte puis referme aussitôt ne soit pas recomposé en boucle. Après un échec de connexion, une nouvelle tentative automatique respecte un délai de backoff de 8 secondes. Les sockets pair-à-pair activent le keepalive TCP : après 8 secondes d’inactivité, une sonde part toutes les 8 secondes, et 4 sondes sans réponse ferment le lien. Redémarrer le client pour appliquer ce comportement.
+Pendant une panne du serveur, les sessions P2P déjà établies peuvent continuer. Le client ne les ferme pas simplement parce qu’une actualisation ou une sonde a échoué ; il bloque en revanche les nouvelles sessions jusqu’à une liste fraîche. Si une liste réussie omet une seule fois un pair encore connecté, la session directe reste ouverte. La liste suivante, ou un événement de départ, d’exclusion ou de bannissement, la ferme. Si une session directe se ferme alors que la dernière liste est encore fraîche et que le pair y figure toujours, le client recompose tout de suite, sans attendre le battement suivant. Une seconde fermeture du même lien dans les 8 secondes reprend le délai habituel, pour qu’un pair qui accepte puis referme aussitôt ne soit pas recomposé en boucle. Après un échec de connexion, une nouvelle tentative automatique respecte un délai de backoff de 8 secondes. Un pair dont le numéro de compatibilité diffère, ou dont la poignée de main a montré un autre protocole, n’est pas recomposé tant que ce numéro n’a pas changé ou que le pair n’a pas quitté. Un changement de la seule version affichée ne relance pas la connexion. Les sockets pair-à-pair activent le keepalive TCP : après 8 secondes d’inactivité, une sonde part toutes les 8 secondes, et 4 sondes sans réponse ferment le lien. Redémarrer le client pour appliquer ce comportement.
 
 Après un redémarrage du serveur, la présence tenue en mémoire est vide jusqu’au prochain `POST /v1/presence`. Si une action reçoit `403` et le texte `not a member`, le client renvoie tout de suite la présence de cette communauté, puis rejoue la même action une seule fois. Un bannissement, un silence ou une adresse bloquée ne sont pas rejoués. Dès que la sonde `GET /v1/info` revoit le serveur, la présence est aussi renvoyée sans attendre le battement suivant. Redémarrer le client pour appliquer ce comportement.
 
@@ -121,7 +121,7 @@ Le schéma complet, avec les ports du serveur, est dans [Installation du serveur
 - Découverte via serveur centralisé
 - Connexions P2P chiffrées + fallback DIAL / relay
 - Interface en onglets : Mur, Chat privé, Chat room, Transferts, Paramètres, Documentation. Avec une communauté déjà connue, l’accueil est le Mur. L’onglet Documentation lit les fichiers Markdown du dépôt quand ils sont à côté du programme, et sinon la copie compilée dans le client.
-- Le bandeau indique si le serveur répond. Sans serveur, la découverte des membres et le mur sont indisponibles. Si l’administrateur a publié des conditions d’utilisation, elles s’affichent une fois avant d’utiliser l’interface, et un bouton à droite du titre permet de les relire.
+- Le bandeau indique si le serveur répond. S’il répond mais n’annonce pas le même numéro de compatibilité que ce client, le bandeau indique **Connecté au serveur incompatible**. Sans serveur, la découverte des membres et le mur sont indisponibles. Si l’administrateur a publié des conditions d’utilisation, elles s’affichent une fois avant d’utiliser l’interface, et un bouton à droite du titre permet de les relire.
 - Live chat + mur permanent
 - Recherche et téléchargement de fichiers
   - Reprise automatique
@@ -136,8 +136,8 @@ Le schéma complet, avec les ports du serveur, est dans [Installation du serveur
 ## Configuration
 
 Dans `f2f-config.json` :
-- `server_url`
-- `communities` (nom + secret)
+- `server_url` : adresse `http` ou `https` avec un hôte. Un hôte local ou privé reste accepté. Une adresse sans schéma, sans hôte, ou avec un identifiant utilisateur, est refusée, y compris à l’import d’une invitation
+- `communities` (nom, secret, identifiant figé, et éventuellement le secret précédent pendant la période de grâce)
 - `shared_dirs`
 - `listen_addr` (écoute pair-à-pair ; le client peut le remplacer par un port des plages publiées par le serveur). Le défaut `0.0.0.0:0` ouvre aussi IPv6 lorsque cette famille est disponible, et l’adresse annoncée sur le réseau local préfère IPv4. Une adresse précise reste limitée à cette adresse. `[::]:0` demande explicitement les deux familles
 - `public_endpoint` (facultatif ; `hôte public:port` lorsque la box redirige ce port vers la machine)

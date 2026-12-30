@@ -248,7 +248,13 @@ func startAdminServer(s *Server, controlPath string, shutdown func()) (net.Liste
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/admin", &adminHandler{server: s, token: token, shutdown: shutdown})
-	adminHTTP := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	adminHTTP := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       32 * time.Second,
+		WriteTimeout:      32 * time.Second,
+		IdleTimeout:       64 * time.Second,
+	}
 	go func() { _ = adminHTTP.Serve(ln) }()
 	var once sync.Once
 	cleanup := func() {

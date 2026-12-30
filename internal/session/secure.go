@@ -1,7 +1,8 @@
 package session
 
 // AES-256-GCM encrypted connections between peers.
-// Session keys are derived from the community secret and exchanged nonces.
+// Direct sessions derive keys from an X25519 exchange. Relay payloads still
+// use the community secret and exchanged nonces.
 
 import (
 	"bytes"
@@ -51,9 +52,25 @@ func hkdfExpand32(prk []byte, info string) []byte {
 	return h.Sum(nil)
 }
 
+// DeriveSessionKeysFromShared derives directional keys from an X25519 secret.
+// communityID and both peer IDs bind the session. The community secret is not
+// an input, so an observer who only knows that secret cannot read the link.
+// initiator is true on the dialing side and false on the accepting side.
+func DeriveSessionKeysFromShared(shared []byte, communityID, initiatorID, responderID string, initiator bool) (sendKey, recvKey []byte) {
+	prk := hkdfExtract([]byte(communityID), shared)
+	master := hkdfExpand32(prk, "f2f-p2p-session-v2|"+initiatorID+"|"+responderID)
+	initiatorKey := hkdfExpand32(master, "f2f-p2p-initiator-v2")
+	responderKey := hkdfExpand32(master, "f2f-p2p-responder-v2")
+	if initiator {
+		return initiatorKey, responderKey
+	}
+	return responderKey, initiatorKey
+}
+
 // DeriveSessionKeys derives matching directional keys for the two endpoints.
 // initiator is true on the dialing side and false on the accepting side.
 // The nonces are sorted for the master key, while the role selects the direction.
+// Direct peer sessions use DeriveSessionKeysFromShared instead.
 func DeriveSessionKeys(communitySecret string, localNonce, remoteNonce []byte, initiator bool) (sendKey, recvKey []byte) {
 	first, second := localNonce, remoteNonce
 	if bytes.Compare(first, second) > 0 {

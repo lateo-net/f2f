@@ -113,3 +113,18 @@ func TestRedirectURLAllowsForgeQuery(t *testing.T) {
 		t.Fatal("configured forge URL with a query was accepted")
 	}
 }
+
+func TestForgeRedirectRefusesLoopback(t *testing.T) {
+	p := DefaultPolicy(false)
+	p.AllowHTTP = true
+	if err := checkRedirectURL(p, "http://127.0.0.1/manifest.json"); err == nil {
+		t.Fatal("forge redirect to loopback accepted")
+	}
+	if err := checkRedirectURL(p, "http://192.168.1.8/manifest.json"); err == nil {
+		t.Fatal("forge redirect to a private address accepted")
+	}
+	lan := Policy{Enabled: true, Source: SourceCustom, Channel: ChannelStable, URL: "http://127.0.0.1/f2f", AllowHTTP: true}
+	if err := checkRedirectURL(lan, "http://127.0.0.1/cdn/manifest.json"); err != nil {
+		t.Fatal(err)
+	}
+}

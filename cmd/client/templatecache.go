@@ -641,21 +641,22 @@ func (c *Client) handleTemplateList(w http.ResponseWriter, r *http.Request) {
 	themeReports := []templateReportLine{}
 	c.mu.RLock()
 	server := strings.TrimRight(c.config.ServerURL, "/")
-	moderator := c.moderator
 	c.mu.RUnlock()
+	themeModerator := false
 	if server != "" {
 		c.noteTemplateListRequest()
 		ctx, cancel := context.WithTimeout(context.Background(), serverHTTPTimeout)
 		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server+"/v1/templates", nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.signedTemplateListURL(server), nil)
 		if err == nil {
 			if resp, err := httpClient.Do(req); err == nil {
 				defer resp.Body.Close()
 				if resp.StatusCode == http.StatusOK {
 					var body struct {
-						Templates []map[string]string `json:"templates"`
-						History   json.RawMessage     `json:"history"`
-						Reported  []string            `json:"reported"`
+						Templates      []map[string]string `json:"templates"`
+						History        json.RawMessage     `json:"history"`
+						Reported       []string            `json:"reported"`
+						ThemeModerator bool                `json:"theme_moderator"`
 					}
 					// The list is names, upload lines, and reported theme ids.
 					// A bound stops a huge body from being kept for the tooltip.
@@ -663,12 +664,16 @@ func (c *Client) handleTemplateList(w http.ResponseWriter, r *http.Request) {
 						remote = body.Templates
 						history = clipTemplateHistory(body.History)
 						reported = clipReportedIDs(body.Reported)
+						themeModerator = body.ThemeModerator
 						fromServer = true
 					}
 				}
 			}
 		}
 	}
+	c.mu.Lock()
+	c.themeModerator = themeModerator
+	c.mu.Unlock()
 	if !fromServer {
 		remote = listCachedTemplates()
 	}
@@ -676,7 +681,7 @@ func (c *Client) handleTemplateList(w http.ResponseWriter, r *http.Request) {
 	if fromServer {
 		c.askTemplateDrops(server, replace)
 		c.rememberListedTemplates(server, shown)
-		themeReports = c.fetchTemplateReports(server, moderator)
+		themeReports = c.fetchTemplateReports(server, themeModerator)
 	}
 	if themeReports == nil {
 		themeReports = []templateReportLine{}
@@ -705,6 +710,23 @@ func (c *Client) handleTemplateList(w http.ResponseWriter, r *http.Request) {
 	c.storeTemplateList(body)
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(body)
+}
+
+// signedTemplateListURL is GET /v1/templates. When this client has an identity,
+// the query carries a signature so the server can say whether this peer
+// moderates themes. An unsigned list stays valid and omits that flag.
+func (c *Client) signedTemplateListURL(server string) string {
+	base := strings.TrimRight(server, "/") + "/v1/templates"
+	peer, pub, sig, ts := c.signTemplate(protocol.TemplateRolePayload())
+	if peer == "" || sig == "" {
+		return base
+	}
+	query := url.Values{}
+	query.Set("peer_id", peer)
+	query.Set("timestamp", fmt.Sprintf("%d", ts))
+	query.Set("signature", sig)
+	query.Set("public_key", pub)
+	return base + "?" + query.Encode()
 }
 
 // waitTemplateList returns the reply of a theme-list read already running.

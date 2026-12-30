@@ -184,7 +184,7 @@ func (c *Client) ensureDownloadDir() {
 		return
 	}
 	if err := os.MkdirAll(dir, 0750); err != nil {
-		log.Printf("dossier de téléchargement: %v", err)
+		log.Printf("download folder: %v", err)
 	}
 }
 

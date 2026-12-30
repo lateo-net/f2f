@@ -70,7 +70,7 @@ Sans argument, les sept cibles sont construites. Un nom limite la construction �
 
 ## Manifeste de mise à jour
 
-Les canaux `stable` et `unstable` lisent `manifest.json` et `manifest.json.sig`. La signature Ed25519 couvre les octets exacts du manifeste. La clé publique est dans le client. La clé privée reste hors du dépôt, par défaut `~/.config/f2f/release-ed25519.key`, ou `F2F_RELEASE_KEY`.
+Les canaux `stable` et `unstable` lisent `manifest.json` et `manifest.json.sig`. La signature Ed25519 couvre les octets exacts du manifeste. Le manifeste porte un numéro `seq` strictement positif, l’heure Unix de la signature. Un client ou un serveur qui a déjà accepté un numéro plus élevé refuse ce manifeste. La clé publique est dans le client. La clé privée reste hors du dépôt, par défaut `~/.config/f2f/release-ed25519.key`, ou `F2F_RELEASE_KEY`.
 
 ```bash
 scripts/build.sh
@@ -82,7 +82,7 @@ Le script écrit `builds/release-<canal>/` : `manifest.json`, `manifest.json.sig
 
 Sur GitHub, le canal `stable` lit `/releases/latest/download/manifest.json`. Sur ForgeJo, il lit `/releases/download/latest/manifest.json`. Les deux forges servent `unstable` sous `/releases/download/unstable/manifest.json`. GitHub répond par une redirection vers une adresse signée ; le client et le serveur la suivent. Un binaire publié peut atteindre 64 Mio.
 
-Sur GitHub, un push vers `main` republie la préversion `unstable` avec le manifeste signé. Sur ForgeJo, ce push peut viser `main` ou `master`. La clé privée hexadécimale doit être le secret du dépôt `F2F_RELEASE_KEY`. Cette préversion ne devient pas la dernière release.
+Sur GitHub, un push vers `main` republie la préversion `unstable` avec le manifeste signé. Sur ForgeJo, ce push peut viser `main` ou `master`. Une pull request venue d’un autre dépôt ne s’exécute pas sur le runner `self-hosted` qui détient ensuite la clé de release. La clé privée hexadécimale doit être le secret du dépôt `F2F_RELEASE_KEY`. Cette préversion ne devient pas la dernière release.
 
 Une release `stable` part d’un tag `v*`, par exemple `v0.1.0`, poussé à la main :
 

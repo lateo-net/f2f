@@ -18,6 +18,9 @@ import (
 
 const updatePolicyFile = "f2f-update-policy.json"
 
+// updateSeqFile stores the last accepted manifest sequence per channel.
+const updateSeqFile = "f2f-update-seq.json"
+
 // storedUpdatePolicy is the last valid administrator policy for one server.
 type storedUpdatePolicy struct {
 	Server string        `json:"server"`
@@ -290,6 +293,13 @@ func (c *Client) runBinaryUpdateCheck(policy update.Policy) {
 		c.setGitCheck(err.Error())
 		return
 	}
+	if err := c.acceptManifestSeq(policy.Channel, manifest.Seq); err != nil {
+		c.setGitCheck(err.Error())
+		return
+	}
+	if err := c.saveManifestSeq(policy.Channel, manifest.Seq); err != nil {
+		log.Printf("update seq: %v", err)
+	}
 	local := version.Current()
 	behind := !strings.HasPrefix(local, manifest.Commit) && !strings.HasPrefix(manifest.Commit, strings.Fields(local)[0])
 	if !behind {
@@ -367,6 +377,9 @@ func (c *Client) installBinaryUpdate(policy update.Policy) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := c.acceptManifestSeq(policy.Channel, manifest.Seq); err != nil {
+		return "", err
+	}
 	body, err := update.FetchClient(ctx, policy, manifest, runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		return "", err
@@ -395,7 +408,53 @@ func (c *Client) installBinaryUpdate(policy update.Policy) (string, error) {
 		_ = os.Rename(prev, exe)
 		return "", err
 	}
+	if err := c.saveManifestSeq(policy.Channel, manifest.Seq); err != nil {
+		log.Printf("update seq: %v", err)
+	}
 	return "binaire mis à jour. Redémarre le client.", nil
+}
+
+// acceptManifestSeq refuses a signed manifest older than the last accepted one.
+func (c *Client) acceptManifestSeq(channel string, seq int64) error {
+	if seq <= 0 {
+		return fmt.Errorf("séquence du manifeste refusée")
+	}
+	if seq < c.loadManifestSeq(channel) {
+		return fmt.Errorf("manifeste trop ancien")
+	}
+	return nil
+}
+
+// loadManifestSeq returns the last accepted sequence for channel, or 0.
+func (c *Client) loadManifestSeq(channel string) int64 {
+	b, err := os.ReadFile(statePath(updateSeqFile))
+	if err != nil {
+		return 0
+	}
+	var stored map[string]int64
+	if json.Unmarshal(b, &stored) != nil {
+		return 0
+	}
+	return stored[channel]
+}
+
+// saveManifestSeq records the accepted sequence for channel.
+func (c *Client) saveManifestSeq(channel string, seq int64) error {
+	stored := map[string]int64{}
+	if b, err := os.ReadFile(statePath(updateSeqFile)); err == nil {
+		_ = json.Unmarshal(b, &stored)
+	}
+	if stored == nil {
+		stored = map[string]int64{}
+	}
+	if seq > stored[channel] {
+		stored[channel] = seq
+	}
+	b, err := json.Marshal(stored)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(statePath(updateSeqFile), b, 0600)
 }
 
 // updateUIState is the read-only settings snapshot.

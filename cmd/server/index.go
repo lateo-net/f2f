@@ -20,10 +20,6 @@ import (
 // the last accepted upload. Nothing stored on the clients is removed.
 const defaultIndexTTLHours = 128
 
-// maxIndexBlob is the largest encrypted file index one member may store.
-// The RAM budget still applies on top of this per-blob cap.
-const maxIndexBlob = 32 << 20
-
 // cleanupIndexes expires indexes held by this server, in memory or in its SQLite store.
 func (s *Server) cleanupIndexes(ttlHours int) {
 	if ttlHours <= 0 {
@@ -230,7 +226,7 @@ func (s *Server) touchIndex(c *Community, cid, peer string) {
 // index per allowed client, and a write that would pass half of the RAM
 // still available. Replacing a client's own index is allowed when it fits.
 func (s *Server) putIndex(c *Community, cid, peer string, blob []byte) int {
-	if peer == "" || len(peer) > 128 || len(blob) == 0 || len(blob) > maxIndexBlob {
+	if peer == "" || len(peer) > 128 || len(blob) == 0 || len(blob) > s.indexBlobLimit() {
 		return http.StatusRequestEntityTooLarge
 	}
 	if s.persistIndexes && s.store != nil {
@@ -281,7 +277,7 @@ func (s *Server) putIndexAdmitted(c *Community, cid, peer string, blob []byte) i
 	if c == nil {
 		return http.StatusForbidden
 	}
-	if peer == "" || len(peer) > 128 || len(blob) == 0 || len(blob) > maxIndexBlob {
+	if peer == "" || len(peer) > 128 || len(blob) == 0 || len(blob) > s.indexBlobLimit() {
 		return http.StatusRequestEntityTooLarge
 	}
 	s.mu.Lock()
@@ -363,7 +359,7 @@ func (s *Server) refreshIndexIfSame(c *Community, cid, peer string, blob []byte)
 // The client cap and the write share one transaction, so two first uploads
 // cannot both pass the cap.
 func (s *Server) putIndexOnDisk(cid, peer string, blob []byte) int {
-	if len(blob) > maxIndexBlob || int64(len(blob)) > indexBudget(readAvailableRAM(), 0) {
+	if len(blob) > s.indexBlobLimit() || int64(len(blob)) > indexBudget(readAvailableRAM(), 0) {
 		return http.StatusTooManyRequests
 	}
 	ok, err := s.store.PutFileIndex(cid, peer, blob, s.clientLimit())
@@ -397,7 +393,8 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Base64 makes the JSON larger than the blob. The decoded blob is checked again.
-		limit := int64(maxIndexBlob + maxIndexBlob/3 + 65536)
+		blobCap := s.indexBlobLimit()
+		limit := int64(blobCap + blobCap/3 + 65536)
 		if budgetLimit := budget + budget/3 + 65536; budgetLimit < limit {
 			limit = budgetLimit
 		}
@@ -434,7 +431,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		blob, err := base64.StdEncoding.DecodeString(req.Blob)
-		if err != nil || len(blob) == 0 || len(blob) > maxIndexBlob {
+		if err != nil || len(blob) == 0 || len(blob) > s.indexBlobLimit() {
 			http.Error(w, "index too large", http.StatusRequestEntityTooLarge)
 			return
 		}

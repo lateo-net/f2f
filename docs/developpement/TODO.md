@@ -29,7 +29,7 @@ Légende :
 - [x] Indexes persistants : SQLite en WAL, attente de 5 s sur le verrou, transactions d’écriture immédiates. Une lecture d’index ne fait plus échouer une écriture du mur, d’un webhook ou d’un autre index. Le plafond d’un index par client est vérifié dans la même transaction.
 - [x] Signature obligatoire sur `GET /v1/index`
 - [x] Mur permanent chiffré
-- [x] Limiter les risques de malveillance sur le mur : plafonds mémoire (48 Mio / 4 096 enregistrements), chaînes et files de signaux bornés, rate limits
+- [x] Limiter les risques de malveillance sur le mur : plafonds mémoire (48 Mio / 4 096 enregistrements, réglables), chaînes et files de signaux bornés, rate limits
 - [x] Purge automatique des métriques (> 30 jours)
 - [x] Reverse proxy documenté (Nginx air-gap / Caddy Internet)
 - [x] Service systemd (Linux) + config JSON/env

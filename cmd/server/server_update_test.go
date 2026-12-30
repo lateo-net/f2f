@@ -47,7 +47,7 @@ func TestServerUpdateCheckAndApply(t *testing.T) {
 	})
 	syncInstalledConfig = func(string, string) error { return nil }
 	fetchUpdateManifest = func(context.Context, update.Policy) (update.Manifest, error) {
-		return update.Manifest{Commit: commit, Date: "2026-12-29"}, nil
+		return update.Manifest{Commit: commit, Date: "2026-12-29", Seq: 1}, nil
 	}
 	fetchUpdateServer = func(context.Context, update.Policy, update.Manifest, string, string) ([]byte, error) {
 		return []byte("new-server"), nil
@@ -61,7 +61,7 @@ func TestServerUpdateCheckAndApply(t *testing.T) {
 	serverUpdateRunning = func(string) bool { return false }
 
 	out, err := captureStdout(t, func() error {
-		return checkServerUpdate(update.Policy{Enabled: true, Source: update.SourceForge, Channel: update.ChannelStable, Forge: update.ForgeGitHub, URL: update.DefaultGitHubURL})
+		return checkServerUpdate(update.Policy{Enabled: true, Source: update.SourceForge, Channel: update.ChannelStable, Forge: update.ForgeGitHub, URL: update.DefaultGitHubURL}, filepath.Join(dir, "server.json"))
 	})
 	if err != nil || !strings.Contains(out, "mise à jour disponible") || !strings.Contains(out, commit) {
 		t.Fatalf("check: %q %v", out, err)

@@ -177,5 +177,35 @@ func checkRedirectURL(p Policy, raw string) error {
 	if p.Source == SourceForge && !strings.Contains(host, ".") && net.ParseIP(host) == nil {
 		return fmt.Errorf("adresse de mise à jour refusée")
 	}
+	if p.Source == SourceForge {
+		return forgeRedirectHost(host)
+	}
 	return nil
+}
+
+// forgeRedirectHost refuses a forge redirect onto a local or private address.
+// A literal IP is checked without DNS. A name is resolved, and every answer
+// must be a public unicast address.
+func forgeRedirectHost(host string) error {
+	if ip := net.ParseIP(host); ip != nil {
+		if forgePrivateIP(ip) {
+			return fmt.Errorf("adresse de mise à jour refusée")
+		}
+		return nil
+	}
+	ips, err := net.LookupIP(host)
+	if err != nil || len(ips) == 0 {
+		return fmt.Errorf("adresse de mise à jour refusée")
+	}
+	for _, ip := range ips {
+		if forgePrivateIP(ip) {
+			return fmt.Errorf("adresse de mise à jour refusée")
+		}
+	}
+	return nil
+}
+
+// forgePrivateIP reports loopback, private, link-local, and unspecified addresses.
+func forgePrivateIP(ip net.IP) bool {
+	return ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
 }

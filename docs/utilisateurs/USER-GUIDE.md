@@ -7,19 +7,19 @@ Bienvenue dans f2f. Ce nom signifie friend to friend (d’ami à ami). C’est u
 ## Principes importants
 
 - **Le secret de communauté est la clé de tout.**  
-  Quiconque connaît le nom + le secret peut rejoindre la communauté.
+  Quiconque connaît le nom + le secret peut rejoindre la communauté tant que le secret n’a pas été renouvelé. Après un renouvellement, l’invitation porte l’identifiant figé de la communauté.
 - Le serveur ne voit jamais le secret, ni le contenu des fichiers, ni le mur en clair.
 - Les communautés sont strictement isolées les unes des autres.
 
 ## Premiers pas
 
-1. Ouvre l’URL affichée dans les logs ou enregistrée dans `f2f-ui.url` (dans le dossier de configuration). Elle contient un jeton d’accès : ne la partage pas.
+1. Ouvre l’URL enregistrée dans `f2f-ui.url` (dans le dossier de configuration). Le journal affiche seulement `http://127.0.0.1:1337/`. Le fichier contient le jeton d’accès : ne le partage pas. Après l’ouverture, la page retire ce jeton de la barre d’adresse.
 2. N’utilise pas le port P2P pour ouvrir l’interface. Il est distinct du port web et apparaît séparément dans les logs. Si l’administrateur a fixé des plages de ports, le client écoute dans ces plages. Un port déjà enregistré est conservé tant qu’il y appartient. Sur le même réseau local, deux clients se cherchent aussi directement et essaient d’abord l’IPv4. Cette recherche locale ne remplace pas le serveur : une nouvelle connexion directe demande toujours que le serveur reconnaisse le pair.
 3. L’interface contient les onglets **Mur**, **Chat privé**, **Chat room**, **Transferts**, **Paramètres** et **Documentation**. Choisis ta langue dans **Paramètres**. Le signe f2f reste à côté du titre avec **Light**, **Dark** et chaque thème envoyé.
 
-Le bandeau indique si le serveur répond. Sans serveur, la découverte des membres, la création de communautés et les publications sur le mur sont indisponibles. Si l’administrateur a configuré des conditions d’utilisation, le client demande de les accepter à la première ouverture, puis après chaque changement du texte.
+Le bandeau indique si le serveur répond. S’il répond mais n’annonce pas le même numéro de compatibilité que ce client, le bandeau indique **Connecté au serveur incompatible**. Le survol rappelle la version annoncée lorsqu’elle est connue. Sans serveur, la découverte des membres, la création de communautés et les publications sur le mur sont indisponibles. Si l’administrateur a configuré des conditions d’utilisation, le client demande de les accepter à la première ouverture, puis après chaque changement du texte.
 
-Sous Windows, `-daemon` place le signe `docs/f2f_alt.png` dans la zone de notification et ajoute **Open UI** à son menu. Sous macOS, une compilation locale avec CGO place ce signe dans la barre de menus. Les binaires macOS publiés par les workflows, ainsi que Linux et FreeBSD, rouvrent l’interface par l’URL des logs ou le fichier `f2f-ui.url`.
+Sous Windows, `-daemon` place le signe `docs/f2f_alt.png` dans la zone de notification et ajoute **Open UI** à son menu. Sous macOS, une compilation locale avec CGO place ce signe dans la barre de menus. Les binaires macOS publiés par les workflows, ainsi que Linux et FreeBSD, rouvrent l’interface par le fichier `f2f-ui.url`.
 
 L’onglet **Documentation** affiche les guides du projet. Il utilise les fichiers Markdown présents à côté du client ou, à défaut, la copie compilée dans le programme.
 
@@ -72,15 +72,18 @@ Exemples **bons** (passphrases) :
 
 ### Rejoindre une communauté existante
 
-- En important un fichier `.f2finvite` reçu d’un membre. L’import utilise l’adresse du serveur contenue dans le fichier pour créer ou rejoindre la communauté, puis l’installe comme serveur courant.
+- En important un fichier `.f2finvite` reçu d’un membre. L’import utilise l’adresse du serveur contenue dans le fichier pour créer ou rejoindre la communauté, puis l’installe comme serveur courant. Cette adresse doit être `http` ou `https`, avec un hôte. Un serveur local ou privé reste accepté.
+- En saisissant le nom et le secret. Après un renouvellement du secret, ajoute aussi l’identifiant de communauté indiqué dans l’invitation : le nom et le nouveau secret ne suffisent plus à retrouver la communauté.
 
 ## Inviter quelqu’un
 
 Dans **Paramètres**, liste des communautés, bouton **Créer une invitation**.  
-Cela télécharge un fichier `.f2finvite` (nom, secret, adresse du serveur).
+Cela télécharge un fichier `.f2finvite` (nom, secret masqué, identifiant de communauté, adresse du serveur). Un ancien fichier dont le secret est encore en clair reste importable.
 
 Envoie-le uniquement à des personnes de confiance.  
-**Le fichier contient le secret en clair** : traite-le comme sensible.
+**Le masquage n’est pas un chiffrement** : traite le fichier comme sensible.
+
+Le secret de communauté est renouvelé tout seul tous les 32 jours, lorsque le modérateur est connecté. L’ancien secret reste accepté jusqu’au renouvellement suivant, pour qu’un membre absent puisse revenir. Un membre trop longtemps absent demande une nouvelle invitation.
 
 ## Langue et apparence
 
@@ -97,7 +100,7 @@ Fonctionnalité optionnelle. **Light** et **Dark** restent disponibles sans envo
 - Le serveur annonce la révision des thèmes au démarrage du client, puis lorsqu’un thème est ajouté, modifié ou retiré. Le client compare alors les versions. Tant que cette révision ne change pas, il ne relit pas la liste des thèmes. Si le thème actif a changé, il récupère la feuille de style et recharge la page. Un thème retiré du serveur ramène l’apparence d’origine.
 - À côté de la liste, **Historique** apparaît pour un thème envoyé. Au survol, les 25 derniers envois : identifiant, date, puis `add` (premier enregistrement de cet identifiant) ou `update` (nouvel envoi du même identifiant).
 - **Signaler**, à côté de cette liste, concerne un thème envoyé. **Light** et **Dark** n’ont pas ce bouton. Le signalement est enregistré sur le serveur. Il ne supprime pas le thème.
-- **Supprimer** apparaît au modérateur, et seulement quand ce thème a déjà été signalé. La demande retire le thème pour tout le monde.
+- **Supprimer** apparaît seulement si l’administrateur a inscrit ce pair dans `theme_moderators`, et seulement quand ce thème a déjà été signalé. La demande retire le thème pour tout le monde. Créer une communauté ne donne pas ce droit.
 
 Les signalements de thèmes sont aussi dans **Signalements**, sous **Thèmes** :
 
@@ -140,7 +143,7 @@ Une recherche demande au moins deux caractères. Le menu de filtre permet de lim
 
 La section **Téléchargements** choisit le dossier de destination, proposé par défaut sous `Downloads/f2f`. Le dossier personnel entier et le dossier de configuration ne peuvent pas servir de destination. **Utiliser ce dossier** est le seul bouton d’enregistrement de la section : il est placé au-dessus des réglages qui s’appliquent tout seuls. **Partager ce dossier** est décoché par défaut ; si tu l’actives, les fichiers reçus seront proposés dans toutes tes communautés après leur indexation. Un téléchargement terminé dans ce dossier partagé lance alors une mise à jour de l’index, sans attendre la vérification périodique. La même section fixe combien de transferts partent en même temps : 4 téléchargements et 2 envois par défaut, entre 1 et 32. Au-delà, les fichiers attendent. Baisser la limite n’arrête pas un transfert déjà commencé. Le débit montant des envois est illimité par défaut : **0** et **-1** gardent cette absence de limite. Une limite se règle en Mo/s, au moins 1 et au plus 1024, et elle est partagée par tous les envois en cours. Elle ralentit les octets encore à envoyer. Le partage, le nombre de transferts et le débit sont enregistrés quand le champ est quitté ou quand les flèches changent la valeur. Pendant la saisie, le rafraîchissement de la page laisse le chiffre en cours.
 
-L’onglet **Transferts** sépare les réceptions et les envois. Chaque liste suit l’heure de début, puis le nom du fichier, puis l’identifiant du pair, et cet ordre ne change pas au rafraîchissement. Une réception en cours ou en attente peut être mise en pause ou supprimée. La pause libère la place : les fichiers suivants continuent, et le fichier en pause ne reprend que si tu le demandes. Clique sur le nom d’un téléchargement terminé pour ouvrir son dossier. Un téléchargement interrompu revient en file quand le membre est de nouveau relié. Plusieurs sources directes restent possibles, dans la limite des téléchargements simultanés. Un fichier reçu depuis plusieurs sources occupe une seule ligne : la progression et le débit sont ceux du fichier entier, et Pause, Reprendre ou Supprimer s’appliquent à toutes ses sources. Les parties temporaires sont écrites sans suivre les liens, et le renommage final ne remplace pas un fichier existant. Si ce nom est déjà pris, le fichier reçu est enregistré à côté, avec un court suffixe tiré de son empreinte. Avec plusieurs sources, le fichier n’est finalisé que lorsque toutes les plages sont présentes ; un EOF prématuré marque la source en erreur et supprimer une source annule le groupe logique.
+L’onglet **Transferts** sépare les réceptions et les envois. Chaque liste suit l’heure de début, puis le nom du fichier, puis l’identifiant du pair, et cet ordre ne change pas au rafraîchissement. Une réception en cours ou en attente peut être mise en pause ou supprimée. La pause libère la place : les fichiers suivants continuent, et le fichier en pause ne reprend que si tu le demandes. Clique sur le nom d’un téléchargement terminé pour ouvrir son dossier. Un téléchargement interrompu revient en file quand le membre est de nouveau relié. Plusieurs sources directes restent possibles, dans la limite des téléchargements simultanés. Un fichier reçu depuis plusieurs sources occupe une seule ligne : la progression et le débit sont ceux du fichier entier, et Pause, Reprendre ou Supprimer s’appliquent à toutes ses sources. Les parties temporaires sont écrites sans suivre les liens, et le renommage final ne remplace pas un fichier existant. Si ce nom est déjà pris, le fichier reçu est enregistré à côté, avec un court suffixe tiré de son empreinte. Avant cette publication, le client recalcule l’empreinte SHA-256 du fichier reçu. Une empreinte vide ou différente refuse le fichier. Avec plusieurs sources, le fichier n’est finalisé que lorsque toutes les plages sont présentes ; un EOF prématuré marque la source en erreur et supprimer une source annule le groupe logique.
 
 ### État du réseau
 
@@ -158,7 +161,7 @@ Le champ **Description** dans **Paramètres > Avatar** accepte 512 caractères a
 
 ### Chat room
 
-Le salon échange des messages entre les membres de la communauté. Les clients se connectent automatiquement lorsque les pairs sont présents. Les participants apparaissent à gauche et les messages à droite. Dans chaque groupe, connectés puis pairs connus, ils sont rangés par identifiant de pair, pas par pseudonyme, pour qu’un changement de nom ou un rafraîchissement ne déplace pas la ligne. Le cadre occupe la hauteur disponible sous le titre et les onglets ; la colonne des messages défile indépendamment. L’arrivée, le départ et le changement de pseudonyme actualisent la liste.
+Le salon échange des messages entre les membres de la communauté. Les clients se connectent automatiquement lorsque les pairs sont présents. Les participants apparaissent à gauche et les messages à droite. Dans chaque groupe, connectés puis pairs connus, ils sont rangés par identifiant de pair, pas par pseudonyme, pour qu’un changement de nom ou un rafraîchissement ne déplace pas la ligne. Le cadre occupe la hauteur disponible sous le titre et les onglets ; la colonne des messages défile indépendamment. L’arrivée, le départ et le changement de pseudonyme actualisent la liste. Chaque client annonce sa version et un numéro de compatibilité. Si ce numéro diffère, ou s’il manque alors que le serveur le publie, une pastille **incompatible** apparaît sur la ligne du pair dans le chat privé et dans le salon. Le survol explique que la connexion directe est impossible et rappelle la version annoncée. Le bouton **Se connecter** n’est alors pas affiché, et le client ne retente pas la connexion directe vers ce pair. Un serveur plus ancien qui ne publie pas ces champs laisse le bouton en place. Si la poignée de main montre ensuite un autre protocole, le client arrête aussi ces tentatives jusqu’à ce que le pair annonce un autre numéro de compatibilité, ou jusqu’à ce qu’il quitte.
 
 ### Chat privé et assistant
 
@@ -238,7 +241,7 @@ Si le serveur est sur Internet et que l’administrateur n’a rien paramétré,
 
 La case **Vérifier automatiquement**, décochée par défaut, compare cette source au plus toutes les huit heures. **Installer automatiquement** n’est disponible que si la vérification automatique est cochée. Si l’administrateur a fixé une case, elle reste verrouillée. Quand la vérification automatique est cochée, changer le canal dans la liste relance tout de suite la comparaison.
 
-Le canal `dev` avance le dépôt git en avance rapide seulement. Un dossier modifié ou un historique divergent reste en place. Les canaux `unstable` et `stable` téléchargent un manifeste signé, puis le binaire de ta plateforme si l’empreinte correspond. GitHub peut rediriger ce téléchargement vers une adresse signée. Le client en cours n’est pas arrêté. Une copie `.prev` est gardée quand le remplacement est possible. Ensuite, redémarre le client.
+Le canal `dev` avance le dépôt git en avance rapide seulement. Un dossier modifié ou un historique divergent reste en place. Les canaux `unstable` et `stable` téléchargent un manifeste signé, puis le binaire de ta plateforme si l’empreinte correspond. Le manifeste porte un numéro `seq`. Un manifeste plus ancien que le dernier accepté pour ce canal est refusé. GitHub peut rediriger ce téléchargement vers une adresse signée. Une redirection de forge vers une adresse locale, privée ou link-local est refusée. Le client en cours n’est pas arrêté. Une copie `.prev` est gardée quand le remplacement est possible. Ensuite, redémarre le client.
 
 Une adresse en `http` affiche un avertissement. La signature et l’empreinte restent vérifiées. Si le serveur ne répond pas, le client garde la dernière politique connue pour cette adresse. Un changement de serveur oublie cette politique.
 

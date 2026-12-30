@@ -6,6 +6,8 @@ Ce guide décrit ce que voit et règle le modérateur d’une communauté. Le pa
 
 La personne qui crée la communauté en est le modérateur. Il n’y en a qu’un à la fois. L’interface dit **modérateur**. Dans les journaux et dans la base, le rôle enregistré reste `creator`.
 
+Lorsque ton client est connecté, il renouvelle tout seul le secret de la communauté tous les 32 jours. Le serveur refuse un renouvellement plus fréquent. L’ancien secret reste utilisable jusqu’au renouvellement suivant. Ensuite, envoie une nouvelle invitation : elle porte l’identifiant figé et le secret courant. Le serveur ne voit jamais le secret.
+
 ## Actions sur un participant
 
 Dans le chat du bot, le modérateur utilise les commandes slash ci-dessous avec le préfixe d’au moins 8 caractères du pair affiché par `/peers`, ou son pseudonyme exact s’il est unique dans la communauté ouverte. Ces commandes agissent sur la communauté ouverte. `/silence`, `/kick`, `/ban`, `/unban` et `/abdicate` demandent une confirmation dans l’interface.
@@ -33,7 +35,7 @@ Le serveur n’accepte ces actions que de la part du modérateur, et jamais cont
 
 ### Fenêtre Signalements
 
-**Signalements** est à gauche de **Conditions**, dans le groupe des boutons de l’utilisateur. Il n’apparaît que pour le modérateur. **Conditions** reste le plus à droite. Les boutons d’administration du serveur forment l’autre groupe, à gauche.
+**Signalements** est à gauche de **Conditions**, dans le groupe des boutons de l’utilisateur. Il apparaît pour le modérateur de communauté, et aussi pour un pair inscrit dans `theme_moderators`. **Conditions** reste le plus à droite. Les boutons d’administration du serveur forment l’autre groupe, à gauche.
 
 - La croix en haut ferme la fenêtre. La liste défile en dessous.
 - La fenêtre a deux parties : **Mur** et **Thèmes**.
@@ -60,14 +62,14 @@ La relecture d’un message signalé par l’assistant du serveur se règle sur 
 
 ## Thèmes
 
-Les thèmes sont globaux : un retrait vaut pour tout le serveur, pas pour une seule communauté.
+Les thèmes sont globaux : un retrait vaut pour tout le serveur, pas pour une seule communauté. Ignorer ou retirer un thème signalé est réservé aux pairs que l’administrateur a inscrits dans `theme_moderators`. Créer une communauté ne donne pas ce droit. Une liste vide refuse ces actions.
 
 ### Signaler et supprimer
 
 Dans **Paramètres**, section **Apparence** :
 
 - **Signaler** concerne un thème envoyé. **Light** et **Dark** n’ont pas ce bouton.
-- **Supprimer** n’apparaît que pour toi, et seulement si ce thème a déjà été signalé.
+- **Supprimer** n’apparaît que si ton identifiant est dans `theme_moderators`, et seulement si ce thème a déjà été signalé.
 - La demande retire le thème pour tout le monde. Sans signalement, le serveur la refuse.
 
 ### Lire un signalement de thème
@@ -76,7 +78,7 @@ Les lignes sont dans **Signalements**, sous **Thèmes**.
 
 - La ligne repliée se lit « Thème envoyé par … signalé par … le … : ».
 - L’ouvrir montre l’utilisateur qui a envoyé le thème, le nom, et l’aperçu préparé par le serveur, aux proportions de l’image.
-- Cet utilisateur est le pair qui a signé le dépôt. Un thème déjà stocké sans cette signature reste « utilisateur inconnu » jusqu’à un nouvel envoi signé.
+- Cet utilisateur est le pair qui a signé le dépôt. Un dépôt sans signature est refusé. Un thème déjà stocké avant cette exigence reste « utilisateur inconnu » jusqu’à un nouvel envoi signé.
 - Le client garde 50 signalements de thèmes. Les huit plus récents sont affichés ; un bouton révèle les suivants, huit par huit.
 
 | Action | Effet |

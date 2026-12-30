@@ -26,6 +26,10 @@ type Config struct {
 	ModPrompt              string         `json:"mod_prompt"`
 	IndexTTLHours          int            `json:"index_ttl_hours"`
 	MaxClients             int            `json:"max_clients"`              // clients, and therefore indexes, allowed in one community
+	MaxIndexKiB            int            `json:"max_index_kib"`            // encrypted file index, in KiB; 0 keeps the default
+	MaxWallRecordKiB       int            `json:"max_wall_record_kib"`      // one encrypted wall record, in KiB; 0 keeps the default
+	MaxWallChainKiB        int            `json:"max_wall_chain_kib"`       // one community wall chain, in KiB; 0 keeps the default
+	MaxWallRecords         int            `json:"max_wall_records"`         // wall records kept for one community; 0 keeps the default
 	MetricsIntervalMinutes int            `json:"metrics_interval_minutes"` // sample period; must be a positive multiple of 8
 	AllowCreate            bool           `json:"allow_create"`
 	CommunityItems         bool           `json:"community_items"`
@@ -43,6 +47,7 @@ type Config struct {
 	ProxyToken             string         `json:"proxy_token,omitempty"`
 	ClientPorts            []string       `json:"client_ports,omitempty"`        // peer ports clients may use; empty means any
 	VoiceRoomMetadata      string         `json:"voice_room_metadata,omitempty"` // client, hybrid, or server room roster policy
+	ThemeModerators        []string       `json:"theme_moderators,omitempty"`    // peer ids allowed to ignore or remove a reported theme
 	ClientUpdates          *update.Config `json:"client_updates,omitempty"`
 	ServerUpdates          *update.Config `json:"server_updates,omitempty"`
 	publishedUpdates       update.Policy  `json:"-"`
@@ -57,6 +62,10 @@ func loadConfig(path string) Config {
 		OllamaModel:            "ministral-3:3b",
 		IndexTTLHours:          defaultIndexTTLHours,
 		MaxClients:             defaultMaxClients,
+		MaxIndexKiB:            defaultMaxIndexKiB,
+		MaxWallRecordKiB:       defaultMaxWallRecordKiB,
+		MaxWallChainKiB:        defaultMaxWallChainKiB,
+		MaxWallRecords:         defaultMaxWallRecords,
 		MetricsIntervalMinutes: defaultMetricsIntervalMinutes,
 		ModPrompt:              "Refuse only explicit sex, violence, threats, and hate. Everything else is allowed, including announcements and jokes.",
 		AllowPrivate:           false, // RFC1918 ranges are blocked unless explicitly enabled
@@ -68,11 +77,13 @@ func loadConfig(path string) Config {
 		VoiceRoomMetadata:      protocol.VoiceMetadataHybrid,
 	}
 	if path == "" {
+		normalizeSizeLimits(&cfg)
 		return cfg
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		log.Printf("config %s: %v (using defaults)", path, err)
+		normalizeSizeLimits(&cfg)
 		return cfg
 	}
 	defaults := cfg
@@ -80,6 +91,7 @@ func loadConfig(path string) Config {
 		log.Printf("config parse: %v (using defaults)", err)
 		// Unmarshal can apply fields before returning a type error. Return the
 		// original defaults rather than a partially parsed configuration.
+		normalizeSizeLimits(&defaults)
 		return defaults
 	}
 	if cfg.VoiceRoomMetadata == "" {
@@ -91,8 +103,18 @@ func loadConfig(path string) Config {
 	}
 	expandConfigPaths(&cfg)
 	cfg.MetricsIntervalMinutes = normalizeMetricsIntervalMinutes(cfg.MetricsIntervalMinutes)
+	normalizeSizeLimits(&cfg)
 	log.Printf("loaded config from %s", path)
 	return cfg
+}
+
+// sizeOrDefault keeps a startup log readable when a test builds a Config
+// without going through loadConfig.
+func sizeOrDefault(value, def int) int {
+	if value <= 0 {
+		return def
+	}
+	return value
 }
 
 // defaultMetricsIntervalMinutes is the sample period when the key is omitted.
@@ -224,6 +246,8 @@ func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, 
 	clientPorts, _ := protocol.ParsePortRanges(cfg.ClientPorts)
 	log.Printf("[config] client ports %s", protocol.FormatPortRanges(clientPorts))
 	log.Printf("[config] file indexes %s, %d per community", indexes, maxClients)
+	records := sizeOrDefault(cfg.MaxWallRecords, defaultMaxWallRecords)
+	log.Printf("[config] size limits index %d KiB, wall record %d KiB, wall chain %d KiB, wall records %d, wall read burst %d, wall reload log %d", sizeOrDefault(cfg.MaxIndexKiB, defaultMaxIndexKiB), sizeOrDefault(cfg.MaxWallRecordKiB, defaultMaxWallRecordKiB), sizeOrDefault(cfg.MaxWallChainKiB, defaultMaxWallChainKiB), records, wallReadBurst(records), wallFetchLimit(records))
 	log.Printf("[config] server index expiry %d hours", cfg.IndexTTLHours)
 	log.Printf("[config] local blocklist %s", block)
 	log.Printf("[config] extra blocklists %d", len(cfg.Blocklists))

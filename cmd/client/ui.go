@@ -62,6 +62,9 @@ func (c *Client) probeServer() {
 				CommunityItems    *bool           `json:"community_items"`
 				ClientUpdates     json.RawMessage `json:"client_updates"`
 				VoiceRoomMetadata string          `json:"voice_room_metadata"`
+				Version           string          `json:"version"`
+				Compat            *int            `json:"compat"`
+				serverSizeInfo
 			}
 			decodeErr := json.Unmarshal(infoResult.body, &info)
 			review = info.ReviewReported
@@ -87,6 +90,8 @@ func (c *Client) probeServer() {
 				c.notePeerEventsHold(info.PeerEventsHold)
 				c.noteUpdatePolicy(raw, info.ClientUpdates)
 				c.setVoiceMetadata(info.VoiceRoomMetadata)
+				c.noteServerLimits(info.serverSizeInfo)
+				c.noteServerClaim(info.Version, info.Compat)
 			}
 			latency = time.Since(started)
 			c.noteTerms(raw, info.TermsSHA256)
@@ -454,6 +459,8 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 				"connected":       direct,
 				"relay":           c.relayModeFor(p.PeerID, cid) && !direct,
 				"name":            p.Name,
+				"version":         p.Version,
+				"incompatible":    c.peerIncompatibleLocked(p.PeerID, cid),
 			})
 		}
 		sortStatePeers(out)
@@ -498,6 +505,8 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"server_http_status":      c.serverHTTPStatus,
 		"server_detail":           c.serverDetail,
 		"server_checked":          !c.serverChecked.IsZero(),
+		"server_incompatible":     c.serverOK && c.serverCompatBad,
+		"server_version":          c.serverVer,
 		"indexing":                c.indexJobs > 0,
 		"indexing_since":          c.indexStarted.Unix(),
 		"indexing_files":          c.indexHashed.Load(),
@@ -511,6 +520,7 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"profile_rev":             c.profileRev,
 		"bot_avatar":              defaultAvatar(),
 		"moderator":               c.moderator,
+		"theme_moderator":         c.themeModerator,
 		"ollama":                  c.ollamaOn,
 		"ollama_up":               c.ollamaUp,
 		"ollama_expert":           c.ollamaExpert,
@@ -647,12 +657,16 @@ func (c *Client) handleSetServer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "adresse manquante", http.StatusBadRequest)
 		return
 	}
+	server := strings.TrimRight(strings.TrimSpace(req.URL), "/")
+	if !validServerURL(server) {
+		http.Error(w, "adresse serveur refusée", http.StatusBadRequest)
+		return
+	}
 	c.serverConfigMu.Lock()
 	defer c.serverConfigMu.Unlock()
 	c.templateServerMu.Lock()
 	defer c.templateServerMu.Unlock()
 	c.mu.Lock()
-	server := strings.TrimRight(strings.TrimSpace(req.URL), "/")
 	changed := c.config.ServerURL != server
 	if changed {
 		c.config.ServerURL = server
