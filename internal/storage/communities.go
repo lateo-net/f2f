@@ -20,6 +20,27 @@ var ErrCommunityAlreadyMigrated = errors.New("community key is already migrated"
 // the peer authorized for a conditional community update.
 var ErrCommunityCreatorChanged = errors.New("community creator changed")
 
+// ErrCommunityRotateTooSoon means that the 32-day minimum since creation or
+// the previous rotation has not elapsed.
+var ErrCommunityRotateTooSoon = errors.New("community secret rotation too soon")
+
+// ErrCommunityRotateConflict means that the stored generation or public key
+// changed before this rotation could be written.
+var ErrCommunityRotateConflict = errors.New("community secret rotation conflict")
+
+// CommunityRotation is the public rotation state of one community.
+// RekeyBlob is opaque ciphertext. The server never stores the secret.
+type CommunityRotation struct {
+	Creator     string
+	PublicKey   string
+	PreviousKey string
+	Generation  int
+	CreatedAt   int64
+	RotatedAt   int64
+	RekeyBlob   []byte
+	WallEpoch   int
+}
+
 // GetCreator returns the stored moderator of one community.
 func (s *Store) GetCreator(cid string) (string, error) {
 	var creator string
@@ -38,6 +59,82 @@ func (s *Store) GetCommunity(cid string) (creator, publicKey string, err error) 
 		return "", "", ErrCommunityNotFound
 	}
 	return creator, publicKey, err
+}
+
+// GetCommunityRotation loads the creator, both public keys, the generation,
+// and the opaque rekey blob. ErrCommunityNotFound means that no approved
+// community row exists.
+func (s *Store) GetCommunityRotation(cid string) (CommunityRotation, error) {
+	var st CommunityRotation
+	var previous sql.NullString
+	var created, rotated sql.NullInt64
+	var blob []byte
+	err := s.db.QueryRow(`SELECT creator, community_public_key, previous_community_key,
+		secret_generation, created_at, rotated_at, rekey_blob, wall_epoch
+		FROM communities WHERE id = ?`, cid).Scan(
+		&st.Creator, &st.PublicKey, &previous, &st.Generation, &created, &rotated, &blob, &st.WallEpoch)
+	if err == sql.ErrNoRows {
+		return CommunityRotation{}, ErrCommunityNotFound
+	}
+	if err != nil {
+		return CommunityRotation{}, err
+	}
+	st.PreviousKey = previous.String
+	st.CreatedAt = created.Int64
+	st.RotatedAt = rotated.Int64
+	st.RekeyBlob = blob
+	return st, nil
+}
+
+// RotateCommunitySecret replaces the current public key, keeps the previous
+// key for one grace period, stores the opaque rekey blob, and increments the
+// generation. The update succeeds only when the persisted creator, current
+// key, and generation still match, and the 32-day minimum has elapsed.
+func (s *Store) RotateCommunitySecret(cid, expectedCreator, expectedKey, newKey string, expectedGeneration int, rekey []byte, now int64) error {
+	if len(rekey) == 0 || len(rekey) > protocol.RekeyBlobMax {
+		return fmt.Errorf("invalid rekey blob")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var creator, publicKey string
+	var generation int
+	var created, rotated sql.NullInt64
+	err = tx.QueryRow(`SELECT creator, community_public_key, secret_generation, created_at, rotated_at
+		FROM communities WHERE id = ?`, cid).Scan(&creator, &publicKey, &generation, &created, &rotated)
+	if err == sql.ErrNoRows {
+		return ErrCommunityNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if creator != expectedCreator {
+		return ErrCommunityCreatorChanged
+	}
+	if publicKey != expectedKey || generation != expectedGeneration {
+		return ErrCommunityRotateConflict
+	}
+	if !protocol.SecretRotateDue(created.Int64, rotated.Int64, now) {
+		return ErrCommunityRotateTooSoon
+	}
+	result, err := tx.Exec(`UPDATE communities SET previous_community_key = community_public_key,
+		community_public_key = ?, secret_generation = secret_generation + 1,
+		rotated_at = ?, rekey_blob = ?
+		WHERE id = ? AND creator = ? AND community_public_key = ? AND secret_generation = ?`,
+		newKey, now, rekey, cid, expectedCreator, expectedKey, expectedGeneration)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrCommunityRotateConflict
+	}
+	return tx.Commit()
 }
 
 // CreateCommunity inserts an approved community atomically.

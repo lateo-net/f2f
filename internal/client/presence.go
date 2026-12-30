@@ -49,6 +49,10 @@ type PresenceReply struct {
 	PollsCountSet bool
 	IdeasCount    int
 	IdeasCountSet bool
+	SecretGen     int
+	SecretGenSet  bool
+	SecretDue     bool
+	SecretDueSet  bool
 }
 
 // SendPresence registers or heartbeats with the server for one community.
@@ -133,6 +137,19 @@ func SendPresence(serverURL, communityID, endpoint, publicEndpoint, name string,
 			out.IdeasCount = count
 			out.IdeasCountSet = true
 		}
+	}
+	if value := strings.TrimSpace(resp.Header.Get(protocol.SecretGenerationHeader)); value != "" {
+		if gen, err := strconv.Atoi(value); err == nil && gen >= 0 {
+			out.SecretGen = gen
+			out.SecretGenSet = true
+		}
+	}
+	switch strings.TrimSpace(resp.Header.Get(protocol.SecretDueHeader)) {
+	case "1":
+		out.SecretDue = true
+		out.SecretDueSet = true
+	case "0":
+		out.SecretDueSet = true
 	}
 	switch strings.TrimSpace(resp.Header.Get(protocol.SignalHeader)) {
 	case "1":

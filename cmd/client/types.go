@@ -17,9 +17,11 @@ import (
 )
 
 type CommunityConfig struct {
-	Name   string `json:"name"`
-	Secret string `json:"secret"`
-	ID     string `json:"id"`
+	Name             string `json:"name"`
+	Secret           string `json:"secret"`
+	PreviousSecret   string `json:"previous_secret,omitempty"`
+	SecretGeneration int    `json:"secret_generation,omitempty"`
+	ID               string `json:"id"`
 }
 
 type SharedDir struct {
@@ -233,6 +235,7 @@ type Client struct {
 	moderator              bool
 	themeModerator         bool // administrator listed this peer in theme_moderators
 	creatorOf              map[string]bool
+	secretRotateDue        map[string]bool // community -> the server allows a secret rotation
 	modPolicy              map[string]communityPolicy
 	wallModOnly            map[string]bool     // community -> members cannot publish
 	wallBanned             map[string]bool     // community -> this client cannot publish

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"f2f/internal/client"
-	"f2f/internal/session"
 )
 
 // wallFetchDue reports whether the wall download should run.
@@ -281,7 +280,7 @@ func (c *Client) pollCommunityForConfig(comm CommunityConfig, server string, gen
 				log.Printf("invalid relay payload from %s", shortID(from))
 				continue
 			}
-			plain, decryptErr := session.DecryptRelay(comm.Secret, comm.ID, ciphertext)
+			plain, decryptErr := decryptRelaySecrets(comm, ciphertext)
 			if decryptErr != nil {
 				log.Printf("could not decrypt relay payload from %s", shortID(from))
 				continue

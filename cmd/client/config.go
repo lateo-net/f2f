@@ -119,7 +119,11 @@ func (c *Client) loadConfig() error {
 	_ = json.Unmarshal(b, &legacy)
 	legacyRecentPeers := len(legacy.RecentPeers) != 0
 	for i := range cfg.Communities {
-		cfg.Communities[i].ID = protocol.CommunityID(cfg.Communities[i].Name, cfg.Communities[i].Secret)
+		// The identifier is frozen at creation. Recomputing it from the current
+		// secret would lose a community after the first secret rotation.
+		if !protocol.ValidCommunityID(cfg.Communities[i].ID) {
+			cfg.Communities[i].ID = protocol.CommunityID(cfg.Communities[i].Name, cfg.Communities[i].Secret)
+		}
 	}
 	// Older configurations stored a display name in a share scope. Convert
 	// only unambiguous names to canonical IDs; ambiguous names remain marked

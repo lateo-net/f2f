@@ -387,6 +387,10 @@ func main() {
 	mux.HandleFunc("/v1/community/challenge", s.handleCommunityChallenge)
 	mux.HandleFunc("/v1/community/create", s.handleCreateCommunity)
 	mux.HandleFunc("/v1/community/migrate", s.handleMigrateCommunity)
+	mux.HandleFunc("/v1/community/rotate", s.handleRotateCommunity)
+	mux.HandleFunc("/v1/community/rekey", s.handleCommunityRekey)
+	mux.HandleFunc("/v1/community/wall-rekey", s.handleWallRekey)
+	mux.HandleFunc("/v1/community/item-rekey", s.handleItemRekey)
 	mux.HandleFunc("/v1/community/leave", s.handleLeave)
 	mux.HandleFunc("/v1/community/transfer", s.handleTransfer)
 	if !s.communityItemsDisabled {

@@ -7,7 +7,7 @@ Bienvenue dans f2f. Ce nom signifie friend to friend (d’ami à ami). C’est u
 ## Principes importants
 
 - **Le secret de communauté est la clé de tout.**  
-  Quiconque connaît le nom + le secret peut rejoindre la communauté.
+  Quiconque connaît le nom + le secret peut rejoindre la communauté tant que le secret n’a pas été renouvelé. Après un renouvellement, l’invitation porte l’identifiant figé de la communauté.
 - Le serveur ne voit jamais le secret, ni le contenu des fichiers, ni le mur en clair.
 - Les communautés sont strictement isolées les unes des autres.
 
@@ -62,14 +62,17 @@ Exemples **bons** (passphrases) :
 ### Rejoindre une communauté existante
 
 - En important un fichier `.f2finvite` reçu d’un membre. L’import utilise l’adresse du serveur contenue dans le fichier pour créer ou rejoindre la communauté, puis l’installe comme serveur courant. Cette adresse doit être `http` ou `https`, avec un hôte. Un serveur local ou privé reste accepté.
+- En saisissant le nom et le secret. Après un renouvellement du secret, ajoute aussi l’identifiant de communauté indiqué dans l’invitation : le nom et le nouveau secret ne suffisent plus à retrouver la communauté.
 
 ## Inviter quelqu’un
 
 Dans **Paramètres**, liste des communautés, bouton **Créer une invitation**.  
-Cela télécharge un fichier `.f2finvite` (nom, secret, adresse du serveur).
+Cela télécharge un fichier `.f2finvite` (nom, secret masqué, identifiant de communauté, adresse du serveur). Un ancien fichier dont le secret est encore en clair reste importable.
 
 Envoie-le uniquement à des personnes de confiance.  
-**Le fichier contient le secret en clair** : traite-le comme sensible.
+**Le masquage n’est pas un chiffrement** : traite le fichier comme sensible.
+
+Le secret de communauté est renouvelé tout seul tous les 32 jours, lorsque le modérateur est connecté. L’ancien secret reste accepté jusqu’au renouvellement suivant, pour qu’un membre absent puisse revenir. Un membre trop longtemps absent demande une nouvelle invitation.
 
 ## Langue et apparence
 

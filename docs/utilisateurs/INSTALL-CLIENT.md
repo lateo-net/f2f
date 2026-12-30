@@ -137,7 +137,7 @@ Le schéma complet, avec les ports du serveur, est dans [Installation du serveur
 
 Dans `f2f-config.json` :
 - `server_url` : adresse `http` ou `https` avec un hôte. Un hôte local ou privé reste accepté. Une adresse sans schéma, sans hôte, ou avec un identifiant utilisateur, est refusée, y compris à l’import d’une invitation
-- `communities` (nom + secret)
+- `communities` (nom, secret, identifiant figé, et éventuellement le secret précédent pendant la période de grâce)
 - `shared_dirs`
 - `listen_addr` (écoute pair-à-pair ; le client peut le remplacer par un port des plages publiées par le serveur). Le défaut `0.0.0.0:0` ouvre aussi IPv6 lorsque cette famille est disponible, et l’adresse annoncée sur le réseau local préfère IPv4. Une adresse précise reste limitée à cette adresse. `[::]:0` demande explicitement les deux familles
 - `public_endpoint` (facultatif ; `hôte public:port` lorsque la box redirige ce port vers la machine)

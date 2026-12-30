@@ -347,21 +347,26 @@ func (c *Client) absorbWall(communityID, secret string, offset int, out wallDown
 // in batches, so a lost server copy can be rebuilt without a second copy of lines
 // the chain already has.
 func (c *Client) absorbWallHeld(communityID, secret string, offset int, out wallDownload) {
-	var legacy []ChatMsg
-	if out.Legacy != "" {
-		blob, err := base64.StdEncoding.DecodeString(out.Legacy)
-		if err == nil && len(blob) > 0 && index.DecryptWall(secret, blob, &legacy) != nil {
-			log.Printf("wall legacy unreadable %s", wallShort(communityID))
-			legacy = nil
-		}
-	}
 	c.mu.RLock()
+	comm, joined := c.communityByID(communityID)
 	moderator := ""
 	if c.wallAuthor != nil {
 		moderator = c.wallAuthor[communityID]
 	}
 	c.mu.RUnlock()
-	folded, reports := foldWallChain(secret, moderator, legacy, out.Records)
+	secrets := communitySecrets(comm)
+	if !joined || len(secrets) == 0 {
+		secrets = []string{secret}
+	}
+	var legacy []ChatMsg
+	if out.Legacy != "" {
+		blob, err := base64.StdEncoding.DecodeString(out.Legacy)
+		if err == nil && len(blob) > 0 && decryptWallAny(secrets, blob, &legacy) != nil {
+			log.Printf("wall legacy unreadable %s", wallShort(communityID))
+			legacy = nil
+		}
+	}
+	folded, reports := foldWallChain(secrets, moderator, legacy, out.Records)
 	present := map[string]bool{}
 	for _, m := range folded {
 		present[wallFoldKey(m.From, m.TS)] = true
@@ -499,7 +504,7 @@ func (c *Client) seedWallQueue(id string, present map[string]bool, rebuild bool)
 // moderator, and then those report lines leave with the post. An ignore applies
 // only for the moderator: the post stays, the reports collected so far leave,
 // and a later report is listed again.
-func foldWallChain(secret, moderator string, legacy []ChatMsg, recs []wallRec) ([]ChatMsg, []wallReport) {
+func foldWallChain(secrets []string, moderator string, legacy []ChatMsg, recs []wallRec) ([]ChatMsg, []wallReport) {
 	msgs := append([]ChatMsg(nil), legacy...)
 	reported := map[int64]map[string]bool{}
 	var reports []wallReport
@@ -511,7 +516,7 @@ func foldWallChain(secret, moderator string, legacy []ChatMsg, recs []wallRec) (
 		switch rec.Kind {
 		case "msg":
 			var m ChatMsg
-			if index.DecryptWall(secret, raw, &m) != nil {
+			if decryptWallAny(secrets, raw, &m) != nil {
 				continue
 			}
 			m.From = rec.PeerID
@@ -528,7 +533,7 @@ func foldWallChain(secret, moderator string, legacy []ChatMsg, recs []wallRec) (
 				Name string `json:"name"`
 				On   bool   `json:"on"`
 			}
-			if index.DecryptWall(secret, raw, &op) != nil {
+			if decryptWallAny(secrets, raw, &op) != nil {
 				continue
 			}
 			msgs = applyWallReact(msgs, op.TS, rec.PeerID, op.Name, op.On)
@@ -536,7 +541,7 @@ func foldWallChain(secret, moderator string, legacy []ChatMsg, recs []wallRec) (
 			var op struct {
 				TS int64 `json:"ts"`
 			}
-			if index.DecryptWall(secret, raw, &op) != nil {
+			if decryptWallAny(secrets, raw, &op) != nil {
 				continue
 			}
 			if reported[op.TS] == nil {
@@ -571,7 +576,7 @@ func foldWallChain(secret, moderator string, legacy []ChatMsg, recs []wallRec) (
 			var op struct {
 				TS int64 `json:"ts"`
 			}
-			if index.DecryptWall(secret, raw, &op) != nil {
+			if decryptWallAny(secrets, raw, &op) != nil {
 				continue
 			}
 			// A moderator delete also clears reports when the post is already gone.
@@ -594,7 +599,7 @@ func foldWallChain(secret, moderator string, legacy []ChatMsg, recs []wallRec) (
 			var op struct {
 				TS int64 `json:"ts"`
 			}
-			if index.DecryptWall(secret, raw, &op) != nil {
+			if decryptWallAny(secrets, raw, &op) != nil {
 				continue
 			}
 			// Anyone else's ignore stays in the chain and changes nothing,

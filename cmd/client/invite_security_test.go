@@ -76,7 +76,7 @@ func TestImportInviteUsesInvitationServer(t *testing.T) {
 
 	const name = "invitation-test"
 	const secret = "invitation-test-secret-with-24-characters"
-	inv := invite.New(name, secret, inviteServer.URL)
+	inv := invite.New(name, secret, inviteServer.URL, "")
 	body, err := json.Marshal(inv)
 	if err != nil {
 		t.Fatal(err)

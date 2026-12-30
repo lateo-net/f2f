@@ -11,6 +11,7 @@ Ce document s’adresse à la personne qui déploie et administre le serveur f2f
 - Gérer la blocklist
 - Surveiller les logs
 - L’admin **ne voit jamais** les secrets de communauté, le contenu des fichiers, ni le mur en clair
+- Le renouvellement du secret est fait par le client du modérateur, au plus tous les 32 jours. Le serveur conserve seulement les clés publiques courante et précédente, plus un blob opaque. Un redémarrage du serveur applique la migration SQLite correspondante.
 
 ## Installation
 

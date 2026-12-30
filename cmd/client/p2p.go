@@ -48,6 +48,7 @@ func (c *Client) heartbeatLoop() {
 		c.probeServer()
 		c.sendPresence(true)
 		c.refreshModerator()
+		c.rotateDueCommunities()
 		c.refreshModPolicies()
 		c.refreshWallPosts()
 		c.refreshWordFilters()
@@ -115,6 +116,9 @@ func (c *Client) sendPresence(honorRefresh bool) map[string]bool {
 	held := map[string]bool{}
 	for _, comm := range comms {
 		reply, err := client.SendPresence(server, comm.ID, endpoint, publicEndpoint, name, c.identity, comm.Secret)
+		if err != nil && comm.PreviousSecret != "" {
+			reply, err = client.SendPresence(server, comm.ID, endpoint, publicEndpoint, name, c.identity, comm.PreviousSecret)
+		}
 		if err != nil {
 			if status, httpErr := client.HTTPStatus(err); httpErr {
 				c.noteServerHTTPStatus(status)
@@ -128,6 +132,8 @@ func (c *Client) sendPresence(honorRefresh bool) map[string]bool {
 		if !current {
 			continue
 		}
+		comm = c.secretWorkAfterPresence(comm, server, reply)
+		c.noteSecretRotateDue(comm.ID, reply)
 		c.noteServerVersion(reply.Version)
 		c.noteCommunityItemCounts(comm, server, generation, reply)
 		if reply.IndexHeld {

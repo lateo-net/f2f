@@ -41,18 +41,23 @@ type Community struct {
 	peers   map[string]*PeerInfo
 	signals map[string][]SignalMsg
 	// relaySeen bounds accepted relay signatures for idempotent retries.
-	relaySeen    map[string]time.Time
-	creator      string
-	communityKey string // base64 public key derived from the community secret
-	banned       map[string]bool
-	silenced     map[string]int64 // peerID -> unix until (0 = permanent)
-	indexes      map[string][]byte
-	indexTS      map[string]int64
-	wall         []byte
-	wallRev      uint64 // bumps when a wall record is added or hidden
-	peerSeq      int64
-	peerLog      []peerEvent // recent presence changes, capped
-	peerWake     chan struct{}
+	relaySeen            map[string]time.Time
+	creator              string
+	communityKey         string // base64 public key derived from the current community secret
+	previousCommunityKey string // base64 public key of the previous secret, accepted during grace
+	secretGeneration     int
+	createdAt            int64
+	rotatedAt            int64
+	rekeyBlob            []byte
+	banned               map[string]bool
+	silenced             map[string]int64 // peerID -> unix until (0 = permanent)
+	indexes              map[string][]byte
+	indexTS              map[string]int64
+	wall                 []byte
+	wallRev              uint64 // bumps when a wall record is added or hidden
+	peerSeq              int64
+	peerLog              []peerEvent // recent presence changes, capped
+	peerWake             chan struct{}
 	// claimAnnounced remembers the last version and compat published for a
 	// peer. A claim-only change is stored at once, but it is logged and
 	// pushed at most once per claimAnnounceGap so a member cannot fill the
@@ -272,7 +277,7 @@ func (s *Server) readCommunity(cid string) (*Community, error) {
 	if s.store == nil {
 		return nil, errors.New("community store unavailable")
 	}
-	creator, communityKey, err := s.store.GetCommunity(cid)
+	st, err := s.store.GetCommunityRotation(cid)
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +286,13 @@ func (s *Server) readCommunity(cid string) (*Community, error) {
 		return nil, err
 	}
 	// Permanent indexes stay in SQLite. Loading them here would put them back in RAM.
-	return newCommunity(creator, communityKey, bans), nil
+	c := newCommunity(st.Creator, st.PublicKey, bans)
+	c.previousCommunityKey = st.PreviousKey
+	c.secretGeneration = st.Generation
+	c.createdAt = st.CreatedAt
+	c.rotatedAt = st.RotatedAt
+	c.rekeyBlob = append([]byte(nil), st.RekeyBlob...)
+	return c, nil
 }
 
 // loadCommunity loads an approved community without creating it.

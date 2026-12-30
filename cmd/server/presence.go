@@ -220,6 +220,7 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 	}
 	c.mu.RLock()
 	communityKey := c.communityKey
+	previousKey := c.previousCommunityKey
 	banned := c.banned[req.PeerID]
 	c.mu.RUnlock()
 	if banned {
@@ -231,14 +232,14 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "community migration required", http.StatusUpgradeRequired)
 		return
 	}
-	communityKeyBytes, err := base64.StdEncoding.DecodeString(communityKey)
 	communitySig, sigErr := base64.StdEncoding.DecodeString(req.CommunitySignature)
-	if err != nil || sigErr != nil || len(communityKeyBytes) != ed25519.PublicKeySize ||
-		!protocol.VerifyCommunity(ed25519.PublicKey(communityKeyBytes), req.CommunityID, req.PeerID, req.Timestamp, payload, communitySig) {
+	matchedKey, proofOK := matchCommunityProof(communityKey, previousKey, req.CommunityID, req.PeerID, req.Timestamp, payload, communitySig)
+	if sigErr != nil || !proofOK {
 		s.logRejected(req.PeerID, req.CommunityID, claimed, "invalid community signature")
 		s.rejectSig(w, r, req.CommunityID)
 		return
 	}
+	communityKey = matchedKey
 	c, reason, accepted := s.admitPresence(c, req.CommunityID, communityKey, &PeerInfo{
 		PeerID:         req.PeerID,
 		Endpoint:       req.Endpoint,
@@ -306,6 +307,16 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(protocol.SignalHeader, "1")
 	} else {
 		w.Header().Set(protocol.SignalHeader, "0")
+	}
+	c.mu.RLock()
+	generation := c.secretGeneration
+	due := protocol.SecretRotateDue(c.createdAt, c.rotatedAt, time.Now().Unix())
+	c.mu.RUnlock()
+	w.Header().Set(protocol.SecretGenerationHeader, strconv.Itoa(generation))
+	if due {
+		w.Header().Set(protocol.SecretDueHeader, "1")
+	} else {
+		w.Header().Set(protocol.SecretDueHeader, "0")
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -431,7 +442,7 @@ func (s *Server) notePeerAdmitted(c *Community, cid, expectedKey string, next *P
 		c.mu.Unlock()
 		return "migration", false
 	}
-	if c.communityKey != expectedKey {
+	if c.communityKey != expectedKey && c.previousCommunityKey != expectedKey {
 		c.mu.Unlock()
 		return "key_changed", false
 	}

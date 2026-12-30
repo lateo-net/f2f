@@ -439,6 +439,7 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
       <form id="form-community">
         <input name="name" data-ph="name" required>
         <input name="secret" data-ph="secret" required style="width:min(100%,320px)">
+        <input name="id" data-ph="community_id" style="width:min(100%,320px)">
         <button data-t="add"></button>
         <span id="powstatus" class="meta"></span>
       </form>
@@ -3425,7 +3426,7 @@ document.getElementById('form-community').addEventListener('submit', function (e
   fetch('/server-info').then(function (r) { return r.json(); }).then(function (info) {
     if (!info.allow_create) { status.textContent = T.create_disabled; btn.disabled = false; return null; }
     status.textContent = T.pow_working;
-    return postJSON('/add-community', {name: field(ev.target, 'name'), secret: field(ev.target, 'secret')});
+    return postJSON('/add-community', {name: field(ev.target, 'name'), secret: field(ev.target, 'secret'), id: field(ev.target, 'id')});
   }).then(function (res) {
     if (res == null) return;
     ev.target.reset();

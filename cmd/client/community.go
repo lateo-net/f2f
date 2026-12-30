@@ -291,13 +291,20 @@ func (c *Client) joinCommunityWithSettings(server, endpoint, publicEndpoint, nic
 // addCommunity creates a new community or joins an existing one without
 // transmitting the secret to the server.
 func (c *Client) addCommunity(name, secret string) error {
+	return c.addCommunityWithID(name, secret, "")
+}
+
+// addCommunityWithID joins a community whose identifier is already known.
+// An empty id is derived from the name and secret, which is the creation path
+// and the join path before the first secret rotation.
+func (c *Client) addCommunityWithID(name, secret, id string) error {
 	c.mu.RLock()
 	server := c.config.ServerURL
 	endpoint := advertisedListenAddr(c.config.ListenAddr)
 	publicEndpoint := c.config.PublicEndpoint
 	nickname := c.config.Nickname
 	c.mu.RUnlock()
-	cid, reply, err := c.addCommunityOnServer(name, secret, server, endpoint, publicEndpoint, nickname)
+	cid, reply, err := c.addCommunityOnServer(name, secret, id, server, endpoint, publicEndpoint, nickname)
 	if err != nil {
 		return err
 	}
@@ -311,11 +318,15 @@ func (c *Client) addCommunity(name, secret string) error {
 // addCommunityOnServer performs the create-or-join network operation against an
 // explicit server. The caller stores the community only after this succeeds, so
 // invitation import can select the server before any request is sent.
-func (c *Client) addCommunityOnServer(name, secret, server, endpoint, publicEndpoint, nickname string) (string, client.PresenceReply, error) {
+func (c *Client) addCommunityOnServer(name, secret, cid, server, endpoint, publicEndpoint, nickname string) (string, client.PresenceReply, error) {
 	if err := validateSecret(secret); err != nil {
 		return "", client.PresenceReply{}, err
 	}
-	cid := protocol.CommunityID(name, secret)
+	if cid == "" {
+		cid = protocol.CommunityID(name, secret)
+	} else if !protocol.ValidCommunityID(cid) {
+		return "", client.PresenceReply{}, fmt.Errorf("identifiant de communauté invalide")
+	}
 	if !c.communityNameAvailable(name, cid) {
 		return "", client.PresenceReply{}, fmt.Errorf("nom de communauté ambigu ou déjà utilisé")
 	}
@@ -555,6 +566,7 @@ func (c *Client) forgetCommunity(id, name string) {
 		delete(c.creatorOf, id)
 	}
 	delete(c.modPolicy, id)
+	delete(c.secretRotateDue, id)
 	delete(c.wordFilter, id)
 	c.moderator = false
 	for _, yes := range c.creatorOf {
@@ -913,12 +925,13 @@ func (c *Client) handleAddCommunityUI(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name   string `json:"name"`
 		Secret string `json:"secret"`
+		ID     string `json:"id"`
 	}
 	if err := decodeJSON(r, 4096, &req); err != nil || req.Name == "" || req.Secret == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	if err := c.addCommunity(req.Name, req.Secret); err != nil {
+	if err := c.addCommunityWithID(req.Name, req.Secret, req.ID); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -1007,7 +1020,7 @@ func (c *Client) handleInviteFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "communauté inconnue", http.StatusNotFound)
 		return
 	}
-	inv := invite.New(name, secret, server)
+	inv := invite.New(name, secret, server, id)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+inviteFilename(name)+`.f2finvite"`)
 	json.NewEncoder(w).Encode(inv)
@@ -1049,12 +1062,22 @@ func (c *Client) handleImportInvite(w http.ResponseWriter, r *http.Request) {
 	nickname := c.config.Nickname
 	generation := c.configGeneration
 	c.mu.RUnlock()
-	cid, reply, err := c.addCommunityOnServer(inv.Name, inv.Secret, server, endpoint, publicEndpoint, nickname)
+	secret, err := inv.PlainSecret()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := c.storeCommunityConfigForGeneration(inv.Name, inv.Secret, cid, server, generation); err != nil {
+	inviteID, err := inv.CommunityID()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	cid, reply, err := c.addCommunityOnServer(inv.Name, secret, inviteID, server, endpoint, publicEndpoint, nickname)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := c.storeCommunityConfigForGeneration(inv.Name, secret, cid, server, generation); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}

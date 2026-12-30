@@ -4,7 +4,6 @@ package main
 
 import (
 	"crypto/ed25519"
-	"encoding/base64"
 	"errors"
 	"log"
 	"net/http"
@@ -160,18 +159,18 @@ func (s *Server) authorizeCommunityRead(w http.ResponseWriter, r *http.Request, 
 	}
 	c.mu.RLock()
 	communityKey := c.communityKey
+	previousKey := c.previousCommunityKey
 	c.mu.RUnlock()
 	if communityKey == "" {
 		http.Error(w, "community migration required", http.StatusUpgradeRequired)
 		return nil, false
 	}
-	communityKeyBytes, err := base64.StdEncoding.DecodeString(communityKey)
-	if err != nil || len(communityKeyBytes) != ed25519.PublicKeySize {
-		log.Printf("community %s has an invalid public key", shortID(cid))
-		http.Error(w, "community unavailable", http.StatusInternalServerError)
-		return nil, false
-	}
-	if !protocol.VerifyCommunity(ed25519.PublicKey(communityKeyBytes), cid, peerID, ts, payload, communitySig) {
+	if _, ok := matchCommunityProof(communityKey, previousKey, cid, peerID, ts, payload, communitySig); !ok {
+		if !validCommunityPublicKey(communityKey) {
+			log.Printf("community %s has an invalid public key", shortID(cid))
+			http.Error(w, "community unavailable", http.StatusInternalServerError)
+			return nil, false
+		}
 		s.failAuth(w, r, cid)
 		return nil, false
 	}

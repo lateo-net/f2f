@@ -45,7 +45,7 @@ func TestFoldWallReplaysOnce(t *testing.T) {
 	add(author, "report", reportBlob)
 	page.Records[3].At = 1700000000
 	add(other, "delete", deleteBlob)
-	got, reports := foldWallChain(secret, mod, nil, page.Records)
+	got, reports := foldWallChain([]string{secret}, mod, nil, page.Records)
 	if len(got) != 1 || got[0].From != author || got[0].Name != "Ada" || got[0].Text != "salut" {
 		t.Fatalf("message: %+v", got)
 	}
@@ -62,7 +62,7 @@ func TestFoldWallReplaysOnce(t *testing.T) {
 		t.Fatalf("report authors: %+v", reports)
 	}
 	add(mod, "delete", deleteBlob)
-	got, reports = foldWallChain(secret, mod, nil, page.Records)
+	got, reports = foldWallChain([]string{secret}, mod, nil, page.Records)
 	if len(got) != 0 {
 		t.Fatalf("moderator delete left %+v", got)
 	}
@@ -111,7 +111,7 @@ func TestFoldWallIgnoreKeepsTheMessage(t *testing.T) {
 	add(author, "msg", msgBlob)
 	add(other, "report", reportBlob)
 	add(other, "ignore", reportBlob)
-	got, reports := foldWallChain(secret, mod, nil, recs)
+	got, reports := foldWallChain([]string{secret}, mod, nil, recs)
 	if len(got) != 1 || got[0].Text != "salut" || got[0].Reports != 1 {
 		t.Fatalf("stranger ignore: %+v", got)
 	}
@@ -119,7 +119,7 @@ func TestFoldWallIgnoreKeepsTheMessage(t *testing.T) {
 		t.Fatalf("stranger ignore cleared %+v", reports)
 	}
 	add(mod, "ignore", reportBlob)
-	got, reports = foldWallChain(secret, mod, nil, recs)
+	got, reports = foldWallChain([]string{secret}, mod, nil, recs)
 	if len(got) != 1 || got[0].Text != "salut" || got[0].Reports != 0 {
 		t.Fatalf("moderator ignore: %+v", got)
 	}
@@ -127,7 +127,7 @@ func TestFoldWallIgnoreKeepsTheMessage(t *testing.T) {
 		t.Fatalf("moderator ignore left %+v", reports)
 	}
 	add(other, "report", reportBlob)
-	got, reports = foldWallChain(secret, mod, nil, recs)
+	got, reports = foldWallChain([]string{secret}, mod, nil, recs)
 	if len(got) != 1 || got[0].Text != "salut" || got[0].Reports != 1 || len(reports) != 1 || reports[0].Peer != other {
 		t.Fatalf("later report: msgs %+v reports %+v", got, reports)
 	}

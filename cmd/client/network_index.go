@@ -6,7 +6,6 @@ import (
 
 	"f2f/internal/client"
 	"f2f/internal/files"
-	"f2f/internal/index"
 )
 
 // networkIndexTTL is how long a decrypted server index is reused.
@@ -313,7 +312,7 @@ func (c *Client) noteNetworkIndexFailureLocked(cid string) {
 func decodeNetworkIndex(comm CommunityConfig, blobs map[string][]byte, comms []CommunityConfig) []networkFile {
 	var out []networkFile
 	for peerID, blob := range blobs {
-		metas, err := index.DecryptFileIndex(comm.Secret, blob)
+		metas, err := decryptIndexSecrets(comm, blob)
 		if err != nil {
 			continue
 		}

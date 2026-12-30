@@ -58,7 +58,7 @@ func (c *Client) readCommunityItemVotes(comm CommunityConfig, server string, arc
 			continue
 		}
 		var plain communityItemVotePlain
-		if err := index.DecryptWall(comm.Secret, raw, &plain); err != nil {
+		if err := decryptWallSecrets(comm, raw, &plain); err != nil {
 			debugHTTPf("community item vote could not be decrypted")
 			continue
 		}
@@ -101,7 +101,7 @@ func (c *Client) readCommunityItemReactions(comm CommunityConfig, server string,
 			continue
 		}
 		var plain communityItemReactionPlain
-		if err := index.DecryptWall(comm.Secret, raw, &plain); err != nil {
+		if err := decryptWallSecrets(comm, raw, &plain); err != nil {
 			debugHTTPf("community item reaction could not be decrypted")
 			continue
 		}

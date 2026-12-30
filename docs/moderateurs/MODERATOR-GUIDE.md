@@ -6,6 +6,8 @@ Ce guide décrit ce que voit et règle le modérateur d’une communauté. Le pa
 
 La personne qui crée la communauté en est le modérateur. Il n’y en a qu’un à la fois. L’interface dit **modérateur**. Dans les journaux et dans la base, le rôle enregistré reste `creator`.
 
+Lorsque ton client est connecté, il renouvelle tout seul le secret de la communauté tous les 32 jours. Le serveur refuse un renouvellement plus fréquent. L’ancien secret reste utilisable jusqu’au renouvellement suivant. Ensuite, envoie une nouvelle invitation : elle porte l’identifiant figé et le secret courant. Le serveur ne voit jamais le secret.
+
 ## Actions sur un participant
 
 Dans le chat du bot, le modérateur utilise les commandes slash ci-dessous avec le préfixe d’au moins 8 caractères du pair affiché par `/peers`, ou son pseudonyme exact s’il est unique dans la communauté ouverte. Ces commandes agissent sur la communauté ouverte. `/silence`, `/kick`, `/ban`, `/unban` et `/abdicate` demandent une confirmation dans l’interface.
