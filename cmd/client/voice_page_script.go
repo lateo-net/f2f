@@ -340,8 +340,10 @@ async function handleVoiceMessage(msg) {
       (msg.scope !== 'pm' && msg.scope !== 'room') || !msg.call_id || !msg.type) return;
   if (msg.scope === 'room' && !roomJoined && msg.type !== 'leave') return;
   const call = getCall(msg.scope, msg.call_id, msg.from, msg.community_id);
+  // An incoming PM call is not active until acceptPM runs. Never let an
+  // offer, answer, or ICE message bypass that consent and start media capture.
   if (msg.scope === 'pm' && (msg.type === 'offer' || msg.type === 'answer' || msg.type === 'ice') &&
-      pmCall !== call && incomingPM !== call) return;
+      (pmCall !== call || !call.active)) return;
   switch (msg.type) {
     case 'call':
       if (msg.scope === 'pm' && !pmCall && !incomingPM) {

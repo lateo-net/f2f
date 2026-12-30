@@ -100,6 +100,17 @@ func TestVoicePageRejectsNonGET(t *testing.T) {
 	}
 }
 
+// TestVoicePageRequiresActivePMAcceptance checks that an incoming call cannot
+// authorize WebRTC signaling before the user explicitly accepts it.
+func TestVoicePageRequiresActivePMAcceptance(t *testing.T) {
+	if !strings.Contains(voicePageJS, "(pmCall !== call || !call.active)") {
+		t.Fatal("PM signaling must require an active, explicitly accepted call")
+	}
+	if strings.Contains(voicePageJS, "pmCall !== call && incomingPM !== call") {
+		t.Fatal("incoming PM calls must not authorize WebRTC signaling")
+	}
+}
+
 // TestVoiceRoomResponseIncludesCallID checks the browser room mesh identifier.
 func TestVoiceRoomResponseIncludesCallID(t *testing.T) {
 	c, err := NewClient()
