@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"f2f/internal/files"
 )
 
 // TestShareStampChangedIgnoresAnUnchangedFile checks that a matching size
@@ -23,7 +25,7 @@ func TestShareStampChangedIgnoresAnUnchangedFile(t *testing.T) {
 	indexed := map[string]fileStamp{
 		filepath.Clean(path): {size: info.Size(), mtime: info.ModTime().Unix()},
 	}
-	changed, err := shareStampChanged(dir, indexed, nil)
+	changed, err := shareStampChanged(dir, indexed, nil, nil, nil)
 	if err != nil || changed {
 		t.Fatalf("unchanged changed=%v err=%v", changed, err)
 	}
@@ -36,7 +38,7 @@ func TestShareStampChangedIgnoresAnUnchangedFile(t *testing.T) {
 	if err := os.Chtimes(path, past, past); err != nil {
 		t.Fatal(err)
 	}
-	changed, err = shareStampChanged(dir, indexed, nil)
+	changed, err = shareStampChanged(dir, indexed, nil, nil, nil)
 	if err != nil || !changed {
 		t.Fatalf("edited changed=%v err=%v", changed, err)
 	}
@@ -49,7 +51,7 @@ func TestShareStampChangedIgnoresAnUnchangedFile(t *testing.T) {
 	if err := os.WriteFile(extra, []byte("b"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	changed, err = shareStampChanged(dir, indexed, nil)
+	changed, err = shareStampChanged(dir, indexed, nil, nil, nil)
 	if err != nil || !changed {
 		t.Fatalf("new file changed=%v err=%v", changed, err)
 	}
@@ -57,7 +59,7 @@ func TestShareStampChangedIgnoresAnUnchangedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	indexed[filepath.Join(dir, "gone.txt")] = fileStamp{size: 1, mtime: 1}
-	changed, err = shareStampChanged(dir, indexed, nil)
+	changed, err = shareStampChanged(dir, indexed, nil, nil, nil)
 	if err != nil || !changed {
 		t.Fatalf("removed file changed=%v err=%v", changed, err)
 	}
@@ -79,11 +81,11 @@ func TestShareStampChangedLeavesOtherTrees(t *testing.T) {
 		filepath.Clean(path):          {size: info.Size(), mtime: info.ModTime().Unix()},
 		filepath.Join(dir, "..", "z"): {size: 1, mtime: 1},
 	}
-	changed, err := shareStampChanged(dir, indexed, nil)
+	changed, err := shareStampChanged(dir, indexed, nil, nil, nil)
 	if err != nil || changed {
 		t.Fatalf("outside file changed=%v err=%v", changed, err)
 	}
-	changed, err = shareStampChanged(dir, indexed, func() bool { return true })
+	changed, err = shareStampChanged(dir, indexed, nil, nil, func() bool { return true })
 	if err != nil || changed {
 		t.Fatalf("paused changed=%v err=%v", changed, err)
 	}
@@ -199,31 +201,126 @@ func TestIncrementalIndexPauseKeepsPreviousSnapshot(t *testing.T) {
 	}
 }
 
-func TestReindexRejectsDuplicateRelativeNames(t *testing.T) {
+// indexedRowsNamed returns every index row stored under name.
+func indexedRowsNamed(idx map[string]files.FileMeta, name string) []files.FileMeta {
+	var out []files.FileMeta
+	for _, meta := range idx {
+		if meta.Name == name {
+			out = append(out, meta)
+		}
+	}
+	return out
+}
+
+// TestReindexKeepsDifferentHashesOfOneRelativeName checks that the same
+// relative name with two hashes stays as two rows, and that the later
+// share's other files are still indexed.
+func TestReindexKeepsDifferentHashesOfOneRelativeName(t *testing.T) {
 	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
 	first := t.TempDir()
 	second := t.TempDir()
 	firstPath := filepath.Join(first, "same.txt")
+	secondPath := filepath.Join(second, "same.txt")
 	if err := os.WriteFile(firstPath, []byte("first"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(second, "same.txt"), []byte("second"), 0o600); err != nil {
+	if err := os.WriteFile(secondPath, []byte("second"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	onlySecond := filepath.Join(second, "other.txt")
+	if err := os.WriteFile(onlySecond, []byte("other"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c, err := NewClient()
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.config.SharedDirs = []SharedDir{{Path: first}}
-	c.reindex()
-	before, ok := c.fileIdx["same.txt"]
-	if !ok || before.Path != firstPath {
-		t.Fatalf("initial index = %+v", c.fileIdx)
-	}
 	c.config.SharedDirs = []SharedDir{{Path: first}, {Path: second}}
 	c.reindex()
-	after, ok := c.fileIdx["same.txt"]
-	if !ok || after.Path != before.Path || after.Hash != before.Hash {
-		t.Fatalf("duplicate names replaced the previous index: before=%+v after=%+v", before, after)
+	rows := indexedRowsNamed(c.fileIdx, "same.txt")
+	if len(rows) != 2 {
+		t.Fatalf("different hashes = %+v", c.fileIdx)
+	}
+	paths := map[string]bool{}
+	hashes := map[string]bool{}
+	for _, row := range rows {
+		paths[row.Path] = true
+		hashes[row.Hash] = true
+	}
+	if !paths[firstPath] || !paths[secondPath] || len(hashes) != 2 {
+		t.Fatalf("different hashes kept %+v", rows)
+	}
+	if got, ok := c.fileIdx["other.txt"]; !ok || got.Path != onlySecond {
+		t.Fatalf("unique file from the later share missing: %+v", c.fileIdx)
+	}
+	if c.indexIncomplete {
+		t.Fatal("different hashes left the index incomplete")
+	}
+	c.reindexIncremental()
+	if got := indexedRowsNamed(c.fileIdx, "same.txt"); len(got) != 2 {
+		t.Fatalf("incremental pass dropped a different hash: %+v", c.fileIdx)
+	}
+	if c.indexIncomplete {
+		t.Fatal("incremental different hashes left the index incomplete")
+	}
+	hits := c.localSearchHits("same", "")
+	if len(hits) != 2 {
+		t.Fatalf("search hid a different hash: %+v", hits)
+	}
+	if _, ok := fileMetaForGet(c.fileIdx, c.config.SharedDirs, "same.txt", "", "", nil); ok {
+		t.Fatal("a GET without a hash accepted an ambiguous name")
+	}
+	want := rows[0]
+	got, ok := fileMetaForGet(c.fileIdx, c.config.SharedDirs, "same.txt", want.Hash, "", nil)
+	if !ok || got.Path != want.Path || got.Hash != want.Hash {
+		t.Fatalf("GET by hash = %+v, %v", got, ok)
+	}
+}
+
+// TestReindexKeepsOneIdenticalRelativeName checks that the same bytes in two
+// shares become one published row, and that the later share's other files
+// are still indexed. The watcher must not treat the later copy as a change.
+func TestReindexKeepsOneIdenticalRelativeName(t *testing.T) {
+	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
+	first := t.TempDir()
+	second := t.TempDir()
+	firstPath := filepath.Join(first, "same.txt")
+	secondPath := filepath.Join(second, "same.txt")
+	if err := os.WriteFile(firstPath, []byte("same-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secondPath, []byte("same-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	extra := filepath.Join(second, "extra.txt")
+	if err := os.WriteFile(extra, []byte("extra"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirs := []SharedDir{{Path: first}, {Path: second}}
+	c.config.SharedDirs = dirs
+	c.reindex()
+	got, ok := c.fileIdx["same.txt"]
+	if !ok || got.Path != firstPath {
+		t.Fatalf("identical duplicate kept %+v", got)
+	}
+	if row, ok := c.fileIdx["extra.txt"]; !ok || row.Path != extra {
+		t.Fatalf("later share file missing: %+v", c.fileIdx)
+	}
+	if c.indexIncomplete {
+		t.Fatal("identical duplicate left the index incomplete")
+	}
+	indexed := map[string]fileStamp{}
+	published := make([]files.FileMeta, 0, len(c.fileIdx))
+	for _, meta := range c.fileIdx {
+		published = append(published, meta)
+		indexed[filepath.Clean(meta.Path)] = fileStamp{size: meta.Size, mtime: meta.Mtime, mtimeNano: meta.MtimeNano}
+	}
+	changed, err := shareStampChanged(second, indexed, published, dirs, nil)
+	if err != nil || changed {
+		t.Fatalf("later identical copy looked changed: changed=%v err=%v", changed, err)
 	}
 }

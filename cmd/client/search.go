@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -80,17 +81,23 @@ func (c *Client) handleSearchRespForSession(from, communityID string, payload []
 		return
 	}
 	key := "latest"
-	kept := 0
+	accepted := make([]files.FileMeta, 0, len(resp.Files))
 	for _, f := range resp.Files {
-		if kept >= maxSearchHits {
-			break
-		}
 		if !c.shareVisibleOn(f.Community, communityID) {
 			continue
 		}
 		if !peerHitOK(f, c.searchQuery, c.searchKind) {
 			continue
 		}
+		accepted = append(accepted, f)
+	}
+	// The cap keeps the same files each time only after the answer is ordered.
+	sortOfferedFiles(accepted)
+	if len(accepted) > maxSearchHits {
+		accepted = accepted[:maxSearchHits]
+	}
+	kept := 0
+	for _, f := range accepted {
 		c.searchResults[key] = append(c.searchResults[key], SearchHit{
 			CommunityID: communityID,
 			Name:        f.Name,
@@ -169,9 +176,13 @@ func (c *Client) revealDownloadedFolder(name string) error {
 	}
 	c.mu.RLock()
 	completed := false
+	localName := name
 	for _, download := range c.downloads {
 		if download.Name == name && download.Status == "done" {
 			completed = true
+			if download.Path != "" {
+				localName = filepath.Base(download.Path)
+			}
 			break
 		}
 	}
@@ -183,7 +194,10 @@ func (c *Client) revealDownloadedFolder(name string) error {
 	if strings.TrimSpace(dir) == "" {
 		dir = defaultDownloadDir()
 	}
-	file := filepath.Join(dir, name)
+	if localName == "" || filepath.Base(localName) != localName {
+		return fmt.Errorf("nom de fichier refusé")
+	}
+	file := filepath.Join(dir, localName)
 	if info, err := os.Stat(file); err != nil || !info.Mode().IsRegular() {
 		return fmt.Errorf("fichier téléchargé introuvable")
 	}
@@ -235,7 +249,13 @@ func (c *Client) downloadSourceAllowedLocked(peerID, communityID string, require
 // A free slot and a direct connection start it; otherwise it waits.
 // The bool is false when the name is refused or the waiting list is full.
 func (c *Client) startDownload(peerID, communityID, name string, total int64) bool {
-	if !acceptTransferName(name) || total < 0 {
+	return c.startDownloadHash(peerID, communityID, name, "", total)
+}
+
+// startDownloadHash queues one incoming file identified by name and hash.
+// The hash selects the bytes when several shared files use the same name.
+func (c *Client) startDownloadHash(peerID, communityID, name, hash string, total int64) bool {
+	if !acceptTransferName(name) || total < 0 || !acceptDownloadHash(hash) {
 		return false
 	}
 	c.mu.RLock()
@@ -244,7 +264,7 @@ func (c *Client) startDownload(peerID, communityID, name string, total int64) bo
 	if !allowed {
 		return false
 	}
-	return c.enqueueDownload(peerID, communityID, name, total, -1, 0)
+	return c.enqueueDownloadHash(peerID, communityID, name, hash, total, -1, 0)
 }
 
 // scoreOf returns the recent transfer speed of one peer.
@@ -321,7 +341,12 @@ func multiDownloadRows(total int64, peers []string) []downloadGroupRow {
 // Each range uses one download slot. Peers past the limit wait.
 // The bool is false when nothing was queued or the waiting list refused a range.
 func (c *Client) startMultiDownload(communityID, name string, total int64, peers []string) bool {
-	if !acceptTransferName(name) || total < 0 || len(peers) == 0 {
+	return c.startMultiDownloadHash(communityID, name, "", total, peers)
+}
+
+// startMultiDownloadHash queues one range per peer for the file selected by hash.
+func (c *Client) startMultiDownloadHash(communityID, name, hash string, total int64, peers []string) bool {
+	if !acceptTransferName(name) || total < 0 || len(peers) == 0 || !acceptDownloadHash(hash) {
 		return false
 	}
 	// Bound and deduplicate here as well as in the HTTP handler: this function
@@ -357,14 +382,14 @@ func (c *Client) startMultiDownload(communityID, name string, total int64, peers
 	if total == 0 {
 		// A zero-length file has no ranges to distribute. Queue one ordinary
 		// source and let the EOF completion path create the empty local file.
-		return c.enqueueDownload(peers[0], communityID, name, 0, 0, 0)
+		return c.enqueueDownloadHash(peers[0], communityID, name, hash, 0, 0, 0)
 	}
 	group := c.nextDownloadGroup()
 	rows := multiDownloadRows(total, peers)
 	if len(rows) == 0 {
 		return false
 	}
-	if !c.enqueueDownloadGroupBatch(communityID, name, total, rows, group) {
+	if !c.enqueueDownloadGroupBatchHash(communityID, name, hash, total, rows, group) {
 		return false
 	}
 	for _, row := range rows {
@@ -476,11 +501,11 @@ func (c *Client) searchLocal(query, kind string) []files.FileMeta {
 	// Use inverted index only for large libraries.
 	if len(c.fileIdx) < trigramThreshold {
 		var matches []files.FileMeta
-		for name, meta := range c.fileIdx {
-			if files.SensitiveMeta(name, meta) {
+		for _, meta := range c.fileIdx {
+			if files.SensitiveMeta(meta.Name, meta) {
 				continue
 			}
-			if containsFold(name, query) && (kind == "" || fileKind(name) == kind) {
+			if containsFold(meta.Name, query) && (kind == "" || fileKind(meta.Name) == kind) {
 				matches = append(matches, meta)
 			}
 		}
@@ -501,8 +526,10 @@ func (c *Client) searchLocal(query, kind string) []files.FileMeta {
 	need := len(tris)
 	for name, n := range counts {
 		if n >= need && containsFold(name, query) && (kind == "" || fileKind(name) == kind) {
-			if m, ok := c.fileIdx[name]; ok && !files.SensitiveMeta(name, m) {
-				matches = append(matches, m)
+			for _, m := range c.fileIdx {
+				if m.Name == name && !files.SensitiveMeta(name, m) {
+					matches = append(matches, m)
+				}
 			}
 		}
 	}
@@ -524,6 +551,113 @@ func (c *Client) localSearchHits(query, kind string) []files.FileMeta {
 		}
 		out = append(out, m)
 	}
+	out = collapseSameHash(c.sharedDirsForIndexLocked(), out)
+	sortLocalFiles(out)
+	return out
+}
+
+// compareSearchName orders two file names the way a search matches them.
+// Case is ignored first, then the stored spelling breaks a tie.
+func compareSearchName(left, right string) int {
+	foldedLeft, foldedRight := strings.ToLower(left), strings.ToLower(right)
+	if foldedLeft < foldedRight {
+		return -1
+	}
+	if foldedLeft > foldedRight {
+		return 1
+	}
+	if left < right {
+		return -1
+	}
+	if left > right {
+		return 1
+	}
+	return 0
+}
+
+// sortLocalFiles orders files on this computer by name, then size, then path.
+// The path breaks a tie when two folders contain the same name.
+func sortLocalFiles(matches []files.FileMeta) {
+	sort.Slice(matches, func(i, j int) bool {
+		if order := compareSearchName(matches[i].Name, matches[j].Name); order != 0 {
+			return order < 0
+		}
+		if matches[i].Size != matches[j].Size {
+			return matches[i].Size < matches[j].Size
+		}
+		return matches[i].Path < matches[j].Path
+	})
+}
+
+// sortOfferedFiles orders files offered to another member by name, then size,
+// then hash. The local path is already removed from those rows.
+func sortOfferedFiles(matches []files.FileMeta) {
+	sort.Slice(matches, func(i, j int) bool {
+		if order := compareSearchName(matches[i].Name, matches[j].Name); order != 0 {
+			return order < 0
+		}
+		if matches[i].Size != matches[j].Size {
+			return matches[i].Size < matches[j].Size
+		}
+		return matches[i].Hash < matches[j].Hash
+	})
+}
+
+// searchHitKind groups one hit with the list that paints it: local files,
+// live offers, then names copied from a recent server index.
+func searchHitKind(hit SearchHit) int {
+	if hit.Local {
+		return 0
+	}
+	if hit.Seen {
+		return 2
+	}
+	return 1
+}
+
+// sortSearchHitsForUI orders one search snapshot for the three result lists.
+// Local rows follow name, size, and path. Other rows follow community,
+// name, size, hash, and peer id, so a grouped line lists its sources in
+// peer-id order. The stored slice keeps arrival order: trimSearchResults
+// drops the oldest live offers from that order.
+func sortSearchHitsForUI(hits []SearchHit) {
+	sort.Slice(hits, func(i, j int) bool {
+		left, right := hits[i], hits[j]
+		if leftKind, rightKind := searchHitKind(left), searchHitKind(right); leftKind != rightKind {
+			return leftKind < rightKind
+		}
+		if left.Local {
+			if order := compareSearchName(left.Name, right.Name); order != 0 {
+				return order < 0
+			}
+			if left.Size != right.Size {
+				return left.Size < right.Size
+			}
+			return left.Path < right.Path
+		}
+		if left.CommunityID != right.CommunityID {
+			return left.CommunityID < right.CommunityID
+		}
+		if order := compareSearchName(left.Name, right.Name); order != 0 {
+			return order < 0
+		}
+		if left.Size != right.Size {
+			return left.Size < right.Size
+		}
+		if left.Hash != right.Hash {
+			return left.Hash < right.Hash
+		}
+		return left.PeerID < right.PeerID
+	})
+}
+
+// searchHitsForUI copies the stored hits and orders that copy for display.
+func searchHitsForUI(hits []SearchHit) []SearchHit {
+	out := append([]SearchHit(nil), hits...)
+	if out == nil {
+		out = []SearchHit{}
+	}
+	sortSearchHitsForUI(out)
 	return out
 }
 
@@ -598,13 +732,14 @@ func (c *Client) handleGetForSession(from, communityID string, payload []byte, s
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return
 	}
-	if !acceptTransferName(req.Name) || req.Offset < 0 || req.Length < 0 {
+	if !acceptTransferName(req.Name) || req.Offset < 0 || req.Length < 0 || !acceptDownloadHash(req.Hash) {
 		return
 	}
 	c.mu.RLock()
 	admitted := c.peerAdmittedLocked(from, communityID)
 	direct := c.directConnForCommunityLocked(from, communityID) != nil && c.directFrameAllowedLocked(from, communityID, sec)
-	meta, ok := c.fileIdx[req.Name]
+	dirs := c.sharedDirsForIndexLocked()
+	meta, ok := fileMetaForGet(c.fileIdx, dirs, req.Name, req.Hash, communityID, c.shareVisibleOn)
 	visible := ok && c.shareVisibleOn(meta.Community, communityID)
 	c.mu.RUnlock()
 	if !admitted || !direct {
@@ -730,16 +865,17 @@ func (c *Client) handleBinaryDataForSession(from, communityID, name string, offs
 	if communityID == "" || offset < 0 {
 		return
 	}
-	key := from + "|" + name
 	c.downloadWriteMu.Lock()
 	promote := false
 	completed := false
 	c.mu.Lock()
+	key := c.downloadKeyForFrameLocked(from, name)
 	defer func() {
 		c.mu.Unlock()
 		c.downloadWriteMu.Unlock()
 		if completed {
 			c.notify("Téléchargement terminé", name)
+			c.noteSharedDownload()
 		}
 		if promote {
 			c.promoteDownloads()
@@ -865,7 +1001,7 @@ func (c *Client) handleBinaryDataForSession(from, communityID, name string, offs
 		failPublication()
 		return
 	}
-	finalBase := filepath.Base(dl.Name)
+	finalBase := freeDownloadName(filepath.Dir(path), filepath.Base(dl.Name), dl.Hash)
 	final := filepath.Join(filepath.Dir(path), finalBase)
 	if path == final {
 		// A row that aliases its destination must never bypass the length and
@@ -954,10 +1090,13 @@ func (c *Client) reassignStalled() {
 			if id == dl.PeerID || c.linkCommunity[id] != want || !connected[transferConnectionKey(id, want)] {
 				continue
 			}
-			newKey := id + "|" + dl.Name
+			newKey := downloadMapKey(id, dl.Name, dl.Hash)
 			if existing := c.downloads[newKey]; existing != nil {
 				// Never overwrite a done, error, or unrelated row while
 				// moving this one. The next reassignment pass can retry.
+				continue
+			}
+			if downloadNameBusyLocked(c.downloads, id, dl.Name, dl) {
 				continue
 			}
 			sc := c.peerScores[id]
@@ -996,7 +1135,7 @@ func (c *Client) reassignStalled() {
 		resetTransferSpeed(dl)
 		dl.Offset = remainingStart
 		dl.End = rangeEnd
-		c.downloads[newPeer+"|"+dl.Name] = dl
+		c.downloads[downloadMapKey(newPeer, dl.Name, dl.Hash)] = dl
 		jobs = append(jobs, downloadJob{
 			peer: newPeer, community: want, name: dl.Name, offset: remainingStart, length: remainingLen, conn: c.conns[newPeer], row: dl,
 		})
@@ -1035,12 +1174,7 @@ func (c *Client) handleDownloads(w http.ResponseWriter, r *http.Request) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	w.Header().Set("Content-Type", "application/json")
-	now := time.Now()
-	var list []*Download
-	for _, d := range c.downloads {
-		list = append(list, transferForUI(d, now))
-	}
-	json.NewEncoder(w).Encode(list)
+	json.NewEncoder(w).Encode(downloadsForUI(c.downloads, time.Now()))
 }
 
 // handleSearchResults returns the latest search hits.
@@ -1048,7 +1182,7 @@ func (c *Client) handleSearchResults(w http.ResponseWriter, r *http.Request) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(c.searchResults["latest"])
+	json.NewEncoder(w).Encode(searchHitsForUI(c.searchResults["latest"]))
 }
 
 // searchTarget identifies one direct session and the community it serves.
@@ -1359,13 +1493,14 @@ func (c *Client) handleDownloadUI(w http.ResponseWriter, r *http.Request) {
 		Peer      string   `json:"peer"`
 		Peers     []string `json:"peers"` // optional multi-source
 		Name      string   `json:"name"`
+		Hash      string   `json:"hash"`
 		Size      int64    `json:"size"`
 	}
 	if err := decodeJSON(r, 4096, &req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
-	if !acceptTransferName(req.Name) || req.Size < 0 {
+	if !acceptTransferName(req.Name) || req.Size < 0 || !acceptDownloadHash(req.Hash) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -1382,7 +1517,7 @@ func (c *Client) handleDownloadUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(req.Peers) > 1 {
-		if !c.startMultiDownload(communityID, req.Name, req.Size, req.Peers) {
+		if !c.startMultiDownloadHash(communityID, req.Name, req.Hash, req.Size, req.Peers) {
 			http.Error(w, "trop de téléchargements", http.StatusTooManyRequests)
 			return
 		}
@@ -1395,7 +1530,7 @@ func (c *Client) handleDownloadUI(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "file sharing disabled in relay mode", http.StatusForbidden)
 			return
 		}
-		if !c.startDownload(peer, communityID, req.Name, req.Size) {
+		if !c.startDownloadHash(peer, communityID, req.Name, req.Hash, req.Size) {
 			http.Error(w, "trop de téléchargements", http.StatusTooManyRequests)
 			return
 		}

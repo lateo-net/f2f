@@ -89,6 +89,28 @@ func TestPauseFreesTheSlot(t *testing.T) {
 	}
 }
 
+// TestPauseDownloadPausesWholeGroup checks that pausing one source of a
+// multi-source file pauses every source of that file.
+func TestPauseDownloadPausesWholeGroup(t *testing.T) {
+	c := &Client{
+		downloads: map[string]*Download{
+			"peer-a|film.iso": {Name: "film.iso", PeerID: "peer-a", Status: "active", Group: "multi-1", GroupSize: 2},
+			"peer-b|film.iso": {Name: "film.iso", PeerID: "peer-b", Status: "queued", Group: "multi-1", GroupSize: 2},
+			"peer-a|solo.txt": {Name: "solo.txt", PeerID: "peer-a", Status: "active"},
+		},
+		conns: map[string]*session.SecureConn{},
+	}
+	if !c.pauseDownload("peer-a", "film.iso") {
+		t.Fatal("pause")
+	}
+	if c.downloads["peer-a|film.iso"].Status != "paused" || c.downloads["peer-b|film.iso"].Status != "paused" {
+		t.Fatalf("group status = %s %s", c.downloads["peer-a|film.iso"].Status, c.downloads["peer-b|film.iso"].Status)
+	}
+	if c.downloads["peer-a|solo.txt"].Status != "active" {
+		t.Fatal("pause reached another file")
+	}
+}
+
 // TestResumeGoesToTheTail puts a paused download behind files already waiting.
 func TestResumeGoesToTheTail(t *testing.T) {
 	peer := "abcdef01"

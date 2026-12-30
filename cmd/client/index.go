@@ -179,8 +179,8 @@ func (c *Client) purgeIndexForShareChangeLocked(before []SharedDir) {
 	}
 	if changed {
 		c.trigramIdx = make(map[string][]string)
-		for name := range c.fileIdx {
-			c.updateTrigram(name)
+		for _, meta := range c.fileIdx {
+			c.updateTrigram(meta.Name)
 		}
 	}
 	for key, hits := range c.searchResults {
@@ -275,13 +275,13 @@ func (c *Client) loadIndex() bool {
 	invalidPaths := false
 	transient := false
 	for name, meta := range idx {
-		if files.SensitiveMeta(name, meta) {
+		if files.SensitiveMeta(meta.Name, meta) {
 			delete(idx, name)
 			dropped++
 			invalidPaths = true
 			continue
 		}
-		if name != meta.Name {
+		if !indexKeyMatches(name, meta) {
 			delete(idx, name)
 			dropped++
 			invalidPaths = true
@@ -304,12 +304,12 @@ func (c *Client) loadIndex() bool {
 		idx[name] = meta
 	}
 	c.mu.Lock()
-	c.fileIdx = idx
+	c.fileIdx = normalizeIndexKeys(idx)
 	c.indexIncomplete = invalidPaths || transient
-	if len(idx) >= trigramThreshold {
+	if len(c.fileIdx) >= trigramThreshold {
 		c.trigramIdx = make(map[string][]string)
-		for name := range idx {
-			c.updateTrigram(name)
+		for _, meta := range c.fileIdx {
+			c.updateTrigram(meta.Name)
 		}
 	}
 	c.mu.Unlock()
@@ -400,13 +400,14 @@ func (c *Client) reindexIncrementalWithStop(stop func() bool) {
 	c.mu.RUnlock()
 
 	seen := make(map[string]bool)
-	// A relative name identifies one wire-format row. Reject every repeated
-	// name across roots, including the same root configured under two scopes.
-	owners := make(map[string]bool)
+	// The hash identifies the bytes. The same name with the same hash is one
+	// row. The same name with another hash stays as its own row.
+	owners := make(map[string]files.FileMeta)
 	changed := false
 	paused := false
 	failed := false
 	skipped := 0
+	duplicates := duplicateIndexLog{}
 
 	for _, sd := range dirs {
 		if stop() {
@@ -457,13 +458,7 @@ func (c *Client) reindexIncrementalWithStop(stop func() bool) {
 			if relErr != nil {
 				return relErr
 			}
-			if owners[rel] {
-				// The wire format names files by share-relative path. Two roots
-				// or two community scopes cannot silently choose one row.
-				return errors.New("duplicate relative file name")
-			}
-			owners[rel] = true
-			prev, exists := old[rel]
+			prev, exists := indexRowByPath(old, path)
 			if exists && prev.Name == rel && prev.Path == path && prev.Community == sd.Community && prev.Hash != "" && prev.Size == info.Size() && prev.Mtime == info.ModTime().Unix() && (prev.MtimeNano == 0 || prev.MtimeNano == info.ModTime().UnixNano()) {
 				// Revalidate even an unchanged row. An error aborts the pass so a
 				// temporary filesystem problem cannot erase the previous index.
@@ -474,10 +469,15 @@ func (c *Client) reindexIncrementalWithStop(stop func() bool) {
 				if !os.SameFile(info, currentInfo) || info.Size() != currentInfo.Size() || info.ModTime().Unix() != currentInfo.ModTime().Unix() {
 					return errors.New("file changed during incremental walk")
 				}
-				seen[rel] = true
+				seen[path] = true
+				if kept, collapsed := owners[indexContentKey(prev)]; collapsed {
+					chosen, _ := chooseIndexedDuplicate(dirs, kept, prev)
+					owners[indexContentKey(prev)] = chosen
+				} else {
+					owners[indexContentKey(prev)] = prev
+				}
 				if prev.MtimeNano == 0 {
 					prev.MtimeNano = info.ModTime().UnixNano()
-					next[rel] = prev
 				}
 				return nil
 			}
@@ -488,7 +488,7 @@ func (c *Client) reindexIncrementalWithStop(stop func() bool) {
 			if !os.SameFile(info, opened) || info.Size() != opened.Size() || info.ModTime().Unix() != opened.ModTime().Unix() {
 				return errors.New("file changed during incremental walk")
 			}
-			seen[rel] = true
+			seen[path] = true
 			m := files.FileMeta{
 				Name:      rel,
 				Size:      opened.Size(),
@@ -498,7 +498,15 @@ func (c *Client) reindexIncrementalWithStop(stop func() bool) {
 				Path:      path,
 				Community: sd.Community,
 			}
-			next[rel] = m
+			key := indexContentKey(m)
+			if kept, collapsed := owners[key]; collapsed {
+				chosen, _ := chooseIndexedDuplicate(dirs, kept, m)
+				owners[key] = chosen
+				duplicates.note(sd.Path, rel, true)
+				changed = true
+				return nil
+			}
+			owners[key] = m
 			changed = true
 			return nil
 		})
@@ -532,10 +540,11 @@ func (c *Client) reindexIncrementalWithStop(stop func() bool) {
 		log.Println("incremental index pass paused; keeping previous index")
 		return
 	}
-	for name := range next {
-		if !seen[name] {
-			delete(next, name)
+	next = indexFromOwners(owners)
+	for _, meta := range old {
+		if meta.Path != "" && !seen[meta.Path] {
 			changed = true
+			break
 		}
 	}
 
@@ -551,8 +560,8 @@ func (c *Client) reindexIncrementalWithStop(stop func() bool) {
 	c.fileIdx = next
 	c.indexIncomplete = false
 	c.trigramIdx = make(map[string][]string)
-	for name := range next {
-		c.updateTrigram(name)
+	for _, meta := range next {
+		c.updateTrigram(meta.Name)
 	}
 	c.mu.Unlock()
 	if changed {
@@ -564,6 +573,191 @@ func (c *Client) reindexIncrementalWithStop(stop func() bool) {
 	if skipped > 0 {
 		log.Printf("index skipped %d sensitive path(s)", skipped)
 	}
+	duplicates.flush()
+}
+
+// maxDuplicateIndexLogs is how many hidden duplicate names one pass writes.
+// Further names are counted on one summary line.
+const maxDuplicateIndexLogs = 8
+
+// duplicateIndexLog counts relative names that two shares both contain
+// with the same hash. Those copies are published once.
+type duplicateIndexLog struct {
+	identical int
+}
+
+// note records one repeated relative name whose hash matches the kept copy.
+func (d *duplicateIndexLog) note(share, name string, identical bool) {
+	if identical {
+		d.identical++
+	}
+}
+
+// flush writes the duplicate summary for one index pass.
+func (d *duplicateIndexLog) flush() {
+	if d.identical > 0 {
+		log.Printf("index kept one copy of %d identical relative name(s)", d.identical)
+	}
+}
+
+// shareRankForPath returns the configured position of the share that contains path.
+// A longer root wins when shares nest. A path outside every share sorts last.
+func shareRankForPath(dirs []SharedDir, path string) int {
+	path = filepath.Clean(path)
+	best := len(dirs)
+	bestLen := -1
+	for i, sd := range dirs {
+		if sd.Path == "" || !filepath.IsAbs(sd.Path) {
+			continue
+		}
+		root := filepath.Clean(sd.Path)
+		if path != root && !strings.HasPrefix(path, root+string(os.PathSeparator)) {
+			continue
+		}
+		if len(root) > bestLen {
+			best = i
+			bestLen = len(root)
+		}
+	}
+	return best
+}
+
+// sameIndexedBytes reports whether two rows have the same size and hash.
+func sameIndexedBytes(a, b files.FileMeta) bool {
+	return a.Hash != "" && a.Hash == b.Hash && a.Size == b.Size
+}
+
+// indexContentKey groups rows that are the same offer: one name, one hash,
+// and one community stamp. A different hash stays a different offer.
+func indexContentKey(meta files.FileMeta) string {
+	return meta.Name + "\x00" + meta.Hash + "\x00" + meta.Community
+}
+
+// indexCollisionKey stores a row whose name is shared with another hash.
+func indexCollisionKey(meta files.FileMeta) string {
+	return indexContentKey(meta)
+}
+
+// indexKeyMatches reports whether a persisted key belongs to meta.
+// Older caches use the bare name. A repeated name uses the collision key.
+func indexKeyMatches(key string, meta files.FileMeta) bool {
+	return key == meta.Name || key == indexCollisionKey(meta)
+}
+
+// normalizeIndexKeys stores a unique name under that name, and a repeated
+// name under its hash and community. Lookups scan the rows, so either key works.
+func normalizeIndexKeys(idx map[string]files.FileMeta) map[string]files.FileMeta {
+	counts := make(map[string]int, len(idx))
+	for _, meta := range idx {
+		counts[meta.Name]++
+	}
+	out := make(map[string]files.FileMeta, len(idx))
+	for _, meta := range idx {
+		key := meta.Name
+		if counts[meta.Name] > 1 {
+			key = indexCollisionKey(meta)
+		}
+		out[key] = meta
+	}
+	return out
+}
+
+// indexFromOwners turns the collapsed rows of one pass into a stored index.
+func indexFromOwners(owners map[string]files.FileMeta) map[string]files.FileMeta {
+	idx := make(map[string]files.FileMeta, len(owners))
+	for _, meta := range owners {
+		idx[indexCollisionKey(meta)] = meta
+	}
+	return normalizeIndexKeys(idx)
+}
+
+// indexRowByPath finds the cached row for one absolute file path.
+func indexRowByPath(idx map[string]files.FileMeta, path string) (files.FileMeta, bool) {
+	path = filepath.Clean(path)
+	for _, meta := range idx {
+		if filepath.Clean(meta.Path) == path {
+			return meta, true
+		}
+	}
+	return files.FileMeta{}, false
+}
+
+// chooseIndexedDuplicate picks the row kept when two shares publish the same
+// name, hash, and community. The earlier share wins, so the published copy
+// does not depend on walk order.
+func chooseIndexedDuplicate(dirs []SharedDir, left, right files.FileMeta) (files.FileMeta, bool) {
+	if shareRankForPath(dirs, right.Path) < shareRankForPath(dirs, left.Path) {
+		return right, false
+	}
+	return left, false
+}
+
+// collapseSameHash keeps one row for each hash. The name stays visible, and
+// the earlier share wins when the same bytes were indexed twice. An empty
+// hash is left untouched, so an incomplete test row is not merged by accident.
+func collapseSameHash(dirs []SharedDir, metas []files.FileMeta) []files.FileMeta {
+	best := make(map[string]files.FileMeta, len(metas))
+	order := make([]string, 0, len(metas))
+	var plain []files.FileMeta
+	for _, meta := range metas {
+		if meta.Hash == "" {
+			plain = append(plain, meta)
+			continue
+		}
+		prev, ok := best[meta.Hash]
+		if !ok {
+			best[meta.Hash] = meta
+			order = append(order, meta.Hash)
+			continue
+		}
+		if shareRankForPath(dirs, meta.Path) < shareRankForPath(dirs, prev.Path) {
+			best[meta.Hash] = meta
+		}
+	}
+	out := make([]files.FileMeta, 0, len(order)+len(plain))
+	for _, hash := range order {
+		out = append(out, best[hash])
+	}
+	return append(out, plain...)
+}
+
+// fileMetaForGet finds the shared file named by a GET. A hash selects one row
+// when several files share the name. Without a hash, the name must be unique.
+func fileMetaForGet(idx map[string]files.FileMeta, dirs []SharedDir, name, hash, communityID string, visible func(stamp, communityID string) bool) (files.FileMeta, bool) {
+	var found []files.FileMeta
+	for _, meta := range idx {
+		if meta.Name != name {
+			continue
+		}
+		if hash != "" && meta.Hash != hash {
+			continue
+		}
+		if visible != nil && !visible(meta.Community, communityID) {
+			continue
+		}
+		found = append(found, meta)
+	}
+	if len(found) == 0 {
+		return files.FileMeta{}, false
+	}
+	if hash == "" && len(found) > 1 {
+		// The same bytes may be stored once per community stamp. A second
+		// hash under that name is a different file, and the request must
+		// name which one it wants.
+		first := found[0].Hash
+		for _, meta := range found[1:] {
+			if meta.Hash != first {
+				return files.FileMeta{}, false
+			}
+		}
+	}
+	best := found[0]
+	for _, meta := range found[1:] {
+		if shareRankForPath(dirs, meta.Path) < shareRankForPath(dirs, best.Path) {
+			best = meta
+		}
+	}
+	return best, true
 }
 
 // reindex rebuilds the local file index from the shared directories.
@@ -661,13 +855,13 @@ func (c *Client) reindexWithPublish(publish bool) {
 	wg.Wait()
 	close(results)
 
-	next := make(map[string]files.FileMeta)
-	// A relative name identifies one wire-format row. Reject duplicates even
-	// when the same root is configured under more than one community scope.
-	owners := make(map[string]bool)
+	// The hash identifies the bytes. The same name with the same hash is one
+	// row. The same name with another hash stays as its own row.
+	owners := make(map[string]files.FileMeta)
 	paused := false
 	failed := false
 	skipped := 0
+	duplicates := duplicateIndexLog{}
 	for r := range results {
 		skipped += r.skipped
 		if errors.Is(r.err, files.ErrPaused) {
@@ -683,20 +877,23 @@ func (c *Client) reindexWithPublish(publish bool) {
 			if files.SensitiveMeta(m.Name, m) {
 				continue
 			}
-			if owners[m.Name] {
-				failed = true
-				log.Printf("index %s: duplicate relative file name %s", r.path, m.Name)
+			m.Community = r.comm
+			key := indexContentKey(m)
+			if kept, collapsed := owners[key]; collapsed {
+				chosen, _ := chooseIndexedDuplicate(dirs, kept, m)
+				owners[key] = chosen
+				duplicates.note(r.path, m.Name, true)
 				continue
 			}
-			owners[m.Name] = true
-			m.Community = r.comm
-			next[m.Name] = m
+			owners[key] = m
 		}
 		log.Printf("indexed %d files from %s (community=%s)", len(r.metas), r.path, r.comm)
 	}
+	next := indexFromOwners(owners)
 	if skipped > 0 {
 		log.Printf("index skipped %d sensitive path(s)", skipped)
 	}
+	duplicates.flush()
 	if paused {
 		c.mu.Lock()
 		c.indexIncomplete = true
@@ -725,8 +922,8 @@ func (c *Client) reindexWithPublish(publish bool) {
 	c.fileIdx = next
 	c.indexIncomplete = false
 	c.trigramIdx = make(map[string][]string)
-	for name := range next {
-		c.updateTrigram(name)
+	for _, meta := range next {
+		c.updateTrigram(meta.Name)
 	}
 	c.mu.Unlock()
 	c.saveIndex()

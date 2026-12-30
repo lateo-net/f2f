@@ -43,9 +43,10 @@ func TestIncrementalIndexUpdatesCommunityScope(t *testing.T) {
 	}
 }
 
-// TestReindexRejectsDuplicateCommunityScope checks that configuring the same
-// root for two audiences cannot make the last result win a relative name.
-func TestReindexRejectsDuplicateCommunityScope(t *testing.T) {
+// TestReindexKeepsDuplicateCommunityScope checks that configuring the same
+// root for two audiences keeps one row per community. The bytes match, and
+// each community still sees the file.
+func TestReindexKeepsDuplicateCommunityScope(t *testing.T) {
 	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
 	root := t.TempDir()
 	path := filepath.Join(root, "same.txt")
@@ -56,6 +57,7 @@ func TestReindexRejectsDuplicateCommunityScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.config.Communities = []CommunityConfig{{ID: "a", Name: "a"}, {ID: "b", Name: "b"}}
 	c.config.SharedDirs = []SharedDir{{Path: root, Community: "a"}}
 	c.reindex()
 	before, ok := c.fileIdx["same.txt"]
@@ -64,12 +66,35 @@ func TestReindexRejectsDuplicateCommunityScope(t *testing.T) {
 	}
 	c.config.SharedDirs = []SharedDir{{Path: root, Community: "a"}, {Path: root, Community: "b"}}
 	c.reindex()
-	if got := c.fileIdx["same.txt"]; got.Path != before.Path || got.Hash != before.Hash || got.Community != before.Community {
-		t.Fatalf("full duplicate pass replaced the index: before=%+v after=%+v", before, got)
+	rows := indexedRowsNamed(c.fileIdx, "same.txt")
+	if len(rows) != 2 {
+		t.Fatalf("community rows = %+v", c.fileIdx)
+	}
+	seen := map[string]bool{}
+	for _, row := range rows {
+		if row.Path != path || row.Hash != before.Hash {
+			t.Fatalf("community row changed: %+v", row)
+		}
+		seen[row.Community] = true
+	}
+	if !seen["a"] || !seen["b"] {
+		t.Fatalf("community stamps = %+v", rows)
+	}
+	if c.indexIncomplete {
+		t.Fatal("duplicate community scope left the index incomplete")
 	}
 	c.reindexIncremental()
-	if got := c.fileIdx["same.txt"]; got.Path != before.Path || got.Hash != before.Hash || got.Community != before.Community {
-		t.Fatalf("incremental duplicate pass replaced the index: before=%+v after=%+v", before, got)
+	if got := indexedRowsNamed(c.fileIdx, "same.txt"); len(got) != 2 {
+		t.Fatalf("incremental community rows = %+v", c.fileIdx)
+	}
+	if c.indexIncomplete {
+		t.Fatal("incremental duplicate community scope left the index incomplete")
+	}
+	if got := c.filesOfferedOn("a", "same", ""); len(got) != 1 {
+		t.Fatalf("community a offer = %+v", got)
+	}
+	if got := c.filesOfferedOn("b", "same", ""); len(got) != 1 {
+		t.Fatalf("community b offer = %+v", got)
 	}
 }
 

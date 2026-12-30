@@ -23,6 +23,7 @@ type SearchResp struct {
 
 type GetReq struct {
 	Name   string `json:"name"`
+	Hash   string `json:"hash,omitempty"` // selects one file when several share the name
 	Offset int64  `json:"offset"`
 	Length int64  `json:"length"` // 0 = to EOF
 }

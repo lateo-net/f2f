@@ -2109,6 +2109,9 @@ function hasPathSeparator(name) {
 function transferItem(d, incoming) {
   var pct = d.total ? Math.min(100, Math.round(100 * d.offset / d.total)) : 0;
   var who = (incoming ? T.from_peer : T.to_peer) + ' ' + short(d.peer_id);
+  if (incoming && d.sources > 1) {
+    who = T.from_peer + ' ' + d.sources + ' ' + (d.sources === 1 ? T.search_source : T.search_sources);
+  }
   var canOpenDownload = incoming && d.status === 'done' && !hasPathSeparator(d.name);
   var name = canOpenDownload
     ? '<button type="button" class="ghost" data-open-download="' + esc(d.name) + '" title="' + esc(T.open_download_folder || '') + '">' + esc(d.name) + '</button>'
@@ -2116,7 +2119,7 @@ function transferItem(d, incoming) {
   var controls = '';
   if (incoming && d.peer_id && d.name) {
     var btn = function (action, label) {
-      return ' <button type="button" class="ghost" data-transfer="' + action + '" data-peer="' + esc(d.peer_id) + '" data-name="' + esc(d.name) + '">' + esc(label) + '</button>';
+      return ' <button type="button" class="ghost" data-transfer="' + action + '" data-peer="' + esc(d.peer_id) + '" data-name="' + esc(d.name) + '" data-hash="' + esc(d.hash || '') + '">' + esc(label) + '</button>';
     };
     if (d.status === 'active' || d.status === 'queued') controls += btn('pause', T.transfer_pause || '');
     if (d.status === 'paused') controls += btn('resume', T.transfer_resume || '');
@@ -2189,7 +2192,7 @@ function paintSearch() {
   }).join('');
   var groups = Object.create(null);
   remote.forEach(function (h) {
-    var key = JSON.stringify([h.community_id || '', h.name, h.size, h.hash || '']);
+    var key = JSON.stringify([h.community_id || '', h.hash || h.name, h.hash ? '' : h.size]);
     var group = groups[key];
     if (!group) group = groups[key] = {hit: h, peers: []};
     if (h.peer_id && group.peers.indexOf(h.peer_id) < 0) group.peers.push(h.peer_id);
@@ -2203,12 +2206,12 @@ function paintSearch() {
     // a direct session in this community. Do not put stale or relay-only
     // offers in the request just because they appear in the search result.
     var live = group.peers.filter(function (id) { return online[h.community_id] && online[h.community_id][id]; });
-    var button = live.length ? ' <button type="button" class="ghost" data-dl-peers="' + esc(JSON.stringify(live)) + '" data-community="' + esc(h.community_id || '') + '" data-name="' + esc(h.name) + '" data-size="' + Number(h.size || 0) + '">' + esc(T.download) + '</button>' : '';
+    var button = live.length ? ' <button type="button" class="ghost" data-dl-peers="' + esc(JSON.stringify(live)) + '" data-community="' + esc(h.community_id || '') + '" data-name="' + esc(h.name) + '" data-hash="' + esc(h.hash || '') + '" data-size="' + Number(h.size || 0) + '">' + esc(T.download) + '</button>' : '';
     return '<li>' + esc(h.name) + ' <span class="meta">(' + fmtBytes(h.size) + ' · ' + count + ' ' + esc(sourceLabel) + ')</span>' + button + '</li>';
   }).join('');
   var recentGroups = Object.create(null);
   recent.forEach(function (h) {
-    var key = JSON.stringify([h.community_id || '', h.name, h.size, h.hash || '']);
+    var key = JSON.stringify([h.community_id || '', h.hash || h.name, h.hash ? '' : h.size]);
     var group = recentGroups[key];
     if (!group) group = recentGroups[key] = {hit: h, peers: []};
     if (h.peer_id && group.peers.indexOf(h.peer_id) < 0) group.peers.push(h.peer_id);
@@ -2219,7 +2222,7 @@ function paintSearch() {
     var count = group.peers.length;
     var who = count === 1 ? T.search_seen_member : T.search_seen_members;
     var live = group.peers.filter(function (id) { return online[h.community_id] && online[h.community_id][id]; });
-    var button = live.length ? ' <button type="button" class="ghost" data-dl-peers="' + esc(JSON.stringify(live)) + '" data-community="' + esc(h.community_id || '') + '" data-name="' + esc(h.name) + '" data-size="' + Number(h.size || 0) + '">' + esc(T.download) + '</button>' : '';
+    var button = live.length ? ' <button type="button" class="ghost" data-dl-peers="' + esc(JSON.stringify(live)) + '" data-community="' + esc(h.community_id || '') + '" data-name="' + esc(h.name) + '" data-hash="' + esc(h.hash || '') + '" data-size="' + Number(h.size || 0) + '">' + esc(T.download) + '</button>' : '';
     // One peer is enough for the queue. Use a connected member for an
     // immediate start, or an admitted member that can wait for reconnecting.
     // A stale result naming an absent or relay-only peer gets no queue button.
@@ -2229,7 +2232,7 @@ function paintSearch() {
       if (eligible[group.peers[i]]) { waitingPeer = group.peers[i]; break; }
     }
     var queuePeer = live.length ? live[0] : waitingPeer;
-    var queue = queuePeer ? ' <button type="button" class="ghost" data-dl-queue="' + esc(queuePeer) + '" data-community="' + esc(h.community_id || '') + '" data-name="' + esc(h.name) + '" data-size="' + Number(h.size || 0) + '">' + esc(T.queue_download || '') + '</button>' : '';
+    var queue = queuePeer ? ' <button type="button" class="ghost" data-dl-queue="' + esc(queuePeer) + '" data-community="' + esc(h.community_id || '') + '" data-name="' + esc(h.name) + '" data-hash="' + esc(h.hash || '') + '" data-size="' + Number(h.size || 0) + '">' + esc(T.queue_download || '') + '</button>' : '';
     return '<li>' + esc(h.name) + ' <span class="meta">(' + fmtBytes(h.size) + ' · ' + count + ' ' + esc(who) + ')</span>' + button + queue + '</li>';
   }).join('');
   if (recentRows) {
@@ -3134,7 +3137,7 @@ document.getElementById('panel-transfers').addEventListener('click', function (e
   }
   var act = ev.target.closest && ev.target.closest('[data-transfer]');
   if (!act) return;
-  postJSON('/download-control', {action: act.dataset.transfer, peer: act.dataset.peer, name: act.dataset.name}).then(function () { tick(); }).catch(function (e) { notice(e.message); });
+  postJSON('/download-control', {action: act.dataset.transfer, peer: act.dataset.peer, name: act.dataset.name, hash: act.dataset.hash || ''}).then(function () { tick(); }).catch(function (e) { notice(e.message); });
 });
 var settingsOpenKey = 'f2f-settings-open';
 function saveSettingsOpen() {
@@ -4074,7 +4077,7 @@ document.getElementById('search-results').addEventListener('click', function (ev
     for (var i = 0; i < nodes.length; i++) {
       (function (node) {
         chain = chain.then(function () {
-          return postJSON('/download', {community: node.dataset.community, peers: [node.dataset.dlQueue], name: node.dataset.name, size: Number(node.dataset.size)});
+          return postJSON('/download', {community: node.dataset.community, peers: [node.dataset.dlQueue], name: node.dataset.name, hash: node.dataset.hash || '', size: Number(node.dataset.size)});
         });
       })(nodes[i]);
     }
@@ -4083,14 +4086,14 @@ document.getElementById('search-results').addEventListener('click', function (ev
   }
   var queued = ev.target.closest && ev.target.closest('[data-dl-queue]');
   if (queued) {
-    postJSON('/download', {community: queued.dataset.community, peers: [queued.dataset.dlQueue], name: queued.dataset.name, size: Number(queued.dataset.size)}).then(function () { tick(); }).catch(function (e) { notice(e.message); });
+    postJSON('/download', {community: queued.dataset.community, peers: [queued.dataset.dlQueue], name: queued.dataset.name, hash: queued.dataset.hash || '', size: Number(queued.dataset.size)}).then(function () { tick(); }).catch(function (e) { notice(e.message); });
     return;
   }
   var btn = ev.target.closest && ev.target.closest('[data-dl-peers]');
   if (!btn) return;
   var peers = [];
   try { peers = JSON.parse(btn.dataset.dlPeers || '[]'); } catch (e) {}
-  postJSON('/download', {community: btn.dataset.community, peers: peers, name: btn.dataset.name, size: Number(btn.dataset.size)}).then(function () { tick(); }).catch(function (e) { notice(e.message); });
+  postJSON('/download', {community: btn.dataset.community, peers: peers, name: btn.dataset.name, hash: btn.dataset.hash || '', size: Number(btn.dataset.size)}).then(function () { tick(); }).catch(function (e) { notice(e.message); });
 });
 document.getElementById('ctx-community').addEventListener('change', function () { paintChats(); });
 applyTexts();
