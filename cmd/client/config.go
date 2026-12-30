@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,6 +108,10 @@ func (c *Client) loadConfig() error {
 	var cfg Config
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		return err
+	}
+	if cfg.ServerURL != "" && !validServerURL(cfg.ServerURL) {
+		log.Printf("adresse serveur refusée")
+		cfg.ServerURL = ""
 	}
 	var legacy struct {
 		RecentPeers json.RawMessage `json:"recent_peers"`
@@ -544,6 +549,16 @@ func (c *Client) ensureUIToken() error {
 		log.Printf("save config: %v", err)
 	}
 	return nil
+}
+
+// validServerURL accepts an http or https address with a host and no userinfo.
+// localhost and private addresses stay allowed, including httptest URLs.
+func validServerURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || u.Hostname() == "" || u.User != nil {
+		return false
+	}
+	return u.Scheme == "http" || u.Scheme == "https"
 }
 
 // checkUIAuth allows the request when it presents the local UI token

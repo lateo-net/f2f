@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"f2f/internal/protocol"
-	"f2f/internal/session"
 )
 
 // TestDialPeerEndpointsFallsBackAndAuthenticatesResponder performs a complete
@@ -35,17 +34,7 @@ func TestDialPeerAuthenticatesResponder(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		if _, _, _, err := HandleHandshake(conn, serverID); err != nil {
-			serverErr <- err
-			return
-		}
-		localNonce, remoteNonce, err := session.ExchangeNonces(conn)
-		if err != nil {
-			serverErr <- err
-			return
-		}
-		sendKey, recvKey := session.DeriveSessionKeys(secret, localNonce, remoteNonce, false)
-		sec, err := session.NewSecureConn(conn, sendKey, recvKey)
+		sec, _, _, err := AcceptHandshake(conn, serverID)
 		if err == nil {
 			err = sec.Close()
 		}

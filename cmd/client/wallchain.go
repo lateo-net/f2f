@@ -248,6 +248,10 @@ func (c *Client) sendWallJob(server, cid, secret, prev string, job wallJob) (act
 		if err != nil {
 			return "drop", "", ""
 		}
+		if limit := c.publishedWallRecordLimit(); limit > 0 && len(blob) > limit {
+			log.Printf("wall record too large: %d bytes, server limit %d", len(blob), limit)
+			return "drop", "", ""
+		}
 		b64 := base64.StdEncoding.EncodeToString(blob)
 		payload = protocol.WallAppendPayload(prev, job.Kind, b64)
 		body["prev"] = prev

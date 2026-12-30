@@ -323,6 +323,7 @@ func main() {
 	s.termsHash = termsHash
 	s.reviewReported = cfg.ReviewReported
 	s.filterWords = cfg.FilterWords
+	s.themeModerators = themeModeratorSet(cfg.ThemeModerators)
 	ranges, skipped := protocol.ParsePortRanges(cfg.ClientPorts)
 	for _, entry := range skipped {
 		log.Printf("client ports: ignored %q", entry)
@@ -338,6 +339,7 @@ func main() {
 	if s.maxClients <= 0 {
 		s.maxClients = defaultMaxClients
 	}
+	s.applySizeLimits(cfg)
 	logStartupConfig(cfg, s.modLevel, s.maxClients, s.ollama, termsTooLong)
 	// Metrics run even when no LLM connector is configured. The same loop
 	// asks the connector about auth failures only when that connector exists.
@@ -481,7 +483,16 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	httpServer := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	// ReadTimeout covers a slow upload. WriteTimeout covers an expert
+	// generation (8 minutes) and a peer-events hold. IdleTimeout bounds a
+	// kept-alive connection that is no longer sending.
+	httpServer := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       128 * time.Second,
+		WriteTimeout:      512 * time.Second,
+		IdleTimeout:       128 * time.Second,
+	}
 	_, _, adminCleanup, adminErr := startAdminServer(s, controlPath, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

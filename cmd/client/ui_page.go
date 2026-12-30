@@ -772,6 +772,9 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
 
 // homeJS is the page script.
 const homeJS = `const T = __TEXTS__;
+if (location.search.indexOf('token=') >= 0) {
+  history.replaceState(null, '', location.pathname + location.hash);
+}
 let state = null;
 let explicitTab = (location.hash || '').replace(/^#/, '');
 let tab = 'settings';
@@ -2309,7 +2312,7 @@ function refreshTemplateHistory() {
   if (tipAnchor === el && tipEl && !tipEl.hidden) placeTip(el);
 }
 // refreshTemplateReports shows Signaler on an uploaded theme, and Supprimer
-// only for a moderator when that theme has already been reported.
+// only for a theme moderator when that theme has already been reported.
 // light and dark stay. The server repeats both checks.
 function refreshTemplateReports() {
   var report = document.getElementById('template-report');
@@ -2318,7 +2321,7 @@ function refreshTemplateReports() {
   var id = sel ? sel.value : '';
   var uploaded = !!id && id !== 'light' && id !== 'dark';
   if (report) report.hidden = !uploaded;
-  if (remove) remove.hidden = !(uploaded && state && state.moderator && !!templateReported[id]);
+  if (remove) remove.hidden = !(uploaded && state && state.theme_moderator && !!templateReported[id]);
 }
 function templateFault(text) {
   var msg = String(text || '').trim();
@@ -2364,7 +2367,7 @@ function paintTemplateSelect() {
 }
 async function loadTemplates(force) {
   var url = (state && state.server_url) || '';
-  var mark = url + '|' + (state && state.moderator ? '1' : '0');
+  var mark = url + '|' + (state && state.moderator ? '1' : '0') + '|' + (state && state.theme_moderator ? '1' : '0');
   if (!force && templatesFor === mark) return;
   // The two-second refresh must not start another list read while the first
   // one is still waiting on the server. Each read also asks for theme reports.
@@ -2771,15 +2774,16 @@ function paintReports() {
   var list = document.getElementById('reports-list');
   if (!open || !box || !list) return;
   var mod = !!(state && state.moderator);
-  open.hidden = !mod;
-  if (!mod) reportsOpen = false;
+  var themeMod = !!(state && state.theme_moderator);
+  open.hidden = !(mod || themeMod);
+  if (!(mod || themeMod)) reportsOpen = false;
   box.hidden = !reportsOpen;
   if (!reportsOpen) return;
   list.querySelectorAll('details[open][data-key]').forEach(function (d) {
     reportsUnfolded[d.getAttribute('data-key')] = true;
   });
   var rows = (state && state.reports) || [];
-  var themes = (state && state.moderator && templateThemeReports) || [];
+  var themes = (themeMod && templateThemeReports) || [];
   if (!rows.length && !themes.length) {
     list.textContent = T.reports_empty || '';
     return;

@@ -117,7 +117,7 @@ func finishTestDownload(t *testing.T, c *Client, dir, name string) {
 	c.config.DownloadDir = dir
 	c.config.Communities = []CommunityConfig{{ID: community}}
 	c.downloads = map[string]*Download{
-		peer + "|" + name: {CommunityID: community, Name: name, PeerID: peer, Status: "active", Path: part, Total: 4},
+		peer + "|" + name: {CommunityID: community, Name: name, PeerID: peer, Hash: "3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7", Status: "active", Path: part, Total: 4},
 	}
 	c.peers = map[string][]PeerView{community: {{PeerID: peer}}}
 	c.peerScores = map[string]int64{}

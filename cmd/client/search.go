@@ -1024,6 +1024,16 @@ func (c *Client) handleBinaryDataForSession(from, communityID, name string, offs
 		}
 	}
 	if renameErr == nil {
+		// Length alone does not prove the bytes. Recalculate SHA-256 before
+		// the partial file is published under the user's final name.
+		sum, _, hashErr := files.HashRegular(filepath.Dir(path), filepath.Base(path))
+		if hashErr != nil {
+			renameErr = hashErr
+		} else if dl.Hash == "" || !strings.EqualFold(sum, dl.Hash) {
+			renameErr = errors.New("download hash does not match the offered file")
+		}
+	}
+	if renameErr == nil {
 		renameErr = files.RenameWithin(filepath.Dir(path), filepath.Base(path), finalBase)
 	}
 	if renameErr != nil {

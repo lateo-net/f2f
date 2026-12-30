@@ -32,8 +32,9 @@ func NewClient() (*Client, error) {
 		return nil, err
 	}
 	return &Client{
-		identity:     id,
-		uiInstanceID: hex.EncodeToString(uiInstance[:]),
+		identity:       id,
+		uiInstanceID:   hex.EncodeToString(uiInstance[:]),
+		handshakeSlots: make(chan struct{}, maxPeerHandshakes),
 		config: Config{
 			ServerURL:     "http://localhost:8080",
 			Communities:   []CommunityConfig{},
@@ -251,7 +252,7 @@ func main() {
 	}
 
 	log.Printf("========================================")
-	log.Printf("UI web : %s", uiURL)
+	log.Printf("UI web : http://%s/", localUIAddr)
 	log.Printf("========================================")
 	log.Printf("peer_id=%s", c.identity.ID)
 

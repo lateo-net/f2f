@@ -472,6 +472,11 @@ func (s *Server) handlePeerEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.takePeerEventSlot(cid, peerID, clientIP(r)) {
+		http.Error(w, "too many event polls", http.StatusTooManyRequests)
+		return
+	}
+	defer s.releasePeerEventSlot(cid, peerID, clientIP(r))
 
 	since := int64(0)
 	if rawSince := q.Get("since"); rawSince != "" {
@@ -524,6 +529,54 @@ func (s *Server) handlePeerEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-r.Context().Done():
 			return
+		}
+	}
+}
+
+// maxPeerEventsPerPeer is how many long polls one member may hold in one community.
+const maxPeerEventsPerPeer = 1
+
+// maxPeerEventsPerIP is how many long polls one address may hold at once.
+const maxPeerEventsPerIP = 16
+
+// takePeerEventSlot reserves one concurrent /v1/peer-events hold.
+// One member may hold one poll per community. One address may hold sixteen.
+func (s *Server) takePeerEventSlot(cid, peerID, ip string) bool {
+	if cid == "" || peerID == "" || ip == "" {
+		return false
+	}
+	key := cid + "\x00" + peerID
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.peerEventPeer == nil {
+		s.peerEventPeer = map[string]int{}
+	}
+	if s.peerEventIP == nil {
+		s.peerEventIP = map[string]int{}
+	}
+	if s.peerEventPeer[key] >= maxPeerEventsPerPeer || s.peerEventIP[ip] >= maxPeerEventsPerIP {
+		return false
+	}
+	s.peerEventPeer[key]++
+	s.peerEventIP[ip]++
+	return true
+}
+
+// releasePeerEventSlot frees the hold taken by takePeerEventSlot.
+func (s *Server) releasePeerEventSlot(cid, peerID, ip string) {
+	key := cid + "\x00" + peerID
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.peerEventPeer[key] > 0 {
+		s.peerEventPeer[key]--
+		if s.peerEventPeer[key] == 0 {
+			delete(s.peerEventPeer, key)
+		}
+	}
+	if s.peerEventIP[ip] > 0 {
+		s.peerEventIP[ip]--
+		if s.peerEventIP[ip] == 0 {
+			delete(s.peerEventIP, ip)
 		}
 	}
 }

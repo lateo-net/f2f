@@ -3,6 +3,10 @@
 # Le jeton doit correspondre à proxy_token dans f2f-server-proxy.json.
 
 f2f.example.com {
+    # Metrics, alerts, and blocklist reload stay on the machine itself.
+    @localadmin path /v1/metrics /v1/alert /v1/blocklist/update
+    respond @localadmin 403
+
     reverse_proxy 127.0.0.1:8080 {
         header_up X-Real-IP {remote_host}
         header_up X-F2F-Proxy-Token "REPLACE_WITH_A_LONG_RANDOM_SECRET"

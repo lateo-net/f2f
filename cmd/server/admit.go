@@ -17,13 +17,9 @@ import (
 )
 
 // Generous body caps. They stop one request from allocating without bound.
-// They are intentionally wide: a real wall, relay, or signal still fits.
-// Tests may tighten a value and restore it.
+// They are intentionally wide: a real relay, signal, or presence still fits.
+// Wall and index sizes are administrator settings; see limits.go.
 var (
-	maxWallRequest  int64 = 1 << 20
-	maxWallRecord         = 700 << 10
-	maxWallChain    int64 = 48 << 20
-	maxWallCount          = 4096
 	maxRelayBody    int64 = 2 << 20
 	maxSignalBody   int64 = 256 << 10
 	maxPresenceBody int64 = 16 << 10

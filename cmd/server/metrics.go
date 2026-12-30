@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -223,11 +224,17 @@ func (s *Server) purgeMetrics() {
 	}
 }
 
-// requireLocalAdmin refuses an operational route unless the TCP peer is local.
-// Metrics, alerts, and a blocklist reload are for the administrator on this
-// machine or behind the local proxy. A visitor on the Internet cannot call them.
+// requireLocalAdmin refuses an operational route unless the visitor is local.
+// The TCP peer must be this machine or the local proxy, and the address that
+// clientIP reports must be loopback. Behind the proxy that address is the
+// forwarded visitor, so an Internet client cannot read metrics or reload lists.
 func requireLocalAdmin(w http.ResponseWriter, r *http.Request) bool {
 	if !localProxyPeer(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return false
+	}
+	ip := net.ParseIP(strings.Trim(clientIP(r), "[]"))
+	if ip == nil || !ip.IsLoopback() {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return false
 	}
@@ -261,18 +268,23 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	level, pct, _, _ := s.indexUse()
 	info := map[string]any{
-		"allow_create":     s.allowCreate,
-		"community_items":  !s.communityItemsDisabled,
-		"review_reported":  s.reviewReported,
-		"filter_words":     s.filterWords,
-		"ollama":           s.ollama.Enabled(),
-		"ollama_up":        s.ollama.Up(),
-		"ollama_expert":    s.ollamaExpert != nil && s.ollamaExpert.Enabled(),
-		"terms_sha256":     s.termsHash,
-		"client_ports":     s.clientPorts.Pairs(),
-		"themes_rev":       s.themeCatalogRev(),
-		"peer_events_hold": s.peerEventsHold(),
-		"client_updates":   s.publishedClientUpdates(),
+		"allow_create":          s.allowCreate,
+		"community_items":       !s.communityItemsDisabled,
+		"review_reported":       s.reviewReported,
+		"filter_words":          s.filterWords,
+		"ollama":                s.ollama.Enabled(),
+		"ollama_up":             s.ollama.Up(),
+		"ollama_expert":         s.ollamaExpert != nil && s.ollamaExpert.Enabled(),
+		"terms_sha256":          s.termsHash,
+		"client_ports":          s.clientPorts.Pairs(),
+		"themes_rev":            s.themeCatalogRev(),
+		"peer_events_hold":      s.peerEventsHold(),
+		"client_updates":        s.publishedClientUpdates(),
+		"max_clients":           s.clientLimit(),
+		"max_index_bytes":       s.indexBlobLimit(),
+		"max_wall_record_bytes": s.wallRecordLimit(),
+		"max_wall_chain_bytes":  s.wallChainLimit(),
+		"max_wall_records":      s.wallCountLimit(),
 	}
 	q := r.URL.Query()
 	authFields := []string{"community_id", "peer_id", "timestamp", "signature", "public_key", "community_signature"}

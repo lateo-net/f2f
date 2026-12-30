@@ -24,6 +24,10 @@ const maxIndexPlain = 64 << 20
 // maxIndexFiles is the largest file list accepted from one decrypted index.
 const maxIndexFiles = 1 << 17
 
+// maxGenericPlain is the largest decompressed wall or poll blob this client accepts.
+// A gzip bomb must not expand past this bound.
+const maxGenericPlain = 8 << 20
+
 // EncryptFileIndex encrypts a file list with a key derived from the community secret.
 // The JSON is gzip-compressed before AES-GCM. The server only ever sees the ciphertext.
 func EncryptFileIndex(secret string, metas []files.FileMeta) ([]byte, error) {
@@ -135,8 +139,13 @@ func encryptGeneric(secret string, v interface{}) ([]byte, error) {
 	}
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
-	gz.Write(plain)
-	gz.Close()
+	if _, err := gz.Write(plain); err != nil {
+		_ = gz.Close()
+		return nil, err
+	}
+	if err := gz.Close(); err != nil {
+		return nil, err
+	}
 	return aead.Seal(nonce, nonce, buf.Bytes(), nil), nil
 }
 
@@ -158,11 +167,24 @@ func decryptGeneric(secret string, blob []byte, dest interface{}) error {
 	if err != nil {
 		return err
 	}
-	// try gzip first
-	gz, err := gzip.NewReader(bytes.NewReader(plain))
-	if err == nil {
-		defer gz.Close()
-		plain, _ = io.ReadAll(gz)
+	// try gzip first. An older uncompressed blob is still accepted.
+	if len(plain) >= 2 && plain[0] == 0x1f && plain[1] == 0x8b {
+		gz, gzErr := gzip.NewReader(bytes.NewReader(plain))
+		if gzErr != nil {
+			return gzErr
+		}
+		inflated, readErr := io.ReadAll(io.LimitReader(gz, maxGenericPlain+1))
+		closeErr := gz.Close()
+		if readErr != nil {
+			return readErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if len(inflated) > maxGenericPlain {
+			return errors.New("payload too large")
+		}
+		plain = inflated
 	}
 	return json.Unmarshal(plain, dest)
 }

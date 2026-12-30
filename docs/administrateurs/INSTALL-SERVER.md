@@ -56,8 +56,13 @@ Principaux champs :
 - `ip_whitelist` : plages CIDR IPv4/IPv6 autorisées uniquement ; vide ou absent désactive la restriction
 - `client_ports` : ports pair-à-pair que les clients peuvent annoncer. Vide ou absent : tous les ports autorisés (1025–65535). Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#ports-des-clients)
 - `metrics_interval_minutes` : intervalle des métriques et de la ligne `resources:` du journal. Multiple de 8, défaut 16. `F2F_METRICS_INTERVAL_MINUTES` le surcharge
+- `max_index_kib` : taille d’un index de fichiers chiffré, en Kio. Défaut 32 768, de 1 024 à 65 536
+- `max_wall_record_kib` : taille d’un enregistrement du mur, en Kio. Défaut 768, de 256 à 2 048
+- `max_wall_chain_kib` : taille de la chaîne du mur d’une communauté, en Kio. Défaut 49 152, de 2 048 à 262 144, et au moins un enregistrement
+- `max_wall_records` : nombre d’enregistrements du mur d’une communauté. Multiple de 8, défaut 4 096, de 128 à 16 384. La rafale de lecture du mur suit ce plafond. Une clé absente ou nulle garde le défaut ; une valeur hors plage est journalisée et remplacée par le défaut. Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#index-de-recherche)
 - `client_updates` : politique de mise à jour imposée aux clients. Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#mise-à-jour-des-clients)
 - `server_updates` : source locale des mises à jour du serveur. Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#mise-à-jour-du-serveur)
+- `theme_moderators` : identifiants de pairs autorisés à ignorer ou retirer un thème signalé. Une liste vide refuse ces actions. Créer une communauté ne donne pas ce droit. Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#templates-dinterface)
 
 L’endpoint compatible Ollama n’a pas besoin d’être sur la même machine que f2f-server : il peut être un proxy, un load-balancer ou un service LLM distant. Le serveur appelle l’URL configurée ; les compteurs, la file et les informations GPU proviennent de cet endpoint, pas nécessairement de la machine f2f.
 

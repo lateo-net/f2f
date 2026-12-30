@@ -285,7 +285,7 @@ func TestAppearanceSavesOnChange(t *testing.T) {
 		`id="template-history"`,
 		`id="template-report"`,
 		`id="template-remove"`,
-		`remove.hidden = !(uploaded && state && state.moderator && !!templateReported[id])`,
+		`remove.hidden = !(uploaded && state && state.theme_moderator && !!templateReported[id])`,
 		`data-t="template_history"`,
 		`el.hidden = id === 'light' || id === 'dark' || !id`,
 		`function refreshTemplateHistory`,

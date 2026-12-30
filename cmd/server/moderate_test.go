@@ -10,14 +10,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"f2f/internal/bot"
 	"f2f/internal/protocol"
-	"f2f/internal/storage"
 )
 
 // TestModelSaysNoOnlyOnAWholeWord checks NOTICE and NOT are not refusals, and NON is.
@@ -34,29 +32,21 @@ func TestModelSaysNoOnlyOnAWholeWord(t *testing.T) {
 // The text and the rule stay out of the log. A missing signature is refused.
 // When the model is up, only a whole NO applies the level. A dead model does not publish a guess.
 func TestModerateTextRequiresASignature(t *testing.T) {
-	st, err := storage.Open(filepath.Join(t.TempDir(), "f2f.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	const cid = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	s, cid := wallChainFixture(t)
 	const secret = "règle-secrète-ne-pas-journaliser"
-	if err := st.SetSetting("mod_prompt", secret); err != nil {
+	if err := s.store.SetSetting("mod_prompt", secret); err != nil {
 		t.Fatal(err)
 	}
 	peer, err := protocol.NewPeerIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
+	announcePresence(t, s, cid, peer)
+	s.modLevel = "censor"
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
-	s := &Server{
-		store:    st,
-		modLevel: "censor",
-		lockouts: map[string]*lockout{},
-	}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/tags" {
 			w.Header().Set("Content-Type", "application/json")
@@ -82,7 +72,7 @@ func TestModerateTextRequiresASignature(t *testing.T) {
 		t.Fatal("probe")
 	}
 
-	if rec := postModerate(s, cid, peer, "refus-clair", false); rec.Code != http.StatusUnauthorized {
+	if rec := postModerate(s, cid, peer, "refus-clair", false); rec.Code != http.StatusBadRequest && rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unsigned: %d %s", rec.Code, rec.Body.String())
 	}
 	rec := postModerate(s, cid, peer, "bonjour", true)
@@ -112,21 +102,13 @@ func TestModerateTextRequiresASignature(t *testing.T) {
 
 // TestModerateTextRateLimit checks the burst, then a refusal, without calling a model.
 func TestModerateTextRateLimit(t *testing.T) {
-	st, err := storage.Open(filepath.Join(t.TempDir(), "f2f.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
+	s, cid := wallChainFixture(t)
 	peer, err := protocol.NewPeerIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{
-		store:    st,
-		modLevel: "off",
-		lockouts: map[string]*lockout{},
-	}
-	const cid = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	announcePresence(t, s, cid, peer)
+	s.modLevel = "off"
 	for i := 0; i < 4; i++ {
 		if rec := postModerate(s, cid, peer, "bonjour", true); rec.Code != http.StatusOK {
 			t.Fatalf("burst %d: %d %s", i, rec.Code, rec.Body.String())
@@ -137,9 +119,23 @@ func TestModerateTextRateLimit(t *testing.T) {
 	}
 }
 
+// TestModerateTextRequiresMembership refuses a signed review from a peer who has not joined.
+func TestModerateTextRequiresMembership(t *testing.T) {
+	s, cid := wallChainFixture(t)
+	peer, err := protocol.NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.modLevel = "off"
+	if rec := postModerate(s, cid, peer, "bonjour", true); rec.Code != http.StatusForbidden {
+		t.Fatalf("not a member: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 // postModerate sends one review. signed controls whether the body carries a real signature.
 func postModerate(s *Server, cid string, peer *protocol.PeerIdentity, text string, signed bool) *httptest.ResponseRecorder {
 	ts := time.Now().Unix()
+	payload := protocol.ModeratePurposePayload(text, "post")
 	body := map[string]any{
 		"text":         text,
 		"purpose":      "post",
@@ -149,8 +145,9 @@ func postModerate(s *Server, cid string, peer *protocol.PeerIdentity, text strin
 		"public_key":   base64.StdEncoding.EncodeToString(peer.PublicKey),
 	}
 	if signed {
-		sig := peer.Sign(cid, peer.ID, ts, []byte(protocol.ModeratePurposePayload(text, "post")))
+		sig := peer.Sign(cid, peer.ID, ts, []byte(payload))
 		body["signature"] = base64.StdEncoding.EncodeToString(sig)
+		body["community_signature"] = testCommunityProof(cid, peer, ts, payload)
 	}
 	b, _ := json.Marshal(body)
 	req := httptest.NewRequest(http.MethodPost, "/v1/moderate-text", bytes.NewReader(b))

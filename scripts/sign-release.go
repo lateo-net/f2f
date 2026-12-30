@@ -57,6 +57,7 @@ func main() {
 		"channel": *channel,
 		"commit":  commit,
 		"date":    date,
+		"seq":     time.Now().Unix(),
 		"files":   files,
 	})
 	if err != nil {

@@ -98,6 +98,8 @@ type Client struct {
 	mu       sync.RWMutex
 	identity *protocol.PeerIdentity
 	config   Config
+	// handshakeSlots bounds incoming peer handshakes. A full channel closes the new socket.
+	handshakeSlots chan struct{}
 	// configGeneration changes when the server or community list changes.
 	// Asynchronous requests carry this value so a late response cannot be
 	// published into a later leave/rejoin or server configuration.
@@ -228,6 +230,7 @@ type Client struct {
 	ollamaUp               bool // that endpoint has answered
 	ollamaExpert           bool // server administrator configured an optional expert profile
 	moderator              bool
+	themeModerator         bool // administrator listed this peer in theme_moderators
 	creatorOf              map[string]bool
 	modPolicy              map[string]communityPolicy
 	wallModOnly            map[string]bool     // community -> members cannot publish
@@ -235,6 +238,11 @@ type Client struct {
 	wallBannedPeers        map[string][]string // community -> peers whose posting privilege is revoked
 	wallAuthor             map[string]string   // community -> moderator peer id
 	filterWords            bool                // server default for chat word lists; true until /v1/info says otherwise
+	maxIndexBytes          int64               // published index blob cap; 0 until /v1/info sends one
+	maxWallRecordBytes     int                 // published wall record cap; 0 until /v1/info sends one
+	maxWallChainBytes      int64               // published wall chain cap; 0 until /v1/info sends one
+	maxWallRecords         int                 // published wall record count; 0 until /v1/info sends one
+	maxClients             int                 // published community client cap; 0 until /v1/info sends one
 	wordFilter             map[string]string   // community -> explicit "on" or "off"; absent follows filterWords
 	hookOn                 map[string]bool     // last pull: the server still has a workflow address
 	hookPulling            atomic.Bool

@@ -22,7 +22,7 @@ func TestSyncConfigAddsMissingKeysAndKeepsUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.Wrote || !containsAll(result.Added, "server_updates", "filter_words", "terms", "metrics_interval_minutes") {
+	if !result.Wrote || !containsAll(result.Added, "server_updates", "filter_words", "terms", "metrics_interval_minutes", "max_index_kib", "max_wall_record_kib", "max_wall_chain_kib", "max_wall_records") {
 		t.Fatalf("added %+v", result)
 	}
 	if len(result.Unknown) != 1 || result.Unknown[0] != "legacy_option" {

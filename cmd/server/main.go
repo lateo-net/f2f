@@ -113,7 +113,12 @@ type Server struct {
 	createCount            map[string][]int64
 	maxCreates             int
 	indexBytes             int64
-	maxClients             int // indexes kept per community, one per allowed client
+	maxClients             int   // indexes kept per community, one per allowed client
+	maxIndexBlob           int   // largest encrypted file index, in bytes
+	maxWallRecord          int   // largest decoded wall record, in bytes
+	maxWallChain           int64 // largest stored wall chain, in bytes
+	maxWallCount           int   // wall records kept for one community
+	maxWallRequest         int64 // POST /v1/wall body cap, derived from the record size
 	indexLevel             string
 	indexLevelLog          time.Time
 	powChallenges          map[string]time.Time
@@ -134,6 +139,10 @@ type Server struct {
 	wallFetches            map[string]*wallFetch
 	writeLimiter           map[string]*rate.Limiter // wall, relay, and signal writes; not the index budget
 	wallPeerLimiter        map[string]*rate.Limiter // wall appends per signing key
+	wallReadLimiter        map[string]*rate.Limiter // GET /v1/wall, per address
+	themeModerators        map[string]bool          // peer ids that may ignore or remove a reported theme
+	peerEventPeer          map[string]int           // community|peer -> concurrent /v1/peer-events holds
+	peerEventIP            map[string]int           // address -> concurrent /v1/peer-events holds
 	proxyFront             bool                     // true when a local reverse proxy is the public entry
 	ollamaWatched          atomic.Bool              // true while the periodic availability watcher is active
 	hookMu                 sync.Mutex
@@ -196,6 +205,10 @@ func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, bloc
 		indexReplaceLimiter:    make(map[string]*rate.Limiter),
 		writeLimiter:           make(map[string]*rate.Limiter),
 		wallPeerLimiter:        make(map[string]*rate.Limiter),
+		wallReadLimiter:        make(map[string]*rate.Limiter),
+		themeModerators:        map[string]bool{},
+		peerEventPeer:          map[string]int{},
+		peerEventIP:            map[string]int{},
 		expertBotLimit:         make(map[string]*rate.Limiter),
 		expertBotSlots:         make(chan struct{}, expertBotConcurrency),
 		botGenerationLimit:     make(map[string]*rate.Limiter),

@@ -165,6 +165,11 @@ func TemplateReportsPayload() string {
 	return "template-reports"
 }
 
+// TemplateRolePayload is the signed text for asking whether this peer may moderate themes.
+func TemplateRolePayload() string {
+	return "template-role"
+}
+
 // TemplateUploadPayload is the signed text for sending one theme.
 // id is the theme id, so the signature names the page that was uploaded.
 func TemplateUploadPayload(id string) string {

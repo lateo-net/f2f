@@ -36,11 +36,11 @@ La mise à jour du client suit la politique publiée par le serveur. Si le serve
 ./f2f-client -daemon "amis" "supersecret"
 ```
 
-- UI : http://127.0.0.1:1337/?token=...
-- L’URL complète est affichée dans les logs et écrite dans `f2f-ui.url`
+- UI : http://127.0.0.1:1337/
+- Le journal affiche cette adresse sans jeton. L’URL complète, avec le jeton, est écrite dans `f2f-ui.url`. Après la première visite, la page retire `?token=` de la barre d’adresse.
 - Sous Windows, `-daemon` place le signe `docs/f2f_alt.png` dans la zone de notification. Le clic ouvre un menu ; **Open UI** lance la page locale dans le navigateur. Le journal indique seulement `open UI`, sans le jeton.
-- Sous macOS, une compilation locale avec CGO place ce signe dans la barre de menus, avec le même menu. Les binaires `f2f-client-darwin-amd64` et `f2f-client-darwin-arm64` publiés par les workflows sont compilés sans CGO : `-daemon` tourne alors sans icône, et la page s’ouvre par l’URL des logs ou par `f2f-ui.url`.
-- Sous Linux et FreeBSD, `-daemon` laisse le client tourner sans icône. La page s’ouvre par l’URL des logs ou par `f2f-ui.url`.
+- Sous macOS, une compilation locale avec CGO place ce signe dans la barre de menus, avec le même menu. Les binaires `f2f-client-darwin-amd64` et `f2f-client-darwin-arm64` publiés par les workflows sont compilés sans CGO : `-daemon` tourne alors sans icône, et la page s’ouvre par `f2f-ui.url`.
+- Sous Linux et FreeBSD, `-daemon` laisse le client tourner sans icône. La page s’ouvre par `f2f-ui.url`.
 - Au démarrage, la configuration effective forme un bloc entre deux rangées de `=`. Chaque ligne commence par `[config]` : dossier, serveur, écoute pair-à-pair, identité, langue, apparence, communautés (nom et identifiant court, sans le secret), partages, téléchargements, limites, index, cases de mise à jour. Le secret, la clé privée, le jeton de l’interface et l’image d’avatar n’y figurent pas.
 - Avant d’écouter, le client lit `GET /v1/info`. Le journal note `connected to` ou `disconnected from` suivi de l’adresse du serveur, seulement quand ce lien ou cette adresse change. Le client attend jusqu’à 16 secondes cette réponse, et les autres lectures courtes vers le serveur. Une seule lecture de la liste des thèmes part à la fois. Le client n’ouvre l’attente `GET /v1/peer-events` que si `GET /v1/info` publie `peer_events_hold`. Sinon le battement relit la liste des pairs. Une réponse plus lente marque le serveur comme injoignable. Si le serveur publie `client_ports`, le port pair-à-pair est choisi dans ces plages. Le port `1337` de l’interface locale ne change pas. Si le serveur est injoignable, l’écoute habituelle est conservée, puis le port est corrigé lorsque les plages deviennent connues.
 - Config : `f2f-config.json` dans le dossier de configuration du compte, créé au premier lancement
@@ -54,7 +54,7 @@ La mise à jour du client suit la politique publiée par le serveur. Si le serve
 | macOS | `~/Library/Application Support/f2f/` |
 | Windows | `%AppData%\f2f\` |
 
-Ce dossier contient `f2f-config.json` (communautés, partages, clé du pair), `f2f-ui.url`, `f2f-index.json`, `f2f-update-policy.json`, `walls/` et `templates/`. `f2f-update-policy.json` garde la dernière politique de mise à jour de l’adresse serveur courante. Le dossier `templates/` garde les thèmes déjà récupérés. Un thème déjà présent y est appliqué sans être retéléchargé, et il reste choisissable si le serveur ne répond pas. Au premier lancement, un fichier déjà présent à côté d’un binaire installé, dans le répertoire courant, ou à côté d’un ancien `go run` encore sur le disque, est repris s’il contient au moins une communauté ou un partage. `F2F_CLIENT_DIR` force un autre dossier.
+Ce dossier contient `f2f-config.json` (communautés, partages, clé du pair), `f2f-ui.url`, `f2f-index.json`, `f2f-update-policy.json`, `f2f-update-seq.json`, `walls/` et `templates/`. `f2f-update-seq.json` retient le dernier numéro de manifeste accepté pour chaque canal. `f2f-update-policy.json` garde la dernière politique de mise à jour de l’adresse serveur courante. Le dossier `templates/` garde les thèmes déjà récupérés. Un thème déjà présent y est appliqué sans être retéléchargé, et il reste choisissable si le serveur ne répond pas. Au premier lancement, un fichier déjà présent à côté d’un binaire installé, dans le répertoire courant, ou à côté d’un ancien `go run` encore sur le disque, est repris s’il contient au moins une communauté ou un partage. `F2F_CLIENT_DIR` force un autre dossier.
 
 ## Réseau et pare-feu
 
@@ -136,7 +136,7 @@ Le schéma complet, avec les ports du serveur, est dans [Installation du serveur
 ## Configuration
 
 Dans `f2f-config.json` :
-- `server_url`
+- `server_url` : adresse `http` ou `https` avec un hôte. Un hôte local ou privé reste accepté. Une adresse sans schéma, sans hôte, ou avec un identifiant utilisateur, est refusée, y compris à l’import d’une invitation
 - `communities` (nom + secret)
 - `shared_dirs`
 - `listen_addr` (écoute pair-à-pair ; le client peut le remplacer par un port des plages publiées par le serveur). Le défaut `0.0.0.0:0` ouvre aussi IPv6 lorsque cette famille est disponible, et l’adresse annoncée sur le réseau local préfère IPv4. Une adresse précise reste limitée à cette adresse. `[::]:0` demande explicitement les deux familles

@@ -237,12 +237,14 @@ func (c *Client) fetchClientPorts() {
 	var info struct {
 		ClientPorts    [][]int `json:"client_ports"`
 		PeerEventsHold bool    `json:"peer_events_hold"`
+		serverSizeInfo
 	}
 	if json.Unmarshal(result.body, &info) != nil {
 		return
 	}
 	c.noteClientPorts(info.ClientPorts)
 	c.notePeerEventsHold(info.PeerEventsHold)
+	c.noteServerLimits(info.serverSizeInfo)
 }
 
 // notePeerEventsHold records whether the server keeps a peer-event read open.
@@ -530,6 +532,10 @@ func recoverP2P(where string) {
 	}
 }
 
+// maxPeerHandshakes is how many incoming peer handshakes may run at once.
+// A flood of unfinished sockets is closed instead of starting another goroutine.
+const maxPeerHandshakes = 64
+
 // acceptLoop accepts incoming peer connections and tunes each socket for
 // interactive traffic and dead-link detection.
 func (c *Client) acceptLoop(ln net.Listener) {
@@ -547,7 +553,19 @@ func (c *Client) acceptLoop(ln net.Listener) {
 			return
 		}
 		client.TuneTCP(conn)
-		go c.handleIncoming(conn)
+		if c.handshakeSlots == nil {
+			c.handshakeSlots = make(chan struct{}, maxPeerHandshakes)
+		}
+		select {
+		case c.handshakeSlots <- struct{}{}:
+			go func() {
+				defer func() { <-c.handshakeSlots }()
+				c.handleIncoming(conn)
+			}()
+		default:
+			log.Printf("handshake refused from %s: too many in progress", conn.RemoteAddr())
+			conn.Close()
+		}
 	}
 }
 
@@ -555,11 +573,12 @@ func (c *Client) acceptLoop(ln net.Listener) {
 func (c *Client) handleIncoming(conn net.Conn) {
 	defer recoverP2P("incoming")
 	defer conn.Close()
-	peerID, _, communityID, err := client.HandleHandshake(conn, c.identity)
+	pending, err := client.BeginHandshake(conn, c.identity)
 	if err != nil {
 		log.Printf("handshake failed from %s: %v", conn.RemoteAddr(), err)
 		return
 	}
+	peerID, communityID := pending.PeerID, pending.CommunityID
 
 	// Capture the community configuration used for the handshake. The nonce
 	// exchange can outlive a leave/rejoin, so the final install must recheck
@@ -581,7 +600,6 @@ func (c *Client) handleIncoming(conn net.Conn) {
 		log.Printf("rejected peer %s: unknown community %s", shortID(peerID), shortID(communityID))
 		return
 	}
-	secret := comm.Secret
 	c.mu.RLock()
 	_, alreadyConnected := c.conns[peerID]
 	// This handshake would create a new session. Require a fresh full
@@ -613,13 +631,13 @@ func (c *Client) handleIncoming(conn net.Conn) {
 		return
 	}
 
-	// Nonce exchange + secure wrap
-	localNonce, remoteNonce, err := session.ExchangeNonces(conn)
+	// The challenge and the session keys follow admission, so a refused peer
+	// never receives the responder challenge.
+	sendKey, recvKey, err := pending.Finish(conn)
 	if err != nil {
-		log.Printf("nonce exchange failed: %v", err)
+		log.Printf("handshake finish failed: %v", err)
 		return
 	}
-	sendKey, recvKey := session.DeriveSessionKeys(secret, localNonce, remoteNonce, false)
 	sec, err := session.NewSecureConn(conn, sendKey, recvKey)
 	if err != nil {
 		log.Printf("secure conn: %v", err)

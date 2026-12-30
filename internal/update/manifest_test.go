@@ -16,6 +16,7 @@ func TestManifestSignatureAndChannel(t *testing.T) {
 		Channel: ChannelStable,
 		Commit:  "e666e18abcd",
 		Date:    "2026-12-28",
+		Seq:     1,
 		Files: map[string]File{
 			"f2f-client-linux-amd64": {SHA256: FileDigest([]byte("client")), Size: 6},
 		},
@@ -49,6 +50,7 @@ func TestManifestAcceptsClientUpToCap(t *testing.T) {
 		Channel: ChannelUnstable,
 		Commit:  "97ca4900",
 		Date:    "2026-12-29",
+		Seq:     1,
 		Files: map[string]File{
 			"f2f-client-linux-amd64": {SHA256: FileDigest([]byte("client")), Size: MaxBinaryBytes},
 		},
@@ -63,6 +65,7 @@ func TestManifestAcceptsClientUpToCap(t *testing.T) {
 		Channel: ChannelUnstable,
 		Commit:  "97ca4900",
 		Date:    "2026-12-29",
+		Seq:     1,
 		Files: map[string]File{
 			"f2f-client-linux-amd64": {SHA256: FileDigest([]byte("client")), Size: MaxBinaryBytes + 1},
 		},
@@ -100,6 +103,23 @@ func TestServerFileNames(t *testing.T) {
 	}
 }
 
+func TestManifestRequiresSeq(t *testing.T) {
+	body, err := json.Marshal(Manifest{
+		Channel: ChannelUnstable,
+		Commit:  "97ca4900",
+		Date:    "2026-12-29",
+		Files: map[string]File{
+			"f2f-client-linux-amd64": {SHA256: FileDigest([]byte("client")), Size: 6},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseManifest(body, ChannelUnstable); err == nil {
+		t.Fatal("manifest without seq accepted")
+	}
+}
+
 func TestManifestAcceptsLinuxServers(t *testing.T) {
 	files := map[string]File{
 		"f2f-client-linux-amd64": {SHA256: FileDigest([]byte("client")), Size: 6},
@@ -110,6 +130,7 @@ func TestManifestAcceptsLinuxServers(t *testing.T) {
 		Channel: ChannelUnstable,
 		Commit:  "97ca4900",
 		Date:    "2026-12-29",
+		Seq:     1,
 		Files:   files,
 	})
 	if err != nil {

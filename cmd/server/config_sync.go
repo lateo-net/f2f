@@ -207,6 +207,10 @@ func configFileDefaults(lan bool) *orderedObject {
 	obj.set("mod_prompt", cfg.ModPrompt)
 	obj.set("index_ttl_hours", cfg.IndexTTLHours)
 	obj.set("max_clients", cfg.MaxClients)
+	obj.set("max_index_kib", cfg.MaxIndexKiB)
+	obj.set("max_wall_record_kib", cfg.MaxWallRecordKiB)
+	obj.set("max_wall_chain_kib", cfg.MaxWallChainKiB)
+	obj.set("max_wall_records", cfg.MaxWallRecords)
 	obj.set("metrics_interval_minutes", cfg.MetricsIntervalMinutes)
 	obj.set("allow_create", cfg.AllowCreate)
 	obj.set("community_items", cfg.CommunityItems)
@@ -223,6 +227,7 @@ func configFileDefaults(lan bool) *orderedObject {
 	obj.setRaw("blocklists", []byte("[]"))
 	obj.setRaw("ip_whitelist", []byte("[]"))
 	obj.setRaw("client_ports", []byte("[]"))
+	obj.setRaw("theme_moderators", []byte("[]"))
 	obj.setRaw("client_updates", mustCompact(clientUpdateDefaults(lan)))
 	obj.setRaw("server_updates", mustCompact(serverUpdateDefaults(lan)))
 	return obj

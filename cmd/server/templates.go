@@ -27,6 +27,10 @@ const (
 	// templateWriteBurst covers the five pictures and one archive in a normal
 	// template upload, plus a small retry margin.
 	templateWriteBurst = 8
+	// maxUploadedThemes caps the catalog of uploaded themes. Built-in light and
+	// dark are stored too and do not count against this cap. A re-upload of an
+	// existing id is still accepted when the catalog is full.
+	maxUploadedThemes = 256
 )
 
 // allowTemplateWrite limits template archive uploads and image checks by
@@ -105,6 +109,10 @@ func (s *Server) ensureBuiltinTemplates() {
 func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		themeModerator, signed, ok := s.themeRoleFromList(w, r)
+		if !ok {
+			return
+		}
 		list, err := s.store.ListTemplates()
 		if err != nil {
 			http.Error(w, "db error", http.StatusInternalServerError)
@@ -126,12 +134,18 @@ func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
 		if reported == nil {
 			reported = []string{}
 		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
+		out := map[string]any{
 			"templates": templates.Merge(list),
 			"history":   history,
 			"reported":  reported,
-		})
+		}
+		// A signed list tells this peer whether the administrator named them.
+		// An anonymous list stays public and does not include that flag.
+		if signed {
+			out["theme_moderator"] = themeModerator
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(out)
 	case http.MethodPost:
 		if !s.allowTemplateWrite(clientIP(r)) {
 			http.Error(w, "slow down", http.StatusTooManyRequests)
@@ -165,11 +179,13 @@ func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id := templates.ID(req.Name, cleanHTML)
-		// A signature names the peer who uploaded this page. A missing signature
-		// still saves the theme, with no user. A bad one is refused before the save,
-		// so a label in author cannot be stored as that user.
+		// A signature names the peer who uploaded this page. An unsigned upload
+		// is refused, so a label in author cannot be stored as that user.
 		uploader, ok := s.signedTemplateUploader(w, r, id, req.PeerID, req.Signature, req.PublicKey, req.Timestamp)
 		if !ok {
+			return
+		}
+		if !s.themeCatalogHasRoom(w, id) {
 			return
 		}
 		// The row, uploader, preview invalidation, and history entry are one
@@ -242,7 +258,7 @@ func (s *Server) handleTemplateDrop(w http.ResponseWriter, r *http.Request) {
 	}
 	// Duplicate cleanup is not an anonymous upload. The signature covers the
 	// exact ordered ID list, so a captured request cannot be repurposed for
-	// another set of deletions. Unsigned template uploads remain supported.
+	// another set of deletions. Theme uploads require the same kind of signature.
 	pub, sig, keyOK := parsePeerKey(req.PublicKey, req.Signature)
 	payload := "template-drop|" + strings.Join(req.Drop, ",")
 	if !keyOK || !signedPeer(pub, protocol.TemplateScope, req.PeerID, req.Timestamp, []byte(payload), sig) {

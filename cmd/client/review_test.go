@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"f2f/internal/i18n"
+	"f2f/internal/protocol"
 )
 
 // TestIncomingChatMasksInsult checks the room stores the mask, and a file offer keeps its name.
@@ -83,18 +84,31 @@ func TestWallReviewWhenTheModelIsUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const cid = "community-1"
-	c.config.Communities = []CommunityConfig{{ID: cid, Name: "community"}}
+	const secret = "review-test-secret-with-24ch"
+	cid := protocol.CommunityID("community", secret)
+	c.config.Communities = []CommunityConfig{{ID: cid, Name: "community", Secret: secret}}
+	if c.identity == nil {
+		id, err := protocol.NewPeerIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.identity = id
+	}
 	var calls int
 	var saw string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/moderate-text" {
+			http.NotFound(w, r)
+			return
+		}
 		calls++
 		var req struct {
-			Text      string `json:"text"`
-			Signature string `json:"signature"`
+			Text               string `json:"text"`
+			Signature          string `json:"signature"`
+			CommunitySignature string `json:"community_signature"`
 		}
 		json.NewDecoder(r.Body).Decode(&req)
-		if req.Signature == "" || strings.Contains(req.Text, "[[img:") {
+		if req.Signature == "" || req.CommunitySignature == "" || strings.Contains(req.Text, "[[img:") {
 			http.Error(w, "bad", http.StatusBadRequest)
 			return
 		}

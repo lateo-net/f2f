@@ -61,6 +61,7 @@ func TestPartialPathsDoNotAliasCompletedNames(t *testing.T) {
 		t.Fatalf("partial path aliases completed name: %+v", row)
 	}
 	row.Status = "active"
+	row.Hash = "bdd1e524e5c90bee91a4f1ac4a087ca0012e36235ab24b5136d2a6388e7ad58b"
 	c.handleBinaryData(peer, community, "foo", 0, []byte("new!"), true)
 	gotOld, err := os.ReadFile(filepath.Join(dir, "foo.part"))
 	if err != nil || string(gotOld) != string(old) {
@@ -261,6 +262,7 @@ func TestCompletedDownloadKeepsAnExistingDestination(t *testing.T) {
 	}
 	row := c.downloads[peer+"|foo"]
 	row.Status = "active"
+	row.Hash = "bdd1e524e5c90bee91a4f1ac4a087ca0012e36235ab24b5136d2a6388e7ad58b"
 	c.handleBinaryData(peer, community, "foo", 0, []byte("new!"), true)
 	if row.Status != "done" {
 		t.Fatalf("download did not finish beside the existing file: %+v", row)

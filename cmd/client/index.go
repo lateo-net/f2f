@@ -1279,6 +1279,10 @@ func (c *Client) postIndexWithResult(server string, comm CommunityConfig, comms 
 	if !current {
 		return
 	}
+	if limit := c.publishedIndexLimit(); limit > 0 && int64(len(blob)) > limit {
+		log.Printf("index too large: %d bytes, server limit %d community=%s", len(blob), limit, shortID(cid))
+		return
+	}
 	ts := time.Now().Unix()
 	b64 := base64.StdEncoding.EncodeToString(blob)
 	sig := c.identity.Sign(cid, c.identity.ID, ts, []byte(b64))

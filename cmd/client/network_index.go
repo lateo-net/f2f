@@ -245,7 +245,7 @@ func (c *Client) refreshNetworkIndexesForConfig(query, kind string, generation u
 		if !configCurrent {
 			return
 		}
-		blobs, err := client.FetchFileIndex(server, comm.ID, id, comm.Secret)
+		blobs, err := client.FetchFileIndex(server, comm.ID, id, comm.Secret, c.indexDownloadLimit())
 		if err != nil {
 			log.Printf("index fetch %s: %v", shortID(comm.ID), err)
 			c.mu.Lock()

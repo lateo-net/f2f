@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -44,7 +45,7 @@ func runServerUpdate(args []string, configPath string) error {
 	}
 	switch args[0] {
 	case "check":
-		return checkServerUpdate(policy)
+		return checkServerUpdate(policy, controlPath)
 	case "apply":
 		return applyServerUpdate(policy, controlPath, configPath)
 	case "rollback":
@@ -64,7 +65,7 @@ func serverControlPath(configPath string, cfg Config) (string, error) {
 }
 
 // checkServerUpdate reads the signed manifest and compares its commit.
-func checkServerUpdate(policy update.Policy) error {
+func checkServerUpdate(policy update.Policy, controlPath string) error {
 	if _, err := update.ServerFile(runtime.GOOS, runtime.GOARCH); err != nil {
 		return err
 	}
@@ -78,6 +79,12 @@ func checkServerUpdate(policy update.Policy) error {
 	defer cancel()
 	manifest, err := fetchUpdateManifest(ctx, policy)
 	if err != nil {
+		return err
+	}
+	if err := acceptServerManifestSeq(controlPath, policy.Channel, manifest.Seq); err != nil {
+		return err
+	}
+	if err := saveServerManifestSeq(controlPath, policy.Channel, manifest.Seq); err != nil {
 		return err
 	}
 	if serverCommitCurrent(manifest.Commit) {
@@ -115,6 +122,9 @@ func applyServerUpdate(policy update.Policy, controlPath, configPath string) err
 	if err != nil {
 		return err
 	}
+	if err := acceptServerManifestSeq(controlPath, policy.Channel, manifest.Seq); err != nil {
+		return err
+	}
 	if serverCommitCurrent(manifest.Commit) {
 		fmt.Printf("déjà à jour\n%s %s\n", manifest.Commit, manifest.Date)
 		return nil
@@ -125,6 +135,9 @@ func applyServerUpdate(policy update.Policy, controlPath, configPath string) err
 	}
 	if err := replaceServerBinary(exe, body); err != nil {
 		return err
+	}
+	if err := saveServerManifestSeq(controlPath, policy.Channel, manifest.Seq); err != nil {
+		fmt.Printf("séquence de mise à jour non enregistrée : %v\n", err)
 	}
 	fmt.Println("binaire mis à jour. Sauvegarde la base, puis redémarre le serveur.")
 	if err := syncInstalledConfig(exe, configPath); err != nil {
@@ -161,6 +174,54 @@ func rollbackServerUpdate(controlPath string) error {
 	}
 	fmt.Println("binaire précédent restauré. Restaure la sauvegarde de la base si le schéma a changé, puis redémarre le serveur.")
 	return nil
+}
+
+// serverSeqPath is the last accepted manifest sequence, beside the control file.
+func serverSeqPath(controlPath string) string {
+	return controlPath + ".update-seq"
+}
+
+// acceptServerManifestSeq refuses a signed manifest older than the last accepted one.
+func acceptServerManifestSeq(controlPath, channel string, seq int64) error {
+	if seq <= 0 {
+		return errors.New("séquence du manifeste refusée")
+	}
+	if seq < loadServerManifestSeq(controlPath, channel) {
+		return errors.New("manifeste trop ancien")
+	}
+	return nil
+}
+
+// loadServerManifestSeq returns the last accepted sequence for channel, or 0.
+func loadServerManifestSeq(controlPath, channel string) int64 {
+	b, err := os.ReadFile(serverSeqPath(controlPath))
+	if err != nil {
+		return 0
+	}
+	var stored map[string]int64
+	if json.Unmarshal(b, &stored) != nil {
+		return 0
+	}
+	return stored[channel]
+}
+
+// saveServerManifestSeq records the accepted sequence for channel.
+func saveServerManifestSeq(controlPath, channel string, seq int64) error {
+	stored := map[string]int64{}
+	if b, err := os.ReadFile(serverSeqPath(controlPath)); err == nil {
+		_ = json.Unmarshal(b, &stored)
+	}
+	if stored == nil {
+		stored = map[string]int64{}
+	}
+	if seq > stored[channel] {
+		stored[channel] = seq
+	}
+	b, err := json.Marshal(stored)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(serverSeqPath(controlPath), b, 0600)
 }
 
 // serverCommitCurrent reports whether this process already carries the published commit.

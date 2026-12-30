@@ -92,6 +92,43 @@ func writeBotAdmissionError(w http.ResponseWriter, err error) bool {
 	return true
 }
 
+// botSlotChan returns the shared standard-generation cap.
+// Tests that build a Server without NewServer get a lazy channel of two places.
+func (s *Server) botSlotChan() chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.botSlots == nil {
+		s.botSlots = make(chan struct{}, 2)
+	}
+	return s.botSlots
+}
+
+// takeBotSlot waits up to 30 seconds for one standard-generation place.
+// A full cap answers 429. The caller must call releaseBotSlot after the model returns.
+func (s *Server) takeBotSlot(w http.ResponseWriter, r *http.Request) bool {
+	slots := s.botSlotChan()
+	timer := time.NewTimer(30 * time.Second)
+	defer timer.Stop()
+	select {
+	case slots <- struct{}{}:
+		return true
+	case <-timer.C:
+		http.Error(w, "bot busy; retry shortly", http.StatusTooManyRequests)
+		return false
+	case <-r.Context().Done():
+		return false
+	}
+}
+
+// releaseBotSlot frees one standard-generation place taken by takeBotSlot.
+func (s *Server) releaseBotSlot() {
+	slots := s.botSlotChan()
+	select {
+	case <-slots:
+	default:
+	}
+}
+
 // handleBot answers one signed assistant request.
 func (s *Server) handleBot(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -174,12 +211,7 @@ func (s *Server) handleBot(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "bot rate limit; retry in a few seconds", http.StatusTooManyRequests)
 			return
 		}
-		s.mu.Lock()
-		if s.botSlots == nil {
-			s.botSlots = make(chan struct{}, 2)
-		}
-		slots := s.botSlots
-		s.mu.Unlock()
+		slots := s.botSlotChan()
 		timer := time.NewTimer(30 * time.Second)
 		defer timer.Stop()
 		select {

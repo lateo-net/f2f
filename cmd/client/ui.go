@@ -61,6 +61,7 @@ func (c *Client) probeServer() {
 				PeerEventsHold bool            `json:"peer_events_hold"`
 				CommunityItems *bool           `json:"community_items"`
 				ClientUpdates  json.RawMessage `json:"client_updates"`
+				serverSizeInfo
 			}
 			decodeErr := json.Unmarshal(infoResult.body, &info)
 			review = info.ReviewReported
@@ -85,6 +86,7 @@ func (c *Client) probeServer() {
 				c.noteThemeRevForConfig(info.ThemesRev, raw, themeGeneration)
 				c.notePeerEventsHold(info.PeerEventsHold)
 				c.noteUpdatePolicy(raw, info.ClientUpdates)
+				c.noteServerLimits(info.serverSizeInfo)
 			}
 			latency = time.Since(started)
 			c.noteTerms(raw, info.TermsSHA256)
@@ -509,6 +511,7 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"profile_rev":             c.profileRev,
 		"bot_avatar":              defaultAvatar(),
 		"moderator":               c.moderator,
+		"theme_moderator":         c.themeModerator,
 		"ollama":                  c.ollamaOn,
 		"ollama_up":               c.ollamaUp,
 		"ollama_expert":           c.ollamaExpert,
@@ -645,12 +648,16 @@ func (c *Client) handleSetServer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "adresse manquante", http.StatusBadRequest)
 		return
 	}
+	server := strings.TrimRight(strings.TrimSpace(req.URL), "/")
+	if !validServerURL(server) {
+		http.Error(w, "adresse serveur refusée", http.StatusBadRequest)
+		return
+	}
 	c.serverConfigMu.Lock()
 	defer c.serverConfigMu.Unlock()
 	c.templateServerMu.Lock()
 	defer c.templateServerMu.Unlock()
 	c.mu.Lock()
-	server := strings.TrimRight(strings.TrimSpace(req.URL), "/")
 	changed := c.config.ServerURL != server
 	if changed {
 		c.config.ServerURL = server

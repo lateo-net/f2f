@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -249,28 +250,38 @@ func (s *Server) handleModerateText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Text        string `json:"text"`
-		Purpose     string `json:"purpose"`
-		CommunityID string `json:"community_id"`
-		PeerID      string `json:"peer_id"`
-		Timestamp   int64  `json:"timestamp"`
-		Signature   string `json:"signature"`
-		PublicKey   string `json:"public_key"`
+		Text               string `json:"text"`
+		Purpose            string `json:"purpose"`
+		CommunityID        string `json:"community_id"`
+		PeerID             string `json:"peer_id"`
+		Timestamp          int64  `json:"timestamp"`
+		Signature          string `json:"signature"`
+		PublicKey          string `json:"public_key"`
+		CommunitySignature string `json:"community_signature"`
 	}
 	if json.Unmarshal(body, &req) != nil || !validModerateText(req.Text) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	cid := req.CommunityID
-	if len(cid) >= 8 && !s.checkAuthAllowed(w, r, cid) {
-		return
-	}
 	if req.Purpose != "post" && req.Purpose != "report" {
 		http.Error(w, "bad purpose", http.StatusBadRequest)
 		return
 	}
-	if !verifyModSignature(cid, req.PeerID, req.PublicKey, req.Signature, req.Timestamp, protocol.ModeratePurposePayload(req.Text, req.Purpose)) {
-		s.denyMod(w, r, cid)
+	pub, sig, ok := parsePeerKey(req.PublicKey, req.Signature)
+	if !ok {
+		http.Error(w, "bad public key or signature", http.StatusBadRequest)
+		return
+	}
+	communitySig, err := base64.StdEncoding.DecodeString(req.CommunitySignature)
+	if err != nil {
+		http.Error(w, "bad community signature", http.StatusBadRequest)
+		return
+	}
+	payload := protocol.ModeratePurposePayload(req.Text, req.Purpose)
+	// Membership is required before the model runs. The community proof binds
+	// the same text hash as the peer signature.
+	if _, ok := s.authorizeCommunityRead(w, r, cid, req.PeerID, req.Timestamp, []byte(payload), sig, communitySig, pub); !ok {
 		return
 	}
 	if !s.allowModerate(clientIP(r)) {
@@ -307,7 +318,11 @@ func (s *Server) handleModerateText(w http.ResponseWriter, r *http.Request) {
 		// The rule stays the administrator's. The tail only fixes polarity:
 		// a small model otherwise answers NO for an ordinary announcement.
 		prompt := policyPrompt + "\n\n" + moderateVerdictTail + "\nMessage: " + req.Text
+		if !s.takeBotSlot(w, r) {
+			return
+		}
 		reply, err := s.ollama.GenerateShort(prompt)
+		s.releaseBotSlot()
 		if err != nil {
 			action = "unavailable"
 			break

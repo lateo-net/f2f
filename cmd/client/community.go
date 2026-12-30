@@ -1035,6 +1035,10 @@ func (c *Client) handleImportInvite(w http.ResponseWriter, r *http.Request) {
 	if server == "" {
 		server = c.config.ServerURL
 	}
+	if server != "" && !validServerURL(server) {
+		http.Error(w, "adresse serveur refusée", http.StatusBadRequest)
+		return
+	}
 	endpoint := advertisedListenAddr(c.config.ListenAddr)
 	publicEndpoint := c.config.PublicEndpoint
 	nickname := c.config.Nickname

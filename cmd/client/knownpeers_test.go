@@ -221,7 +221,6 @@ func TestAutoConnectRetriesAfterBackoff(t *testing.T) {
 	}
 	defer ln.Close()
 
-	secret := c.config.Communities[0].Secret
 	c.config.ServerURL = "http://127.0.0.1:1"
 	c.peers[communityID] = []PeerView{{PeerID: remote.ID, Endpoint: ln.Addr().String()}}
 	c.peerListOK[communityID] = true
@@ -248,17 +247,7 @@ func TestAutoConnectRetriesAfterBackoff(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		if _, _, _, err := clientapi.HandleHandshake(conn, remote); err != nil {
-			handshaken <- err
-			return
-		}
-		localNonce, remoteNonce, err := session.ExchangeNonces(conn)
-		if err != nil {
-			handshaken <- err
-			return
-		}
-		sendKey, recvKey := session.DeriveSessionKeys(secret, localNonce, remoteNonce, false)
-		sec, err := session.NewSecureConn(conn, sendKey, recvKey)
+		sec, _, _, err := clientapi.AcceptHandshake(conn, remote)
 		if err != nil {
 			handshaken <- err
 			return

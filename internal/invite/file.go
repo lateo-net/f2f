@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
+	"strings"
 )
 
 // File is a portable invitation that can be sent to a friend.
@@ -38,7 +40,20 @@ func (f *File) Validate() error {
 	if f.Checksum != expected {
 		return fmt.Errorf("invite file corrupted or tampered")
 	}
+	if strings.TrimSpace(f.Server) != "" && !validInviteServer(f.Server) {
+		return fmt.Errorf("invite server refused")
+	}
 	return nil
+}
+
+// validInviteServer accepts an http or https address with a host and no userinfo.
+// A LAN or loopback host stays allowed. An empty server is checked by the caller.
+func validInviteServer(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || u.Hostname() == "" || u.User != nil {
+		return false
+	}
+	return u.Scheme == "http" || u.Scheme == "https"
 }
 
 func Save(path string, f *File) error {

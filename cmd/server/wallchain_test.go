@@ -302,9 +302,7 @@ func TestWallChainRejectsOversizeAndBan(t *testing.T) {
 		t.Fatal(err)
 	}
 	announcePresence(t, s, cid, id)
-	prev := maxWallRecord
-	maxWallRecord = 4
-	t.Cleanup(func() { maxWallRecord = prev })
+	s.maxWallRecord = 4
 	if rec := postChain(s, cid, id, "msg", "", []byte("too-big")); rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversize: %d %s", rec.Code, rec.Body.String())
 	}

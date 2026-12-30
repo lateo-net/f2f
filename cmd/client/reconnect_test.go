@@ -38,15 +38,7 @@ func serveDirectPeer(t *testing.T, ln net.Listener, remote *protocol.PeerIdentit
 			accepts.Add(1)
 			go func() {
 				defer conn.Close()
-				if _, _, _, err := clientapi.HandleHandshake(conn, remote); err != nil {
-					return
-				}
-				localNonce, remoteNonce, err := session.ExchangeNonces(conn)
-				if err != nil {
-					return
-				}
-				sendKey, recvKey := session.DeriveSessionKeys(secret, localNonce, remoteNonce, false)
-				sec, err := session.NewSecureConn(conn, sendKey, recvKey)
+				sec, _, _, err := clientapi.AcceptHandshake(conn, remote)
 				if err != nil {
 					return
 				}

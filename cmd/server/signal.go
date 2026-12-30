@@ -186,6 +186,21 @@ func (s *Server) handleSignal(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, reason, status)
 			return
 		}
+		// A captured poll stays valid during the signature window. Remember
+		// the signature before clearing the inbox, so a replay cannot drain
+		// messages that arrived after the first read.
+		replayKey := "signal-poll\x00" + peerID + "\x00" + strconv.FormatInt(ts, 10) + "\x00" + q.Get("signature")
+		duplicate, accepted := relayReplayDuplicate(c, replayKey, time.Now())
+		if !accepted {
+			c.mu.Unlock()
+			http.Error(w, "signal replay cache is full", http.StatusTooManyRequests)
+			return
+		}
+		if duplicate {
+			c.mu.Unlock()
+			http.Error(w, "invalid signature", http.StatusUnauthorized)
+			return
+		}
 		msgs := c.signals[peerID]
 		c.signals[peerID] = nil
 		c.mu.Unlock()

@@ -31,7 +31,12 @@ var fileIndexClient = &http.Client{
 // The map key is the peer id and the value is the ciphertext. The search
 // text is not sent: the server only stores opaque blobs. Both signatures
 // cover GET /v1/index, and the community secret stays in this process.
-func FetchFileIndex(serverURL, communityID string, id *protocol.PeerIdentity, communitySecret string) (map[string][]byte, error) {
+// bodyLimit is the largest response this call will buffer. Zero keeps the
+// previous 64 MiB cap, which is what an older server still implies.
+func FetchFileIndex(serverURL, communityID string, id *protocol.PeerIdentity, communitySecret string, bodyLimit int64) (map[string][]byte, error) {
+	if bodyLimit <= 0 {
+		bodyLimit = maxFileIndexBody
+	}
 	st, err := SignStampWithCommunity(communityID, "GET /v1/index", id, communitySecret)
 	if err != nil {
 		return nil, err
@@ -54,11 +59,11 @@ func FetchFileIndex(serverURL, communityID string, id *protocol.PeerIdentity, co
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxFileIndexBody+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, bodyLimit+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(body) > maxFileIndexBody {
+	if int64(len(body)) > bodyLimit {
 		return nil, fmt.Errorf("index too large")
 	}
 	if resp.StatusCode != http.StatusOK {
