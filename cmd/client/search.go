@@ -395,7 +395,7 @@ func (c *Client) startMultiDownloadHash(communityID, name, hash string, total in
 	for _, row := range rows {
 		logFileNote(
 			fmt.Sprintf("multi-source queued: %s [%d-%d] from %s", name, row.offset, row.end, shortID(row.peerID)),
-			fmt.Sprintf("Réception de fichier depuis %s", shortID(row.peerID)),
+			fmt.Sprintf("file receive from %s", shortID(row.peerID)),
 		)
 	}
 	return true
@@ -1154,7 +1154,7 @@ func (c *Client) reassignStalled() {
 		})
 		logFileNote(
 			fmt.Sprintf("reassigned %s [%d..] from %s → %s", dl.Name, remainingStart, shortID(old), shortID(newPeer)),
-			fmt.Sprintf("Réception de fichier depuis %s", shortID(newPeer)),
+			fmt.Sprintf("file receive from %s", shortID(newPeer)),
 		)
 	}
 	c.mu.Unlock()

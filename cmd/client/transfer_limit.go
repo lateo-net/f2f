@@ -702,7 +702,7 @@ func (c *Client) sendDownloadGET(job downloadJob) {
 	c.mu.Unlock()
 	fail := func(why error) {
 		if why != nil {
-			logFileNote(fmt.Sprintf("download %s: %v", job.name, why), fmt.Sprintf("Réception de fichier depuis %s: %v", shortID(job.peer), why))
+			logFileNote(fmt.Sprintf("download %s: %v", job.name, why), fmt.Sprintf("file receive from %s: %v", shortID(job.peer), why))
 		}
 		c.downloadWriteMu.Lock()
 		c.mu.Lock()

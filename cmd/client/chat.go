@@ -168,18 +168,28 @@ func (c *Client) storeChatLocked(from, communityID, text string, pm bool) {
 	}
 }
 
-// logChatMessage writes one accepted chat message. Without debug, the line
-// names the sender and omits the message text. Debug keeps a short excerpt.
-func (c *Client) logChatMessage(from, communityID, text string, pm bool) {
-	if !debugLogging {
-		log.Printf("Message reçu de %s [%s]", shortID(from), shortID(communityID))
-		return
-	}
+// logChatMessage writes one chat line. sent selects "to" for a local send and
+// "from" for a received message. A salon send names the community, not each
+// recipient. Without debug, the message text is omitted. Debug keeps a short excerpt.
+func (c *Client) logChatMessage(peerID, communityID, text string, pm, sent bool) {
+	kind := "broadcast message"
 	if pm {
-		log.Printf("pm from %s [%s]: %s", shortID(from), shortID(communityID), briefText(text))
-		return
+		kind = "private message"
 	}
-	log.Printf("live from %s [%s]: %s", shortID(from), shortID(communityID), briefText(text))
+	dir := "from"
+	if sent {
+		dir = "to"
+	}
+	line := kind + " " + dir
+	if sent && !pm {
+		line += " [" + shortID(communityID) + "]"
+	} else {
+		line += " " + shortID(peerID) + " [" + shortID(communityID) + "]"
+	}
+	if debugLogging {
+		line += ": " + briefText(text)
+	}
+	log.Print(line)
 }
 
 // handleChat stores an incoming room message or private message. Admission is
@@ -204,7 +214,7 @@ func (c *Client) handleChatForSession(from, communityID string, raw []byte, sec 
 	}
 	c.storeChatLocked(from, communityID, text, pm)
 	c.mu.Unlock()
-	c.logChatMessage(from, communityID, text, pm)
+	c.logChatMessage(from, communityID, text, pm, false)
 	return true
 }
 
@@ -283,6 +293,7 @@ func (c *Client) broadcastChat(communityID, text string) error {
 	for _, peer := range recipients {
 		c.sendPendingChatToPeer(peer)
 	}
+	c.logChatMessage("", communityID, text, false, true)
 	return nil
 }
 
@@ -325,6 +336,7 @@ func (c *Client) sendPM(communityID, peerID, text string) error {
 		log.Printf("save pending chat messages: %v", err)
 	}
 	c.sendPendingChatToPeer(peerID)
+	c.logChatMessage(peerID, comm.ID, text, true, true)
 	return nil
 }
 

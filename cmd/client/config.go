@@ -101,7 +101,7 @@ func (c *Client) loadConfig() error {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			log.Printf("pas encore de configuration, elle sera créée dans %s", path)
+			log.Printf("no configuration yet, it will be created in %s", path)
 		}
 		return err
 	}
@@ -110,7 +110,7 @@ func (c *Client) loadConfig() error {
 		return err
 	}
 	if cfg.ServerURL != "" && !validServerURL(cfg.ServerURL) {
-		log.Printf("adresse serveur refusée")
+		log.Printf("server address refused")
 		cfg.ServerURL = ""
 	}
 	var legacy struct {
@@ -157,9 +157,9 @@ func (c *Client) loadConfig() error {
 	if cfg.PrivateKey != "" {
 		raw, decErr := hex.DecodeString(cfg.PrivateKey)
 		if decErr != nil {
-			log.Printf("clé du pair illisible, une nouvelle identité sera enregistrée")
+			log.Printf("peer key unreadable, a new identity will be saved")
 		} else if id, idErr := identityFromPrivate(raw); idErr != nil {
-			log.Printf("clé du pair refusée: %v", idErr)
+			log.Printf("peer key refused: %v", idErr)
 		} else {
 			restored = id
 		}
@@ -223,7 +223,7 @@ func (c *Client) loadConfig() error {
 			log.Printf("save config: %v", err)
 		}
 	}
-	log.Printf("configuration %s : %d communauté(s), %d partage(s)", path, len(cfg.Communities), len(cfg.SharedDirs))
+	log.Printf("configuration %s: %d communities, %d shares", path, len(cfg.Communities), len(cfg.SharedDirs))
 	return nil
 }
 
@@ -390,15 +390,15 @@ func adoptLegacy(dir string) {
 func adoptFrom(dir, src string) {
 	b, err := os.ReadFile(src)
 	if err != nil {
-		log.Printf("lecture de %s: %v", src, err)
+		log.Printf("read %s: %v", src, err)
 		return
 	}
 	dest := filepath.Join(dir, "f2f-config.json")
 	if err := os.WriteFile(dest, b, 0600); err != nil {
-		log.Printf("reprise de la configuration: %v", err)
+		log.Printf("configuration recovery: %v", err)
 		return
 	}
-	log.Printf("configuration reprise depuis %s", src)
+	log.Printf("configuration recovered from %s", src)
 	from := filepath.Dir(src)
 	copyIfMissing(filepath.Join(from, "f2f-index.json"), filepath.Join(dir, "f2f-index.json"))
 	copyWalls(filepath.Join(from, "walls"), filepath.Join(dir, "walls"))
@@ -487,7 +487,7 @@ func copyIfMissing(src, dest string) {
 		return
 	}
 	if err := os.WriteFile(dest, b, 0600); err != nil {
-		log.Printf("copie de %s: %v", src, err)
+		log.Printf("copy of %s: %v", src, err)
 	}
 }
 
@@ -498,7 +498,7 @@ func copyWalls(src, dest string) {
 		return
 	}
 	if err := os.MkdirAll(dest, 0700); err != nil {
-		log.Printf("murs %s: %v", dest, err)
+		log.Printf("walls %s: %v", dest, err)
 		return
 	}
 	for _, e := range entries {

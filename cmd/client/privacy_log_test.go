@@ -17,8 +17,9 @@ func captureClientLog(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
-// TestChatLogOmitsTheMessageUnlessDebug checks that a received chat names the
-// sender and keeps the text out of the log unless debug is on.
+// TestChatLogOmitsTheMessageUnlessDebug checks that chat lines name the peer
+// or the community, distinguish salon and private messages, and keep the text
+// out of the log unless debug is on.
 func TestChatLogOmitsTheMessageUnlessDebug(t *testing.T) {
 	buf := captureClientLog(t)
 	prev := debugLogging
@@ -27,17 +28,31 @@ func TestChatLogOmitsTheMessageUnlessDebug(t *testing.T) {
 	c := &Client{}
 	secret := "texte-secret-du-salon"
 	debugLogging = false
-	c.logChatMessage("abcdef0123456789", "community-one", secret, false)
+	c.logChatMessage("abcdef0123456789", "community-one", secret, false, false)
+	c.logChatMessage("abcdef0123456789", "community-one", secret, true, false)
+	c.logChatMessage("fedcba9876543210", "community-one", secret, true, true)
+	c.logChatMessage("", "community-one", secret, false, true)
 	got := buf.String()
-	if !strings.Contains(got, "Message reçu de abcdef01") || strings.Contains(got, secret) {
-		t.Fatalf("plain chat log: %s", got)
+	for _, want := range []string{
+		"broadcast message from abcdef01 [communit]",
+		"private message from abcdef01 [communit]",
+		"private message to fedcba98 [communit]",
+		"broadcast message to [communit]",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("plain chat log missing %q: %s", want, got)
+		}
+	}
+	if strings.Contains(got, secret) {
+		t.Fatalf("plain chat log kept the text: %s", got)
 	}
 
 	buf.Reset()
 	debugLogging = true
-	c.logChatMessage("abcdef0123456789", "community-one", secret, true)
+	c.logChatMessage("abcdef0123456789", "community-one", secret, true, false)
+	c.logChatMessage("", "community-one", secret, false, true)
 	got = buf.String()
-	if !strings.Contains(got, "pm from abcdef01") || !strings.Contains(got, secret) {
+	if !strings.Contains(got, "private message from abcdef01 [communit]: "+secret) || !strings.Contains(got, "broadcast message to [communit]: "+secret) {
 		t.Fatalf("debug chat log: %s", got)
 	}
 }
@@ -54,7 +69,7 @@ func TestTransferLogOmitsTheFilenameUnlessDebug(t *testing.T) {
 	logFileReceive("abcdef0123456789", name, "at offset 0")
 	logFileSend("fedcba9876543210", name)
 	got := buf.String()
-	if !strings.Contains(got, "Réception de fichier depuis abcdef01") || !strings.Contains(got, "Envoi de fichier vers fedcba98") || strings.Contains(got, name) {
+	if !strings.Contains(got, "file receive from abcdef01") || !strings.Contains(got, "file send to fedcba98") || strings.Contains(got, name) {
 		t.Fatalf("plain transfer log: %s", got)
 	}
 

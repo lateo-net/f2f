@@ -82,12 +82,12 @@ func PeerMatchesKey(pub ed25519.PublicKey, peerID string) bool {
 // IdentityFromPrivate rebuilds a peer identity from a stored Ed25519 private key.
 func IdentityFromPrivate(raw []byte) (*PeerIdentity, error) {
 	if len(raw) != ed25519.PrivateKeySize {
-		return nil, fmt.Errorf("longueur %d", len(raw))
+		return nil, fmt.Errorf("length %d", len(raw))
 	}
 	priv := ed25519.PrivateKey(append([]byte(nil), raw...))
 	pub, ok := priv.Public().(ed25519.PublicKey)
 	if !ok || len(pub) != ed25519.PublicKeySize {
-		return nil, fmt.Errorf("clé privée illisible")
+		return nil, fmt.Errorf("private key unreadable")
 	}
 	sum := sha256.Sum256(pub)
 	return &PeerIdentity{

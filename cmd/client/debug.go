@@ -26,7 +26,7 @@ func logFileReceive(peerID, name, detail string) {
 		log.Printf("download %s from %s", name, shortID(peerID))
 		return
 	}
-	log.Printf("Réception de fichier depuis %s", shortID(peerID))
+	log.Printf("file receive from %s", shortID(peerID))
 }
 
 // logFileSend writes one outgoing file transfer. Without debug, the line
@@ -36,7 +36,7 @@ func logFileSend(peerID, name string) {
 		log.Printf("upload %s to %s", name, shortID(peerID))
 		return
 	}
-	log.Printf("Envoi de fichier vers %s", shortID(peerID))
+	log.Printf("file send to %s", shortID(peerID))
 }
 
 // logFileNote writes a transfer remark that may include a filename.
