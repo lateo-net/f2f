@@ -587,10 +587,25 @@ func (c *Client) handleIncoming(conn net.Conn) {
 	// This handshake would create a new session. Require a fresh full
 	// list at both the initial check and the final installation; an
 	// already installed session continues through directMessageCurrentLocked.
-	admitted := c.peerListOK[communityID] && c.peerAdmittedLocked(peerID, communityID)
+	fresh := c.peerListOK[communityID]
+	admitted := fresh && c.peerAdmittedLocked(peerID, communityID)
 	c.mu.RUnlock()
 	if !admitted {
-		log.Printf("rejected peer %s: not a current member of %s", shortID(peerID), shortID(communityID))
+		// The dialer may already be a member while this client still holds
+		// the list from before that join. Reload once before refusing.
+		c.refreshIncomingAdmission(comm, server, generation)
+		c.mu.RLock()
+		fresh = c.peerListOK[communityID]
+		admitted = fresh && c.peerAdmittedLocked(peerID, communityID)
+		_, alreadyConnected = c.conns[peerID]
+		c.mu.RUnlock()
+	}
+	if !admitted {
+		if !fresh {
+			log.Printf("rejected peer %s: peer list for %s is not fresh", shortID(peerID), shortID(communityID))
+		} else {
+			log.Printf("rejected peer %s: not a current member of %s", shortID(peerID), shortID(communityID))
+		}
 		return
 	}
 	if alreadyConnected {

@@ -50,6 +50,8 @@ func NewClient() (*Client, error) {
 		lanRates:                   make(map[string]lanSourceRate),
 		peerMiss:                   make(map[string]map[string]int),
 		peerListOK:                 make(map[string]bool),
+		admissionRefresh:           make(map[string]chan struct{}),
+		admissionRefreshAt:         make(map[string]time.Time),
 		dialRetryAt:                make(map[string]time.Time),
 		directClosedAt:             make(map[string]time.Time),
 		profiles:                   make(map[string]map[string]peerProfile),
