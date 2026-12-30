@@ -61,6 +61,8 @@ func (c *Client) probeServer() {
 				PeerEventsHold bool            `json:"peer_events_hold"`
 				CommunityItems *bool           `json:"community_items"`
 				ClientUpdates  json.RawMessage `json:"client_updates"`
+				Version        string          `json:"version"`
+				Compat         *int            `json:"compat"`
 				serverSizeInfo
 			}
 			decodeErr := json.Unmarshal(infoResult.body, &info)
@@ -87,6 +89,7 @@ func (c *Client) probeServer() {
 				c.notePeerEventsHold(info.PeerEventsHold)
 				c.noteUpdatePolicy(raw, info.ClientUpdates)
 				c.noteServerLimits(info.serverSizeInfo)
+				c.noteServerClaim(info.Version, info.Compat)
 			}
 			latency = time.Since(started)
 			c.noteTerms(raw, info.TermsSHA256)
@@ -454,6 +457,8 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 				"connected":       direct,
 				"relay":           c.relayModeFor(p.PeerID, cid) && !direct,
 				"name":            p.Name,
+				"version":         p.Version,
+				"incompatible":    c.peerIncompatibleLocked(p.PeerID, cid),
 			})
 		}
 		sortStatePeers(out)
@@ -498,6 +503,8 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"server_http_status":      c.serverHTTPStatus,
 		"server_detail":           c.serverDetail,
 		"server_checked":          !c.serverChecked.IsZero(),
+		"server_incompatible":     c.serverOK && c.serverCompatBad,
+		"server_version":          c.serverVer,
 		"indexing":                c.indexJobs > 0,
 		"indexing_since":          c.indexStarted.Unix(),
 		"indexing_files":          c.indexHashed.Load(),

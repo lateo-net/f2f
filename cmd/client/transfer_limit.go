@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"math"
 	"net/http"
 	"os"
@@ -376,7 +375,7 @@ func (c *Client) enqueueDownloadGroupLocked(peerID, communityID, name, hash stri
 		}
 	}
 	if countTransfer(c.downloads, "queued")+countTransfer(c.downloads, "active")+countTransfer(c.downloads, "paused")+countTransfer(c.downloads, "interrupted") >= maxQueuedTransfers {
-		log.Printf("download queue full, refused %s", name)
+		logFileNote("download queue full, refused "+name, "download queue full")
 		return false, false
 	}
 	part := ""
@@ -703,7 +702,7 @@ func (c *Client) sendDownloadGET(job downloadJob) {
 	c.mu.Unlock()
 	fail := func(why error) {
 		if why != nil {
-			log.Printf("download %s: %v", job.name, why)
+			logFileNote(fmt.Sprintf("download %s: %v", job.name, why), fmt.Sprintf("Réception de fichier depuis %s: %v", shortID(job.peer), why))
 		}
 		c.downloadWriteMu.Lock()
 		c.mu.Lock()
@@ -751,7 +750,7 @@ func (c *Client) sendDownloadGET(job downloadJob) {
 	// row is still waiting for this GET, park it instead of leaving an active
 	// row with no request in flight on either session.
 	c.reconcileStaleDownloadGET(job)
-	log.Printf("download %s from %s at offset %d", job.name, shortID(job.peer), job.offset)
+	logFileReceive(job.peer, job.name, fmt.Sprintf("at offset %d", job.offset))
 }
 
 // reconcileStaleDownloadGET parks an active row when its captured session was
@@ -901,6 +900,7 @@ func (c *Client) runUploadForGenerationAndSession(peerID, communityID, name stri
 	}
 	path, root, rel, offset, length, total, mtime, hash := up.LocalPath, up.LocalRoot, up.LocalName, up.Offset, up.Length, up.Total, up.LocalMtime, up.LocalHash
 	c.mu.Unlock()
+	logFileSend(peerID, name)
 	var rc io.ReadCloser
 	var err error
 	if root != "" {
@@ -1518,7 +1518,7 @@ func (c *Client) admitUploadAtMetadataForSession(peerID, communityID, name, root
 	active := countTransfer(c.uploads, "active")
 	waiting := countTransfer(c.uploads, "queued")
 	if fresh && active+waiting >= maxQueuedTransfers {
-		log.Printf("upload queue full, refused %s", name)
+		logFileNote("upload queue full, refused "+name, "upload queue full")
 		return false, 0
 	}
 	up := &Download{

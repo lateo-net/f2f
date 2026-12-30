@@ -31,7 +31,8 @@ type PeerInfo struct {
 	PublicKey      string `json:"public_key"`          // base64
 	Name           string `json:"name,omitempty"`
 	LastSeen       int64  `json:"last_seen"`
-	Version        string `json:"-"` // claimed build, logs only; not sent to other members
+	Version        string `json:"version"` // claimed build; unsigned, a log hint
+	Compat         int    `json:"compat"`  // claimed direct-link number; 0 if the peer announced none
 	pub            ed25519.PublicKey
 }
 
@@ -52,6 +53,11 @@ type Community struct {
 	peerSeq      int64
 	peerLog      []peerEvent // recent presence changes, capped
 	peerWake     chan struct{}
+	// claimAnnounced remembers the last version and compat published for a
+	// peer. A claim-only change is stored at once, but it is logged and
+	// pushed at most once per claimAnnounceGap so a member cannot fill the
+	// event log by rewriting an unsigned claim.
+	claimAnnounced map[string]claimAnnounce
 }
 
 // peerEvent is one presence change pushed to the other members.
@@ -63,6 +69,8 @@ type peerEvent struct {
 	PublicEndpoint string `json:"public_endpoint,omitempty"`
 	PublicIP       string `json:"public_ip,omitempty"`
 	Name           string `json:"name,omitempty"`
+	Version        string `json:"version,omitempty"`
+	Compat         int    `json:"compat"`
 	Online         bool   `json:"online"`
 }
 
@@ -241,16 +249,17 @@ func newCommunity(creator, communityKey string, bans map[string]bool) *Community
 		bans = make(map[string]bool)
 	}
 	return &Community{
-		peers:        make(map[string]*PeerInfo),
-		signals:      make(map[string][]SignalMsg),
-		relaySeen:    make(map[string]time.Time),
-		creator:      creator,
-		communityKey: communityKey,
-		banned:       bans,
-		silenced:     make(map[string]int64),
-		indexes:      make(map[string][]byte),
-		indexTS:      make(map[string]int64),
-		peerWake:     make(chan struct{}),
+		peers:          make(map[string]*PeerInfo),
+		signals:        make(map[string][]SignalMsg),
+		relaySeen:      make(map[string]time.Time),
+		creator:        creator,
+		communityKey:   communityKey,
+		banned:         bans,
+		silenced:       make(map[string]int64),
+		indexes:        make(map[string][]byte),
+		indexTS:        make(map[string]int64),
+		peerWake:       make(chan struct{}),
+		claimAnnounced: make(map[string]claimAnnounce),
 	}
 }
 

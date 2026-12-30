@@ -168,8 +168,13 @@ func (c *Client) storeChatLocked(from, communityID, text string, pm bool) {
 	}
 }
 
-// logChatMessage writes one accepted chat message without its full body.
+// logChatMessage writes one accepted chat message. Without debug, the line
+// names the sender and omits the message text. Debug keeps a short excerpt.
 func (c *Client) logChatMessage(from, communityID, text string, pm bool) {
+	if !debugLogging {
+		log.Printf("Message reçu de %s [%s]", shortID(from), shortID(communityID))
+		return
+	}
 	if pm {
 		log.Printf("pm from %s [%s]: %s", shortID(from), shortID(communityID), briefText(text))
 		return

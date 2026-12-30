@@ -505,6 +505,11 @@ func (c *Client) forgetCommunity(id, name string) {
 			delete(c.directClosedAt, key)
 		}
 	}
+	for key := range c.directStop {
+		if strings.HasPrefix(key, id+"|") {
+			delete(c.directStop, key)
+		}
+	}
 	// Private threads are tagged with their owning community. Remove the
 	// departed community's messages instead of leaving them visible in the
 	// global PM map after the room itself has been deleted.

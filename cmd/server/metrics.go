@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"f2f/internal/markdown"
+	"f2f/internal/protocol"
 	"f2f/internal/storage"
+	"f2f/internal/version"
 )
 
 // processSample is one resource reading stored with the other metrics.
@@ -285,6 +287,8 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		"max_wall_record_bytes": s.wallRecordLimit(),
 		"max_wall_chain_bytes":  s.wallChainLimit(),
 		"max_wall_records":      s.wallCountLimit(),
+		"version":               version.Current(),
+		"compat":                protocol.Compat,
 	}
 	q := r.URL.Query()
 	authFields := []string{"community_id", "peer_id", "timestamp", "signature", "public_key", "community_signature"}

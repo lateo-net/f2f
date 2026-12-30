@@ -217,19 +217,51 @@ func DialPeer(endpoint, communitySecret string, id *protocol.PeerIdentity, commu
 	return sec, nil
 }
 
+// HandshakeMismatch reports a handshake that reached the peer and then failed
+// because the other side does not speak this direct-link protocol. Only a
+// shape failure counts: a wrong reply line, an unreadable HELLO, or a bad
+// challenge. A signature, timestamp, or authentication failure stays
+// retryable, because clock skew or a tampered packet is not a protocol change.
+// A dial error or a closed socket also stays retryable.
+func HandshakeMismatch(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	for _, part := range []string{
+		"bad handshake response",
+		"parse hello",
+		"bad challenge",
+	} {
+		if strings.Contains(msg, part) {
+			return true
+		}
+	}
+	return false
+}
+
 // DialPeerEndpoints tries endpoints in order and returns the first authenticated
 // session. The caller supplies private endpoints before public fallbacks.
+// A protocol mismatch is kept even if a later endpoint only fails to dial,
+// so the caller can stop retrying that peer.
 func DialPeerEndpoints(endpoints []string, communitySecret string, id *protocol.PeerIdentity, communityID, expectedPeerID string) (*session.SecureConn, error) {
 	if len(endpoints) == 0 {
 		return nil, fmt.Errorf("no peer endpoint")
 	}
 	var last error
+	var mismatch error
 	for _, endpoint := range endpoints {
 		sec, err := DialPeer(endpoint, communitySecret, id, communityID, expectedPeerID)
 		if err == nil {
 			return sec, nil
 		}
 		last = err
+		if mismatch == nil && HandshakeMismatch(err) {
+			mismatch = err
+		}
+	}
+	if mismatch != nil {
+		return nil, mismatch
 	}
 	return nil, last
 }

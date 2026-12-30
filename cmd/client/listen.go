@@ -630,12 +630,24 @@ func (c *Client) handleIncoming(conn net.Conn) {
 		log.Printf("rejected duplicate peer connection %s in community %s", shortID(peerID), shortID(communityID))
 		return
 	}
+	c.mu.RLock()
+	blocked := c.peerIncompatibleLocked(peerID, communityID)
+	c.mu.RUnlock()
+	if blocked {
+		log.Printf("rejected peer %s: incompatible version in %s", shortID(peerID), shortID(communityID))
+		return
+	}
 
 	// The challenge and the session keys follow admission, so a refused peer
 	// never receives the responder challenge.
 	sendKey, recvKey, err := pending.Finish(conn)
 	if err != nil {
 		log.Printf("handshake finish failed: %v", err)
+		if client.HandshakeMismatch(err) {
+			c.mu.Lock()
+			c.noteDirectStopLocked(peerID, communityID)
+			c.mu.Unlock()
+		}
 		return
 	}
 	sec, err := session.NewSecureConn(conn, sendKey, recvKey)

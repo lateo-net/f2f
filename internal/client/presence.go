@@ -27,6 +27,7 @@ type PresencePayload struct {
 	PublicKey          string `json:"public_key"`
 	Name               string `json:"name,omitempty"`
 	Version            string `json:"version,omitempty"`
+	Compat             int    `json:"compat,omitempty"`
 	Timestamp          int64  `json:"timestamp"`
 	Signature          string `json:"signature"`
 }
@@ -87,6 +88,7 @@ func SendPresence(serverURL, communityID, endpoint, publicEndpoint, name string,
 		PublicKey:          pubB64,
 		Name:               name,
 		Version:            version.Current(),
+		Compat:             protocol.Compat,
 		Timestamp:          ts,
 		Signature:          base64.StdEncoding.EncodeToString(sig),
 	}

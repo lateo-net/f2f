@@ -393,7 +393,10 @@ func (c *Client) startMultiDownloadHash(communityID, name, hash string, total in
 		return false
 	}
 	for _, row := range rows {
-		log.Printf("multi-source queued: %s [%d-%d] from %s", name, row.offset, row.end, shortID(row.peerID))
+		logFileNote(
+			fmt.Sprintf("multi-source queued: %s [%d-%d] from %s", name, row.offset, row.end, shortID(row.peerID)),
+			fmt.Sprintf("Réception de fichier depuis %s", shortID(row.peerID)),
+		)
 	}
 	return true
 }
@@ -1052,7 +1055,7 @@ func (c *Client) handleBinaryDataForSession(from, communityID, name string, offs
 	}
 	completed = true
 	promote = true
-	log.Printf("download complete: %s from %s", name, shortID(from))
+	logFileReceive(from, name, "complete")
 }
 
 // reassignStalled moves a stalled active download to a faster connected peer.
@@ -1149,7 +1152,10 @@ func (c *Client) reassignStalled() {
 		jobs = append(jobs, downloadJob{
 			peer: newPeer, community: want, name: dl.Name, offset: remainingStart, length: remainingLen, conn: c.conns[newPeer], row: dl,
 		})
-		log.Printf("reassigned %s [%d..] from %s → %s", dl.Name, remainingStart, shortID(old), shortID(newPeer))
+		logFileNote(
+			fmt.Sprintf("reassigned %s [%d..] from %s → %s", dl.Name, remainingStart, shortID(old), shortID(newPeer)),
+			fmt.Sprintf("Réception de fichier depuis %s", shortID(newPeer)),
+		)
 	}
 	c.mu.Unlock()
 	c.downloadWriteMu.Unlock()

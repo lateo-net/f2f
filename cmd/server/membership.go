@@ -130,6 +130,7 @@ func (s *Server) leavePeer(cid, peerID string) error {
 		blob := c.indexes[peerID]
 		delete(c.peers, peerID)
 		delete(c.signals, peerID)
+		forgetClaimAnnounceLocked(c, peerID)
 		delete(c.indexes, peerID)
 		delete(c.indexTS, peerID)
 		s.indexBytes -= int64(len(blob))

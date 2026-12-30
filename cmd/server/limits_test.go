@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"f2f/internal/protocol"
 )
 
 // TestOmittedSizeLimitsUseTheDefaults checks that a missing key keeps the
@@ -90,6 +92,24 @@ func TestServerInfoPublishesSizeLimits(t *testing.T) {
 	}
 	if info.MaxClients != defaultMaxClients || info.MaxIndexBytes != 32<<20 || info.MaxWallRecordBytes != 768<<10 || info.MaxWallChainBytes != 48<<20 || info.MaxWallRecords != 4096 {
 		t.Fatalf("published limits %+v", info)
+	}
+}
+
+// TestServerInfoPublishesVersionAndCompat checks that a public probe receives
+// the server build and the direct-link compatibility number.
+func TestServerInfoPublishesVersionAndCompat(t *testing.T) {
+	s, _ := wallChainFixture(t)
+	rec := httptest.NewRecorder()
+	s.handleServerInfo(rec, httptest.NewRequest(http.MethodGet, "/v1/info", nil))
+	var info struct {
+		Version string `json:"version"`
+		Compat  int    `json:"compat"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	if info.Version == "" || info.Compat != protocol.Compat {
+		t.Fatalf("server claim %+v", info)
 	}
 }
 

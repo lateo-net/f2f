@@ -146,7 +146,7 @@ func (c *Client) sendPresence(honorRefresh bool) map[string]bool {
 }
 
 // noteServerVersion logs the server build once, and again only if it changes.
-// An empty value means the server did not accept this client, so nothing is written.
+// An empty value means the server did not announce a version, so nothing is written.
 func (c *Client) noteServerVersion(v string) {
 	v = strings.TrimSpace(v)
 	if v == "" || strings.ContainsAny(v, "\r\n") {
@@ -312,9 +312,11 @@ func (c *Client) applyPeerEventsForConfig(comm CommunityConfig, server string, g
 			list[i].Name = ev.Name
 			list[i].LastSeen = time.Now().Unix()
 			list[i].KnownEndpoints = knownEndpoints
+			list[i].Version, list[i].Compat, list[i].CompatKnown = peerClaim(ev.Version, ev.Compat)
 			found = true
 			break
 		}
+		claimedVersion, claimedCompat, compatKnown := peerClaim(ev.Version, ev.Compat)
 		view := PeerView{
 			PeerID:         ev.PeerID,
 			Endpoint:       ev.Endpoint,
@@ -322,6 +324,9 @@ func (c *Client) applyPeerEventsForConfig(comm CommunityConfig, server string, g
 			PublicIP:       ev.PublicIP,
 			Name:           ev.Name,
 			LastSeen:       time.Now().Unix(),
+			Version:        claimedVersion,
+			Compat:         claimedCompat,
+			CompatKnown:    compatKnown,
 			KnownEndpoints: knownEndpoints,
 		}
 		if !found {
@@ -332,6 +337,7 @@ func (c *Client) applyPeerEventsForConfig(comm CommunityConfig, server string, g
 		}
 	}
 	c.peers[cid] = list
+	c.reconcileDirectStopLocked(cid, list)
 	c.mu.Unlock()
 	for _, sec := range revoked {
 		sec.Close()
@@ -393,6 +399,7 @@ func (c *Client) refreshCommunityPeers(comm CommunityConfig, server string, gene
 	}
 	var views []PeerView
 	for _, p := range list {
+		claimedVersion, claimedCompat, compatKnown := peerClaim(p.Version, p.Compat)
 		views = append(views, PeerView{
 			PeerID:         p.PeerID,
 			Endpoint:       p.Endpoint,
@@ -400,6 +407,9 @@ func (c *Client) refreshCommunityPeers(comm CommunityConfig, server string, gene
 			PublicIP:       p.PublicIP,
 			Name:           p.Name,
 			LastSeen:       p.LastSeen,
+			Version:        claimedVersion,
+			Compat:         claimedCompat,
+			CompatKnown:    compatKnown,
 		})
 	}
 	c.mu.Lock()
@@ -423,6 +433,7 @@ func (c *Client) refreshCommunityPeers(comm CommunityConfig, server string, gene
 	knownChanged := c.replaceKnownPeersLocked(comm.ID, views)
 	c.peerListOK[comm.ID] = true
 	c.peers[comm.ID] = views
+	c.reconcileDirectStopLocked(comm.ID, views)
 	present := make(map[string]bool, len(views))
 	var revoked []*session.SecureConn
 	profileChanged := false
@@ -591,8 +602,9 @@ func (c *Client) reconnectClosedPeer(peerID, communityID string) {
 	}
 	fresh := c.peerListOK[communityID]
 	admitted := c.peerAdmittedLocked(peerID, communityID)
+	blocked := c.peerIncompatibleLocked(peerID, communityID)
 	c.mu.Unlock()
-	if rapid || !fresh || !admitted {
+	if rapid || !fresh || !admitted || blocked {
 		return
 	}
 	c.autoConnectCommunity(communityID)
@@ -621,7 +633,7 @@ func (c *Client) autoConnectCommunity(cid string) {
 		}
 		key := cid + "|" + peer.PeerID
 		c.mu.Lock()
-		if !c.communityRequestCurrentLocked(comm, server, generation) || !c.peerListOK[cid] {
+		if !c.communityRequestCurrentLocked(comm, server, generation) || !c.peerListOK[cid] || c.peerIncompatibleLocked(peer.PeerID, cid) {
 			c.mu.Unlock()
 			continue
 		}
@@ -663,8 +675,9 @@ func (c *Client) connectPeer(comm CommunityConfig, peerID string, endpoints []st
 	c.mu.RLock()
 	current := c.communityRequestCurrentLocked(comm, server, generation)
 	fresh := c.peerListOK[cid]
+	blocked := c.peerIncompatibleLocked(peerID, cid)
 	c.mu.RUnlock()
-	if !current || !fresh {
+	if !current || !fresh || blocked {
 		return
 	}
 	sec, err := client.DialPeerEndpoints(endpoints, secret, c.identity, cid, peerID)
@@ -678,6 +691,14 @@ func (c *Client) connectPeer(comm CommunityConfig, peerID string, endpoints []st
 			// Admission became stale while the dial was in flight. Do not
 			// install a session or emit a relay fallback from the old list.
 			c.mu.Unlock()
+			return
+		}
+		if client.HandshakeMismatch(err) {
+			// The peer answered, but not with this protocol. Retrying the
+			// same claim would repeat that failure on every heartbeat.
+			c.noteDirectStopLocked(peerID, cid)
+			c.mu.Unlock()
+			log.Printf("direct connection to %s stopped: incompatible handshake", shortID(peerID))
 			return
 		}
 		healthy := c.noteDialFailureLocked(peerID, cid)
@@ -817,6 +838,13 @@ func (c *Client) handleConnectUI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "peer list is stale; refresh before connecting", http.StatusConflict)
 		return
 	}
+	c.mu.RLock()
+	blocked := c.peerIncompatibleLocked(peerID, cid)
+	c.mu.RUnlock()
+	if blocked {
+		http.Error(w, "peer version is incompatible", http.StatusConflict)
+		return
+	}
 	// try direct
 	sec, err := client.DialPeerEndpoints(endpoints, secret, c.identity, cid, peerID)
 	if err != nil {
@@ -830,6 +858,12 @@ func (c *Client) handleConnectUI(w http.ResponseWriter, r *http.Request) {
 		if !c.peerListOK[cid] {
 			c.mu.Unlock()
 			http.Error(w, "peer list became stale", http.StatusConflict)
+			return
+		}
+		if client.HandshakeMismatch(err) {
+			c.noteDirectStopLocked(peerID, cid)
+			c.mu.Unlock()
+			http.Error(w, "peer version is incompatible", http.StatusConflict)
 			return
 		}
 		healthy := c.noteDialFailureLocked(peerID, cid)

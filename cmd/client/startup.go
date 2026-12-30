@@ -54,6 +54,7 @@ func NewClient() (*Client, error) {
 		admissionRefresh:           make(map[string]chan struct{}),
 		admissionRefreshAt:         make(map[string]time.Time),
 		dialRetryAt:                make(map[string]time.Time),
+		directStop:                 make(map[string]string),
 		directClosedAt:             make(map[string]time.Time),
 		profiles:                   make(map[string]map[string]peerProfile),
 		profileAt:                  make(map[string]map[string]time.Time),

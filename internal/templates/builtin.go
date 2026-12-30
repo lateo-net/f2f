@@ -88,6 +88,8 @@ button.avatar-pick img { background: #1e2228; }
 .llm i { background: #6b7280; }
 .llm.on, .llm.on i { color: #81c995; background: #81c995; }
 .llm.on { background: transparent; }
+.incompat { color: #f0b27a; }
+.incompat i { background: #e67e22; }
 .bot-wait { color: #e8eaed; }
 .spin { border-color: #4a5260; border-top-color: #8ab4f8; }
 .wall-sync, .delivery-status { background: #6b7280; }

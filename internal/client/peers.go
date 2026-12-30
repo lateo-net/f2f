@@ -22,6 +22,8 @@ type PeerInfo struct {
 	PublicKey      string `json:"public_key"`
 	Name           string `json:"name,omitempty"`
 	LastSeen       int64  `json:"last_seen"`
+	Version        string `json:"version,omitempty"`
+	Compat         *int   `json:"compat,omitempty"`
 }
 
 type PeersResponse struct {
@@ -36,6 +38,8 @@ type PeerEvent struct {
 	PublicEndpoint string `json:"public_endpoint,omitempty"`
 	PublicIP       string `json:"public_ip,omitempty"`
 	Name           string `json:"name,omitempty"`
+	Version        string `json:"version,omitempty"`
+	Compat         *int   `json:"compat,omitempty"`
 	Online         bool   `json:"online"`
 }
 

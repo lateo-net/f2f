@@ -642,9 +642,9 @@ Surveille notamment :
 
 ## Journal
 
-Le serveur journalise les arrivées, départs, changements d’adresse, de pseudonyme ou de version, ainsi que la réception d’un index chiffré. Un renouvellement de présence identique ne produit pas de ligne. Les refus sont limités à une ligne par minute pour un même pair, une même raison et une même version.
+Le serveur journalise les arrivées, départs, changements d’adresse ou de pseudonyme, ainsi que la réception d’un index chiffré. Un changement de version ou de numéro de compatibilité est journalisé au plus une fois toutes les 32 secondes pour un même pair. Un renouvellement de présence identique ne produit pas de ligne. Les refus sont limités à une ligne par minute pour un même pair, une même raison et une même version.
 
-La version annoncée par le client contient le commit court, la date et `clean` ou `dirty`. Elle n’est pas signée et ne prouve donc pas quel binaire est exécuté. La version serveur est envoyée après acceptation dans `X-F2f-Version`. Un binaire compilé hors du dépôt sans `scripts/version-ldflags.sh` annonce `unknown unknown unknown`.
+La version annoncée par le client contient le commit court, la date et `clean` ou `dirty`. Elle n’est pas signée et ne prouve donc pas quel binaire est exécuté. Le client annonce aussi `compat`, le numéro de compatibilité du lien direct. `GET /v1/peers` et `GET /v1/peer-events` renvoient ces deux champs aux autres membres. Un changement qui ne porte que sur la version ou sur `compat` est enregistré tout de suite. Il n’est journalisé, et poussé aux autres membres, qu’au plus une fois toutes les 32 secondes pour un même pair. La liste `GET /v1/peers` montre déjà la nouvelle valeur. `GET /v1/info` publie aussi `version` et `compat`. La version serveur est envoyée après acceptation dans `X-F2f-Version`. Un binaire compilé hors du dépôt sans `scripts/version-ldflags.sh` annonce `unknown unknown unknown`.
 
 ## Maintenance
 

@@ -164,6 +164,8 @@ button.person { display: flex; align-items: center; gap: .55rem; }
 .llm i { width: .55rem; height: .55rem; border-radius: 50%; background: #9aa0a6; display: inline-block; }
 .llm.on { color: #146c2e; }
 .llm.on i { background: #1b8a3e; }
+.incompat { display: inline-flex; align-items: center; gap: .28rem; margin-left: .35rem; font-style: normal; font-size: .68rem; font-weight: 700; letter-spacing: .03em; color: #9a3412; vertical-align: middle; }
+.incompat i { width: .55rem; height: .55rem; border-radius: 50%; background: #c2410c; display: inline-block; }
 .wall-sync, .delivery-status { width: .7rem; height: .7rem; border-radius: 50%; display: inline-block; vertical-align: middle; flex: none; margin: 0 .15rem; background: #9aa0a6; }
 .wall-sync.ok, .delivery-status.ok { background: #1b8a3e; }
 .wall-sync.wait, .delivery-status.wait { background: #e6a100; }
@@ -1076,9 +1078,19 @@ function paintBanner() {
     tip = String(T.server_http_error_help || '').replace('{status}', String(httpStatus));
   } else if (state && state.server_checked) {
     if (state.server_ok) {
-      cls = 'banner ok';
-      label = T.server_ok;
-      tip = T.server_ok_help;
+      if (state.server_incompatible) {
+        cls = 'banner wait';
+        label = T.server_incompatible || T.server_ok;
+        tip = T.server_incompatible_help || '';
+        if (state.server_version) {
+          var line = String(T.server_incompatible_version || '{version}').replace('{version}', state.server_version);
+          tip = tip ? tip + '\n' + line : line;
+        }
+      } else {
+        cls = 'banner ok';
+        label = T.server_ok;
+        tip = T.server_ok_help;
+      }
     } else {
       cls = 'banner bad';
       label = T.server_down;
@@ -1965,6 +1977,15 @@ function botLLM() {
   var tip = on ? (T.bot_llm_on || '') : (T.bot_llm_off || '');
   return '<span class="llm' + (on ? ' on' : '') + '" data-tip="' + esc(tip) + '" role="img" aria-label="' + esc(tip) + '"><i></i>' + esc(T.bot_llm_badge || 'LLM') + '</span>';
 }
+function incompatMark(p) {
+  if (!p || !p.incompatible) return '';
+  var tip = T.peer_incompatible || '';
+  if (p.version) {
+    var line = (T.peer_incompatible_version || '{version}').replace('{version}', p.version);
+    tip = tip ? tip + '\n' + line : line;
+  }
+  return '<span class="incompat" data-tip="' + esc(tip) + '" role="img" aria-label="' + esc(tip) + '"><i></i>' + esc(T.peer_incompatible_badge || '') + '</span>';
+}
 function peopleHTML(list, selected, showModelToggle) {
   var h = '<h3>' + esc(T.participants) + '</h3>';
   var profileName = botProfile === 'expert' ? T.bot_model_expert : T.bot_model_default;
@@ -1982,14 +2003,14 @@ function peopleHTML(list, selected, showModelToggle) {
     var id = esc(p.peer_id);
     var label = p.name || short(p.peer_id);
     var description = profileDescription(p.peer_id, currentCommunity());
-    h += '<div class="person' + (selected === p.peer_id ? ' active' : '') + '" data-peer="' + id + '"><button type="button" class="pick" data-peer="' + id + '">' + avatarMarkup(p.peer_id) + '<span><strong>' + esc(label) + '</strong><small>' + esc(p.endpoint || '') + (p.relay ? ' · ' + esc(T.relay_badge) : '') + '</small>' + (description ? '<small class="profile-description">' + esc(description) + '</small>' : '') + '</span></button></div>';
+    h += '<div class="person' + (selected === p.peer_id ? ' active' : '') + '" data-peer="' + id + '"><button type="button" class="pick" data-peer="' + id + '">' + avatarMarkup(p.peer_id) + '<span><strong>' + esc(label) + '</strong>' + incompatMark(p) + '<small>' + esc(p.endpoint || '') + (p.relay ? ' · ' + esc(T.relay_badge) : '') + '</small>' + (description ? '<small class="profile-description">' + esc(description) + '</small>' : '') + '</span></button></div>';
   });
   if (offline.length) {
     h += '<h3>' + esc(T.known_peers) + '</h3>';
     offline.forEach(function (p) {
       var offLabel = p.name || short(p.peer_id);
       var description = profileDescription(p.peer_id, currentCommunity());
-      h += '<div class="person known">' + avatarMarkup(p.peer_id) + '<strong>' + esc(offLabel) + '</strong><small>' + esc(p.endpoint || '') + '</small>' + (description ? '<small class="profile-description">' + esc(description) + '</small>' : '') + '<button type="button" class="ghost" data-act="connect" data-peer="' + esc(p.peer_id) + '">' + esc(T.connect_peer) + '</button></div>';
+      h += '<div class="person known">' + avatarMarkup(p.peer_id) + '<strong>' + esc(offLabel) + '</strong>' + incompatMark(p) + '<small>' + esc(p.endpoint || '') + '</small>' + (description ? '<small class="profile-description">' + esc(description) + '</small>' : '') + (p.incompatible ? '' : '<button type="button" class="ghost" data-act="connect" data-peer="' + esc(p.peer_id) + '">' + esc(T.connect_peer) + '</button>') + '</div>';
     });
   }
   return h;

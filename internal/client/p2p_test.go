@@ -66,6 +66,41 @@ func TestTuneTCPIgnoresNonTCP(t *testing.T) {
 	TuneTCP(left)
 }
 
+// TestHandshakeMismatchRecognizesAProtocolFailure checks that a completed
+// TCP exchange with the wrong handshake is distinct from a dial failure.
+func TestHandshakeMismatchRecognizesAProtocolFailure(t *testing.T) {
+	if HandshakeMismatch(nil) {
+		t.Fatal("nil error marked as a mismatch")
+	}
+	if HandshakeMismatch(errString("dial tcp 127.0.0.1:1: connection refused")) {
+		t.Fatal("dial failure marked as a mismatch")
+	}
+	if !HandshakeMismatch(errString("bad handshake response")) {
+		t.Fatal("wrong handshake line was not a mismatch")
+	}
+	if !HandshakeMismatch(errString("parse hello")) {
+		t.Fatal("unreadable hello was not a mismatch")
+	}
+	if !HandshakeMismatch(errString("bad challenge")) {
+		t.Fatal("bad challenge was not a mismatch")
+	}
+	if HandshakeMismatch(errString("bad handshake auth")) {
+		t.Fatal("authentication failure marked as a mismatch")
+	}
+	if HandshakeMismatch(errString("bad responder signature")) {
+		t.Fatal("signature failure marked as a mismatch")
+	}
+	if HandshakeMismatch(errString("bad responder timestamp")) {
+		t.Fatal("timestamp failure marked as a mismatch")
+	}
+}
+
+// errString is a fixed error used by handshake classification tests.
+type errString string
+
+// Error returns the stored handshake failure text.
+func (e errString) Error() string { return string(e) }
+
 // TestReadBoundedLineRejectsLongLine checks the handshake memory bound.
 func TestReadBoundedLineRejectsLongLine(t *testing.T) {
 	left, right := net.Pipe()

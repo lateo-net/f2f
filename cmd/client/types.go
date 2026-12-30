@@ -120,6 +120,7 @@ type Client struct {
 	admissionRefresh   map[string]chan struct{}        // community -> in-flight incoming admission reload
 	admissionRefreshAt map[string]time.Time            // community -> last incoming admission reload
 	dialRetryAt        map[string]time.Time            // community|peer -> next automatic direct dial
+	directStop         map[string]string               // community|peer -> compatibility claim that already failed the handshake
 	directClosedAt     map[string]time.Time            // community|peer -> last owned direct session close
 	knownPeersSaveMu   sync.Mutex
 	profiles           map[string]map[string]peerProfile // community -> peer -> name and picture
@@ -293,7 +294,8 @@ type Client struct {
 	lastWallReact              time.Time
 	termsHash                  string // hex SHA-256 from the last /v1/info that also returned a matching text
 	termsText                  string // public terms for termsHash; empty when the server publishes none
-	serverVer                  string // last server version logged after an accepted presence
+	serverVer                  string // last server version announced by /v1/info or an accepted presence
+	serverCompatBad            bool   // last successful /v1/info omitted compat or published another number
 	updatePolicy               update.Policy
 	updatePolicyOK             bool
 	updatePolicyStale          bool
@@ -592,5 +594,8 @@ type PeerView struct {
 	PublicIP       string   `json:"public_ip,omitempty"`
 	Name           string   `json:"name,omitempty"`
 	LastSeen       int64    `json:"last_seen"`
+	Version        string   `json:"-"`
+	Compat         int      `json:"-"`
+	CompatKnown    bool     `json:"-"` // false when the server omitted the claim
 	KnownEndpoints []string `json:"-"` // hints from the encrypted cache, used only after fresh admission
 }
