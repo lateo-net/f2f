@@ -130,6 +130,11 @@ func (t *communityRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 	if base == nil {
 		base = http.DefaultTransport
 	}
+	// Interactive mutations and community-item refreshes must not wait behind
+	// the presence scheduler: delaying them makes forms and the UI appear stuck.
+	if req.Method != http.MethodGet || communityItemRequestPath(req.URL.Path) {
+		return base.RoundTrip(req)
+	}
 	identity, ok := communityRequestID(req)
 	if !ok || !communityRequestPath(req.URL.Path) {
 		return base.RoundTrip(req)
@@ -163,11 +168,31 @@ func WrapCommunityTransport(base http.RoundTripper) http.RoundTripper {
 
 var defaultCommunityScheduler = newCommunityRequestScheduler(communityRequestGap, communityRepeatGap)
 
+// communityItemRequestPath reports interactive poll, idea, and wall routes.
+// These requests are driven by form submissions and immediate UI refreshes, so
+// they must bypass the background community scheduler.
+func communityItemRequestPath(path string) bool {
+	if path == "/v1/wall" {
+		return true
+	}
+	for _, prefix := range []string{
+		"/v1/community/poll",
+		"/v1/community/idea",
+		"/v1/community/polls",
+		"/v1/community/ideas",
+	} {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // communityRequestPath limits scheduling to heartbeat and community refresh
 // endpoints. In particular, peer lists and /v1/info are not touched.
 func communityRequestPath(path string) bool {
 	switch path {
-	case "/v1/presence", "/v1/role", "/v1/mod", "/v1/wall", "/v1/bot":
+	case "/v1/presence", "/v1/role", "/v1/mod", "/v1/bot":
 		return true
 	}
 	return strings.HasPrefix(path, "/v1/community/")

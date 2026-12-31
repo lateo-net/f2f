@@ -14,7 +14,7 @@ func TestCommunityItemComposersAreSeparateSections(t *testing.T) {
 		if list < 0 || composer < 0 || list > composer {
 			t.Fatalf("%s display and composer are not separate sections", panel)
 		}
-		needle := `id="` + panel + `-composer" class="dropdown community-composer" open`
+		needle := `id="` + panel + `-composer" class="dropdown community-composer">`
 		if !strings.Contains(homePage, needle) {
 			t.Fatalf("missing collapsible composer section for %s", panel)
 		}

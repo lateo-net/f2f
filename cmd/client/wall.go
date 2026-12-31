@@ -282,7 +282,7 @@ func (c *Client) fetchWallChain(server, communityID string, st client.Stamp) (wa
 		query.Set("offset", fmt.Sprintf("%d", page*wallServerPage))
 		query.Set("limit", fmt.Sprintf("%d", wallServerPage))
 		requestURL := strings.TrimRight(server, "/") + "/v1/wall?" + query.Encode()
-		resp, err := httpClient.Get(requestURL)
+		resp, err := wallHTTPClient.Get(requestURL)
 		if err != nil {
 			return wallDownload{}, err
 		}

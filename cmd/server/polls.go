@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"time"
@@ -127,6 +128,7 @@ func (s *Server) handleCreateCommunityItem(w http.ResponseWriter, r *http.Reques
 		http.Error(w, reason, status)
 		return
 	}
+	log.Printf("community item create received kind=%s community=%s peer=%s", kind, shortID(req.CommunityID), shortID(req.PeerID))
 	rec, err := s.store.CreateCommunityItem(req.CommunityID, kind, req.PeerID, raw, req.Anonymous, maxActiveCommunityItems)
 	c.mu.Unlock()
 	if err != nil {
@@ -134,6 +136,7 @@ func (s *Server) handleCreateCommunityItem(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.clearFailures(clientIP(r), req.CommunityID)
+	log.Printf("community item created kind=%s id=%s community=%s peer=%s anonymous=%t", kind, shortID(rec.ID), shortID(req.CommunityID), shortID(req.PeerID), req.Anonymous)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(communityItemView(rec, req.PeerID))
 }
@@ -240,6 +243,7 @@ func (s *Server) handleCommunityItemAction(w http.ResponseWriter, r *http.Reques
 		http.Error(w, reason, status)
 		return
 	}
+	log.Printf("community item action received kind=%s id=%s action=%s community=%s peer=%s", kind, shortID(req.ID), req.Action, shortID(req.CommunityID), shortID(req.PeerID))
 	_, err = s.store.SetCommunityItemState(req.CommunityID, kind, req.ID, req.PeerID, req.Action)
 	c.mu.Unlock()
 	if err != nil {

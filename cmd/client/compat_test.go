@@ -286,7 +286,7 @@ func TestHomePageHidesConnectForAnIncompatiblePeer(t *testing.T) {
 		`T.peer_incompatible`,
 		`T.peer_incompatible_badge`,
 		`class="incompat"`,
-		`(p.incompatible ? '' : '<button type="button" class="ghost" data-act="connect"`,
+		`(p.incompatible ? '' : '<button type="button" class="action-button action-secondary" data-act="connect"`,
 		`state.server_incompatible`,
 		`T.server_incompatible`,
 	} {

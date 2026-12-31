@@ -62,7 +62,7 @@ Exemples **bons** (passphrases) :
 ### Rejoindre une communauté existante
 
 - En important un fichier `.f2finvite` reçu d’un membre. L’import utilise l’adresse du serveur contenue dans le fichier pour créer ou rejoindre la communauté, puis l’installe comme serveur courant. Cette adresse doit être `http` ou `https`, avec un hôte. Un serveur local ou privé reste accepté.
-- En saisissant le nom et le secret. Après un renouvellement du secret, ajoute aussi l’identifiant de communauté indiqué dans l’invitation : le nom et le nouveau secret ne suffisent plus à retrouver la communauté.
+- Pour créer une communauté, saisis seulement le nom et le secret : l’identifiant est dérivé automatiquement. Pour rejoindre une communauté après une rotation, importe l’invitation ; l’identifiant figé est alors utilisé automatiquement, sans saisie supplémentaire.
 
 ## Inviter quelqu’un
 
@@ -73,6 +73,8 @@ Envoie-le uniquement à des personnes de confiance.
 **Le masquage n’est pas un chiffrement** : traite le fichier comme sensible.
 
 Le secret de communauté est renouvelé tout seul tous les 32 jours, lorsque le modérateur est connecté. L’ancien secret reste accepté jusqu’au renouvellement suivant, pour qu’un membre absent puisse revenir. Un membre trop longtemps absent demande une nouvelle invitation.
+
+Tant que le client est connecté et conserve un secret encore accepté, il récupère automatiquement le nouveau secret à son prochain heartbeart grâce au blob de re-key, sans réinvitation. Le modérateur peut ensuite se déconnecter : le serveur conserve le blob et l’ancienne clé pendant la période de grâce. La mise à jour automatique est journalisée avec les générations, jamais avec le secret ni le blob.
 
 ## Langue et apparence
 
@@ -185,6 +187,8 @@ Le texte saisi n’est pas conservé par le navigateur. Les messages du salon et
 ### Mur
 
 Le mur est chiffré sur le serveur et conservé localement dans `walls/`. Chaque publication est ajoutée au fil ; l’auteur ou le modérateur peut retirer un enregistrement. Le mur d’une communauté n’affiche que les publications de cette communauté. Le mur survit au redémarrage du serveur et du client.
+
+Les zones **Publier sur le mur**, **Publier un nouveau sondage** et **Publier une nouvelle idée** sont repliées par défaut. Les formulaires ne sont pas retardés par le planificateur de requêtes de fond, et le bouton de validation est désactivé jusqu’à la réponse du serveur ou la mise à jour de l’affichage. Pour le mur, la revue LLM éventuelle reste une étape distincte avec son indicateur d’attente. Un rafraîchissement de l’interface conserve la communauté qui était active.
 
 Le client affiche les cinq publications les plus récentes, de la plus récente à la plus ancienne. **Charger les messages plus anciens** ajoute cinq publications à la suite. Une pastille indique l’état de synchronisation avec le serveur : à jour, en cours, en échec ou pas encore vérifié.
 

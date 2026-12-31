@@ -20,7 +20,7 @@ func TestDocumentationButtonSitsBetweenReportsAndTerms(t *testing.T) {
 	if reportsAt < 0 || docsAt < reportsAt || termsAt < docsAt {
 		t.Fatalf("documentation button must be between reports and Conditions: %s", head)
 	}
-	if !strings.Contains(head, `<button type="button" class="ghost" id="docs-link"`) {
+	if !strings.Contains(head, `<button type="button" class="action-button action-secondary" id="docs-link"`) {
 		t.Fatal("Documentation must be a button in the title row")
 	}
 	if strings.Contains(homePage, `class="docs-link"`) || strings.Contains(homePage, `href="#docs"`) {

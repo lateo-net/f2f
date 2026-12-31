@@ -41,6 +41,28 @@ var httpClient = &http.Client{
 	Transport: client.WrapServerTransport(http.DefaultTransport),
 }
 
+// communityItemHTTPTimeout allows large signed list responses to finish on a
+// slow LAN without raising the timeout used by short server calls.
+const communityItemHTTPTimeout = 64 * time.Second
+
+// communityItemHTTPClient keeps the community-item timeout above the global
+// client cap while sharing the same transport and retry behavior.
+var communityItemHTTPClient = &http.Client{
+	Timeout:   communityItemHTTPTimeout,
+	Transport: httpClient.Transport,
+}
+
+// wallHTTPTimeout gives paged wall downloads the same slow-LAN headroom as
+// community-item reads without changing short server calls.
+const wallHTTPTimeout = 64 * time.Second
+
+// wallHTTPClient is used only for wall chain reads; writes retain the short
+// client behavior and are never held behind a background refresh.
+var wallHTTPClient = &http.Client{
+	Timeout:   wallHTTPTimeout,
+	Transport: httpClient.Transport,
+}
+
 // maxBotStreamPreview bounds repeated cumulative snapshots sent to the browser.
 const maxBotStreamPreview = 16 << 10
 
@@ -290,6 +312,7 @@ type Client struct {
 	communityItemArchiveLoaded map[communityItemScope]bool
 	communityItemRefreshMu     sync.Mutex
 	communityItemEditMu        sync.Mutex
+	communityItemRefreshTail   chan struct{} // last queued refresh completion; guarded by communityItemEditMu
 	sawCommunityItemCounts     bool
 	wallSeeded                 map[string]bool // local history already copied onto an empty chain
 	wallFlush                  sync.Mutex      // one wall upload or local wall edit at a time

@@ -99,6 +99,7 @@ func (c *Client) maybeUpgradeCommunitySecret(comm CommunityConfig, server string
 		log.Printf("community %s rekey store: %v", shortID(comm.ID), err)
 		return comm
 	}
+	log.Printf("community %s secret updated automatically from_generation=%d to_generation=%d", shortID(comm.ID), comm.SecretGeneration, plain.Generation)
 	comm.PreviousSecret = previous
 	comm.Secret = plain.Secret
 	comm.SecretGeneration = plain.Generation

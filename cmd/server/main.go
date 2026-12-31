@@ -151,6 +151,7 @@ type Server struct {
 	blockFails             int                 // configured blocklists that failed to load
 	wallFetches            map[string]*wallFetch
 	writeLimiter           map[string]*rate.Limiter // wall, relay, and signal writes; not the index budget
+	postLimiter            map[string]*rate.Limiter // all public POST requests, including malformed or unknown routes
 	wallPeerLimiter        map[string]*rate.Limiter // wall appends per signing key
 	wallReadLimiter        map[string]*rate.Limiter // GET /v1/wall, per address
 	themeModerators        map[string]bool          // peer ids that may ignore or remove a reported theme
@@ -217,6 +218,7 @@ func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, bloc
 		templatePreviewLimiter: make(map[string]*rate.Limiter),
 		indexReplaceLimiter:    make(map[string]*rate.Limiter),
 		writeLimiter:           make(map[string]*rate.Limiter),
+		postLimiter:            make(map[string]*rate.Limiter),
 		wallPeerLimiter:        make(map[string]*rate.Limiter),
 		wallReadLimiter:        make(map[string]*rate.Limiter),
 		themeModerators:        map[string]bool{},

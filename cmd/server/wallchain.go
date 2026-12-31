@@ -341,6 +341,7 @@ func (s *Server) postWallRecord(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "wall unavailable", http.StatusInternalServerError)
 		return
 	}
+	log.Printf("wall change received kind=%s community=%s peer=%s", req.Kind, shortID(req.CommunityID), shortID(req.PeerID))
 	if req.Kind == "drop" {
 		if s.dropWallRecord(w, c, req.CommunityID, req.PeerID, req.Hash) {
 			s.clearFailures(clientIP(r), req.CommunityID)
