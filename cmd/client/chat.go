@@ -62,6 +62,12 @@ func (c *Client) handleMessageForSession(from, communityID string, raw []byte, s
 		c.handleChatForSession(from, communityID, raw, sec)
 		return
 	}
+	if c.handleServerSightFrame(from, communityID, typ, payload, sec) {
+		return
+	}
+	if c.handleDirectoryFrame(from, communityID, typ, payload, sec) {
+		return
+	}
 	switch typ {
 	case "CHAT", "PM":
 		c.handleChatForSession(from, communityID, raw, sec)

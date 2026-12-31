@@ -26,6 +26,9 @@ func (c *Client) rejoinCommunity(communityID string) error {
 	if !ok {
 		return fmt.Errorf("community is not joined")
 	}
+	if !c.serverWorkAllowed() {
+		return fmt.Errorf("server unavailable")
+	}
 	reply, err := client.SendPresence(server, comm.ID, endpoint, publicEndpoint, name, c.identity, comm.Secret)
 	if err != nil {
 		if status, httpErr := client.HTTPStatus(err); httpErr {
@@ -51,17 +54,8 @@ func (c *Client) rejoinCommunity(communityID string) error {
 	return nil
 }
 
-// rejoinAfterServerReturn renews presence as soon as the server answers again.
-// The next heartbeat would otherwise wait up to heartbeatInterval.
+// rejoinAfterServerReturn renews presence after the return spread.
+// The immediate path is resumeServerWork, which waits for this peer's delay.
 func (c *Client) rejoinAfterServerReturn() {
-	if c == nil || c.identity == nil {
-		return
-	}
-	c.mu.RLock()
-	joined := len(c.config.Communities) > 0
-	c.mu.RUnlock()
-	if !joined {
-		return
-	}
-	c.sendPresence(true)
+	c.resumeServerWork()
 }

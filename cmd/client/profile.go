@@ -510,7 +510,7 @@ func (c *Client) shareProfileWith(peerID, communityID string, sec *session.Secur
 	var sendErr error
 	if sec != nil {
 		sendErr = c.writeDirectMessage(peerID, communityID, sec, payload)
-	} else if id != nil && server != "" && secret != "" && c.peerCurrentlyAdmitted(peerID, communityID) {
+	} else if id != nil && server != "" && secret != "" && c.peerCurrentlyAdmitted(peerID, communityID) && c.serverWorkAllowed() {
 		sendErr = client.RelayMessage(server, communityID, secret, peerID, string(payload), id)
 	} else {
 		sendErr = errors.New("no path")

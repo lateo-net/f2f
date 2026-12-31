@@ -47,10 +47,21 @@ func NewClient() (*Client, error) {
 		},
 		peers:                      make(map[string][]PeerView),
 		knownPeers:                 make(map[string]map[string]KnownPeer),
+		knownMembers:               make(map[string]map[string]time.Time),
+		directoryEpoch:             make(map[string][]directoryEpochPeer),
+		directoryPresent:           make(map[string]map[string]directoryPresence),
+		directoryHeard:             make(map[string]map[string]directoryPresence),
+		directoryReplyAt:           make(map[string]map[string]time.Time),
+		directoryVouch:             make(map[string]map[string]map[string]bool),
+		directoryQueryAt:           make(map[string]time.Time),
 		lanPeers:                   make(map[string]lanHint),
 		lanRates:                   make(map[string]lanSourceRate),
 		peerMiss:                   make(map[string]map[string]int),
 		peerListOK:                 make(map[string]bool),
+		peerListAt:                 make(map[string]time.Time),
+		serverSight:                make(map[string]map[string]time.Time),
+		serverSightReplyAt:         make(map[string]time.Time),
+		serverSightAskAt:           make(map[string]time.Time),
 		admissionRefresh:           make(map[string]chan struct{}),
 		admissionRefreshAt:         make(map[string]time.Time),
 		dialRetryAt:                make(map[string]time.Time),
@@ -159,6 +170,12 @@ func main() {
 	}
 	if err := c.loadKnownPeers(); err != nil {
 		log.Printf("load known peers: %v", err)
+	}
+	if err := c.loadKnownMembers(); err != nil {
+		log.Printf("load known members: %v", err)
+	}
+	if err := c.loadDirectoryEpoch(); err != nil {
+		log.Printf("load directory epoch: %v", err)
 	}
 	c.ensureDownloadDir()
 

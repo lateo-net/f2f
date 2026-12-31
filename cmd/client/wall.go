@@ -129,7 +129,7 @@ func (c *Client) postWallHeld(communityID, text string) error {
 		}
 	}
 	for _, peer := range relayPeers {
-		if !c.peerCurrentlyAdmitted(peer, communityID) {
+		if !c.peerCurrentlyAdmitted(peer, communityID) || !c.serverWorkAllowed() {
 			continue
 		}
 		if err := client.RelayMessage(server, communityID, relaySecret, peer, string(wire), c.identity); err != nil {
@@ -222,6 +222,9 @@ func (c *Client) syncWall(communityID, secret string, offset int) bool {
 // community configuration are current. Leave serializes with wallSyncMu; the
 // generation check also covers an identical leave/rejoin or a server change.
 func (c *Client) syncWallForConfig(comm CommunityConfig, server string, generation uint64, offset int) bool {
+	if !c.serverWorkAllowed() {
+		return false
+	}
 	communityID := comm.ID
 	secret := comm.Secret
 	// Leave takes wallSyncMu before wallFlush. Holding the download lock here
@@ -660,6 +663,9 @@ const wallPageSize = 4
 
 // syncAllWalls downloads the encrypted wall of every joined community.
 func (c *Client) syncAllWalls() {
+	if !c.serverWorkAllowed() {
+		return
+	}
 	c.mu.RLock()
 	comms := append([]CommunityConfig(nil), c.config.Communities...)
 	server := c.config.ServerURL

@@ -1103,6 +1103,12 @@ type indexPushJob struct {
 // forced startup send. A different fingerprint is uploaded.
 // The caller has already announced presence, or does so itself.
 func (c *Client) pushIndexesFrom(force bool, only string, held map[string]bool) {
+	if !c.serverWorkAllowed() {
+		c.mu.Lock()
+		c.indexPushPending = true
+		c.mu.Unlock()
+		return
+	}
 	c.mu.RLock()
 	if c.indexPaused.Load() {
 		c.mu.RUnlock()
@@ -1310,6 +1316,12 @@ func (c *Client) postIndexWithResult(server string, comm CommunityConfig, comms 
 	current = c.indexPostCurrentLocked(comm, comms, server, generation, seq)
 	c.mu.RUnlock()
 	if !current {
+		return
+	}
+	if !c.serverWorkAllowed() {
+		c.mu.Lock()
+		c.indexPushPending = true
+		c.mu.Unlock()
 		return
 	}
 	started := time.Now()

@@ -503,6 +503,9 @@ func (c *Client) refreshCommunityItems(comm CommunityConfig, server string, gene
 // refreshAllCommunityItems refreshes every joined community from one
 // configuration snapshot. Late responses are discarded by the generation check.
 func (c *Client) refreshAllCommunityItems() {
+	if !c.serverWorkAllowed() {
+		return
+	}
 	c.mu.RLock()
 	if c.communityItemsDisabled {
 		c.mu.RUnlock()

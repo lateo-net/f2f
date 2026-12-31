@@ -504,6 +504,9 @@ func (c *Client) noteSecretRotateDue(cid string, reply client.PresenceReply) {
 // rotateDueCommunities lets the moderator rotate every community whose
 // presence reply said the 32-day minimum has elapsed.
 func (c *Client) rotateDueCommunities() {
+	if !c.serverWorkAllowed() {
+		return
+	}
 	c.mu.RLock()
 	comms := append([]CommunityConfig(nil), c.config.Communities...)
 	server := c.config.ServerURL

@@ -51,6 +51,7 @@ Légende :
 - [x] Daemon + tray + UI localhost:1337 (token)
 - [x] Multi-communautés, config, invitations (.f2finvite)
 - [x] Live chat + mur + messages privés
+- [x] Annuaire de pairs si le serveur est indisponible : mémoire des pairs connus pendant 24 heures, élection d’environ un pair sur 8, priorité au réseau local, reconnexion pendant 48 heures, sessions déjà ouvertes conservées ensuite
 - [x] Chats : mots grossiers masqués depuis `filters/badwords-fr` ou `filters/badwords-en`, selon la langue de l’interface (dossier relu au démarrage du client quand le projet est visible). Mention en italique si le texte change. `filter_words` du serveur (actif par défaut) ; la case du modérateur a le dernier mot
 - [x] Mur : pastille de synchro avec le serveur
 - [x] Mur : relecture par le LLM avant publication ; une politique active refuse la publication si le modèle configuré est indisponible.

@@ -156,4 +156,9 @@ func (c *Client) invalidateServerStateLocked() {
 	c.networkIdx = make(map[string][]networkFile)
 	c.networkIdxAt = make(map[string]time.Time)
 	c.indexRefreshAt = make(map[string]time.Time)
+	c.peerListAt = make(map[string]time.Time)
+	c.serverSeenAt = time.Time{}
+	c.serverOutageSince = time.Time{}
+	c.serverSight = make(map[string]map[string]time.Time)
+	c.clearServerReturnLocked()
 }

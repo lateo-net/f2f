@@ -287,7 +287,7 @@ func (c *Client) sendPendingChatToPeer(peerID string) {
 			continue
 		}
 		secret := secrets[item.CommunityID]
-		if secret == "" {
+		if secret == "" || !c.serverWorkAllowed() {
 			continue
 		}
 		if err := client.RelayMessage(server, item.CommunityID, secret, peerID, string(frame), c.identity); err != nil {
@@ -395,7 +395,7 @@ func (c *Client) sendChatDeliveryAckForSession(peerID, communityID, id string, e
 	if sec != nil && direct && c.writeDirectMessage(peerID, communityID, sec, ack) == nil {
 		return
 	}
-	if secret == "" || !c.peerCurrentlyAdmitted(peerID, communityID) {
+	if secret == "" || !c.peerCurrentlyAdmitted(peerID, communityID) || !c.serverWorkAllowed() {
 		return
 	}
 	if err := client.RelayMessage(server, communityID, secret, peerID, string(ack), c.identity); err != nil {

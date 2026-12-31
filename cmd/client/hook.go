@@ -36,7 +36,7 @@ func hookPublicURL(serverURL, token string) string {
 // Only a community this peer moderates is polled. The server deletes a notice
 // when it is returned, so a crash before postWall drops it.
 func (c *Client) pullWorkflowHooks() {
-	if c == nil || !c.hookPulling.CompareAndSwap(false, true) {
+	if c == nil || !c.serverWorkAllowed() || !c.hookPulling.CompareAndSwap(false, true) {
 		return
 	}
 	defer c.hookPulling.Store(false)

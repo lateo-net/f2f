@@ -47,6 +47,15 @@ func (c *Client) heartbeatLoop() {
 	var lastWall time.Time
 	beat := func() {
 		c.probeServer()
+		c.askServerSight()
+		c.directoryRound()
+		if !c.serverWorkAllowed() {
+			// The probe is the only server call while the server is down or
+			// while this peer is waiting out the return spread. Direct chat
+			// retries stay local.
+			c.retryChatDeliveries()
+			return
+		}
 		c.sendPresence(true)
 		c.refreshModerator()
 		c.rotateDueCommunities()
@@ -115,6 +124,9 @@ func (c *Client) sendPresence(honorRefresh bool) map[string]bool {
 	themeGeneration := c.themeGeneration
 	c.mu.RUnlock()
 	held := map[string]bool{}
+	if !c.serverWorkAllowed() {
+		return held
+	}
 	for _, comm := range comms {
 		reply, err := client.SendPresence(server, comm.ID, endpoint, publicEndpoint, name, c.identity, comm.Secret)
 		if err != nil && comm.PreviousSecret != "" {
@@ -193,7 +205,7 @@ func (c *Client) peerEventLoop() {
 	cursorConfigSet := false
 	next := 0
 	for {
-		if !c.holdsPeerEvents() {
+		if !c.holdsPeerEvents() || !c.serverWorkAllowed() {
 			time.Sleep(heartbeatInterval)
 			continue
 		}
@@ -351,6 +363,7 @@ func (c *Client) applyPeerEventsForConfig(comm CommunityConfig, server string, g
 		if c.noteKnownPeerLocked(cid, view) {
 			knownChanged = true
 		}
+		c.noteKnownMemberLocked(cid, ev.PeerID, time.Now())
 	}
 	c.peers[cid] = list
 	c.reconcileDirectStopLocked(cid, list)
@@ -363,6 +376,9 @@ func (c *Client) applyPeerEventsForConfig(comm CommunityConfig, server string, g
 			log.Printf("save known peers: %v", err)
 		}
 	}
+	if err := c.saveKnownMembers(); err != nil {
+		log.Printf("save known members: %v", err)
+	}
 	if profileChanged {
 		c.saveProfiles()
 	}
@@ -373,6 +389,9 @@ func (c *Client) applyPeerEventsForConfig(comm CommunityConfig, server string, g
 // full list enables new automatic dials; a failed refresh leaves existing P2P
 // sessions alive but marks the community's admission cache as stale.
 func (c *Client) refreshPeers() {
+	if !c.serverWorkAllowed() {
+		return
+	}
 	c.mu.RLock()
 	comms := append([]CommunityConfig(nil), c.config.Communities...)
 	server := c.config.ServerURL
@@ -402,6 +421,9 @@ const admissionRefreshReuse = 2 * time.Second
 // A zero timeout uses the ordinary peer-list read. The function reports whether
 // that fresh list was installed. It does not start outgoing dials.
 func (c *Client) refreshCommunityPeers(comm CommunityConfig, server string, generation uint64, timeout time.Duration) bool {
+	if !c.serverWorkAllowed() {
+		return false
+	}
 	var list []client.PeerInfo
 	var err error
 	if timeout > 0 {
@@ -459,7 +481,14 @@ func (c *Client) refreshCommunityPeers(comm CommunityConfig, server string, gene
 		}
 	}
 	c.peerListOK[comm.ID] = true
+	if c.peerListAt == nil {
+		c.peerListAt = make(map[string]time.Time)
+	}
+	c.peerListAt[comm.ID] = time.Now()
+	c.noteServerListsReadyLocked(time.Now())
 	c.peers[comm.ID] = views
+	c.rememberServerEpochLocked(comm.ID, views, time.Now())
+	c.clearDirectoryLiveLocked(comm.ID)
 	c.reconcileDirectStopLocked(comm.ID, views)
 	present := make(map[string]bool, len(views))
 	var revoked []*session.SecureConn
@@ -483,6 +512,12 @@ func (c *Client) refreshCommunityPeers(comm CommunityConfig, server string, gene
 		if err := c.saveKnownPeers(); err != nil {
 			log.Printf("save known peers: %v", err)
 		}
+	}
+	if err := c.saveKnownMembers(); err != nil {
+		log.Printf("save known members: %v", err)
+	}
+	if err := c.saveDirectoryEpoch(); err != nil {
+		log.Printf("save directory epoch: %v", err)
 	}
 	if profileChanged {
 		c.saveProfiles()
@@ -623,11 +658,10 @@ func (c *Client) reconnectClosedPeer(peerID, communityID string) {
 		}
 		c.dialRetryAt[key] = now.Add(heartbeatInterval)
 	}
-	fresh := c.peerListOK[communityID]
-	admitted := c.peerAdmittedLocked(peerID, communityID)
+	allowed := c.newSessionAllowedLocked(peerID, communityID)
 	blocked := c.peerIncompatibleLocked(peerID, communityID)
 	c.mu.Unlock()
-	if rapid || !fresh || !admitted || blocked {
+	if rapid || !allowed || blocked {
 		return
 	}
 	c.autoConnectCommunity(communityID)
@@ -636,7 +670,7 @@ func (c *Client) reconnectClosedPeer(peerID, communityID string) {
 // autoConnectCommunity starts one outgoing connection for each newly online peer.
 func (c *Client) autoConnectCommunity(cid string) {
 	c.mu.RLock()
-	if c.identity == nil || c.config.ServerURL == "" || !c.peerListOK[cid] {
+	if c.identity == nil || c.config.ServerURL == "" || (!c.peerListOK[cid] && !c.directoryNewSessionsLocked(cid, time.Now())) {
 		c.mu.RUnlock()
 		return
 	}
@@ -656,7 +690,7 @@ func (c *Client) autoConnectCommunity(cid string) {
 		}
 		key := cid + "|" + peer.PeerID
 		c.mu.Lock()
-		if !c.communityRequestCurrentLocked(comm, server, generation) || !c.peerListOK[cid] || c.peerIncompatibleLocked(peer.PeerID, cid) {
+		if !c.communityRequestCurrentLocked(comm, server, generation) || !c.newSessionAllowedLocked(peer.PeerID, cid) || c.peerIncompatibleLocked(peer.PeerID, cid) {
 			c.mu.Unlock()
 			continue
 		}
@@ -697,10 +731,10 @@ func (c *Client) connectPeer(comm CommunityConfig, peerID string, endpoints []st
 	}()
 	c.mu.RLock()
 	current := c.communityRequestCurrentLocked(comm, server, generation)
-	fresh := c.peerListOK[cid]
+	allowed := c.newSessionAllowedLocked(peerID, cid)
 	blocked := c.peerIncompatibleLocked(peerID, cid)
 	c.mu.RUnlock()
-	if !current || !fresh || blocked {
+	if !current || !allowed || blocked {
 		return
 	}
 	sec, err := client.DialPeerEndpoints(endpoints, secret, c.identity, cid, peerID)
@@ -710,7 +744,7 @@ func (c *Client) connectPeer(comm CommunityConfig, peerID string, endpoints []st
 			c.mu.Unlock()
 			return
 		}
-		if !c.peerListOK[cid] {
+		if !c.newSessionAllowedLocked(peerID, cid) {
 			// Admission became stale while the dial was in flight. Do not
 			// install a session or emit a relay fallback from the old list.
 			c.mu.Unlock()
@@ -737,6 +771,10 @@ func (c *Client) connectPeer(comm CommunityConfig, peerID string, endpoints []st
 			return
 		}
 		go c.shareProfileWith(peerID, cid, nil, server)
+		if !c.serverWorkAllowed() {
+			log.Printf("automatic connection to %s failed while the server is unavailable", shortID(peerID))
+			return
+		}
 		if signalErr := client.SendSignal(server, cid, peerID, "DIAL "+advertisedListenAddr(listenAddr), c.identity); signalErr != nil {
 			log.Printf("automatic connection to %s failed; relay signal: %v", shortID(peerID), signalErr)
 		}
@@ -851,13 +889,13 @@ func (c *Client) handleConnectUI(w http.ResponseWriter, r *http.Request) {
 	endpoints, secret, cid, peerID := target.endpoints, target.secret, target.communityID, target.peerID
 	c.mu.RLock()
 	current := c.communityRequestCurrentLocked(target.community, server, generation)
-	fresh := c.peerListOK[cid]
+	allowed := c.newSessionAllowedLocked(peerID, cid)
 	c.mu.RUnlock()
 	if !current {
 		http.Error(w, "community configuration changed", http.StatusConflict)
 		return
 	}
-	if !fresh {
+	if !allowed {
 		http.Error(w, "peer list is stale; refresh before connecting", http.StatusConflict)
 		return
 	}
@@ -878,7 +916,7 @@ func (c *Client) handleConnectUI(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "community configuration changed", http.StatusConflict)
 			return
 		}
-		if !c.peerListOK[cid] {
+		if !c.newSessionAllowedLocked(peerID, cid) {
 			c.mu.Unlock()
 			http.Error(w, "peer list became stale", http.StatusConflict)
 			return
@@ -903,6 +941,10 @@ func (c *Client) handleConnectUI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// fallback: mark as relay mode and signal
+		if !c.serverWorkAllowed() {
+			http.Error(w, fmt.Sprintf("direct failed (%v); server unavailable", err), http.StatusBadGateway)
+			return
+		}
 		go c.shareProfileWith(peerID, cid, nil, server)
 		if signalErr := client.SendSignal(server, cid, peerID, "DIAL "+advertisedListenAddr(listenAddr), c.identity); signalErr != nil {
 			http.Error(w, fmt.Sprintf("direct failed (%v); relay signaling failed (%v)", err, signalErr), http.StatusBadGateway)

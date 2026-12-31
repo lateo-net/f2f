@@ -142,6 +142,9 @@ func (c *Client) pushWallHeld(communityID, secret string) {
 	if communityID == "" || secret == "" {
 		return
 	}
+	if !c.serverWorkAllowed() {
+		return
+	}
 	c.sendAllPresence()
 	c.mu.RLock()
 	n := len(c.wallQueue[communityID])

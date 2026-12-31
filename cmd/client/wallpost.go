@@ -10,6 +10,9 @@ import (
 // refreshWallPosts reloads, for every joined community, whether members may publish.
 // A failed read leaves the previous flag in place.
 func (c *Client) refreshWallPosts() {
+	if !c.serverWorkAllowed() {
+		return
+	}
 	c.mu.RLock()
 	comms := append([]CommunityConfig(nil), c.config.Communities...)
 	server := c.config.ServerURL
