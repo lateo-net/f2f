@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"f2f/internal/client"
+	"f2f/internal/protocol"
 	"f2f/internal/session"
 )
 
@@ -282,6 +283,7 @@ func (c *Client) applyPeerEventsForConfig(comm CommunityConfig, server string, g
 	list := append([]PeerView(nil), c.peers[cid]...)
 	var revoked []*session.SecureConn
 	knownChanged := false
+	profileChanged := false
 	for _, ev := range page.Events {
 		if ev.PeerID == "" || ev.PeerID == c.identity.ID {
 			continue
@@ -305,6 +307,12 @@ func (c *Client) applyPeerEventsForConfig(comm CommunityConfig, server string, g
 			}
 			continue
 		}
+		rawName := ev.Name
+		name, nameConforming := protocol.SanitizeNickname(rawName)
+		ev.Name = name
+		if c.notePresenceProfile(ev.PeerID, cid, rawName) {
+			profileChanged = true
+		}
 		c.clearRelayModeLocked(ev.PeerID, cid)
 		knownEndpoints := c.knownEndpointsLocked(cid, ev.PeerID)
 		found := false
@@ -316,6 +324,7 @@ func (c *Client) applyPeerEventsForConfig(comm CommunityConfig, server string, g
 			list[i].PublicEndpoint = ev.PublicEndpoint
 			list[i].PublicIP = ev.PublicIP
 			list[i].Name = ev.Name
+			list[i].NameHostile = !nameConforming
 			list[i].LastSeen = time.Now().Unix()
 			list[i].KnownEndpoints = knownEndpoints
 			list[i].Version, list[i].Compat, list[i].CompatKnown = peerClaim(ev.Version, ev.Compat)
@@ -329,6 +338,7 @@ func (c *Client) applyPeerEventsForConfig(comm CommunityConfig, server string, g
 			PublicEndpoint: ev.PublicEndpoint,
 			PublicIP:       ev.PublicIP,
 			Name:           ev.Name,
+			NameHostile:    !nameConforming,
 			LastSeen:       time.Now().Unix(),
 			Version:        claimedVersion,
 			Compat:         claimedCompat,
@@ -352,6 +362,9 @@ func (c *Client) applyPeerEventsForConfig(comm CommunityConfig, server string, g
 		if err := c.saveKnownPeers(); err != nil {
 			log.Printf("save known peers: %v", err)
 		}
+	}
+	if profileChanged {
+		c.saveProfiles()
 	}
 	c.autoConnectCommunity(cid)
 }
@@ -406,12 +419,14 @@ func (c *Client) refreshCommunityPeers(comm CommunityConfig, server string, gene
 	var views []PeerView
 	for _, p := range list {
 		claimedVersion, claimedCompat, compatKnown := peerClaim(p.Version, p.Compat)
+		name, nameConforming := protocol.SanitizeNickname(p.Name)
 		views = append(views, PeerView{
 			PeerID:         p.PeerID,
 			Endpoint:       p.Endpoint,
 			PublicEndpoint: p.PublicEndpoint,
 			PublicIP:       p.PublicIP,
-			Name:           p.Name,
+			Name:           name,
+			NameHostile:    !nameConforming,
 			LastSeen:       p.LastSeen,
 			Version:        claimedVersion,
 			Compat:         claimedCompat,
@@ -437,17 +452,19 @@ func (c *Client) refreshCommunityPeers(comm CommunityConfig, server string, gene
 		views[i].KnownEndpoints = c.knownEndpointsLocked(comm.ID, views[i].PeerID)
 	}
 	knownChanged := c.replaceKnownPeersLocked(comm.ID, views)
+	profileChanged := false
+	for _, p := range list {
+		if c.notePresenceProfile(p.PeerID, comm.ID, p.Name) {
+			profileChanged = true
+		}
+	}
 	c.peerListOK[comm.ID] = true
 	c.peers[comm.ID] = views
 	c.reconcileDirectStopLocked(comm.ID, views)
 	present := make(map[string]bool, len(views))
 	var revoked []*session.SecureConn
-	profileChanged := false
 	for _, p := range views {
 		present[p.PeerID] = true
-		if c.notePresenceProfile(p.PeerID, comm.ID, p.Name) {
-			profileChanged = true
-		}
 	}
 	// A peer still absent after the grace miss is no longer a member.
 	// A leave, kick, or ban arrives as an offline event and closes at once.

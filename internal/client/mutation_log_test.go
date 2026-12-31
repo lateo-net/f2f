@@ -70,3 +70,49 @@ func TestMutationLogRecordsChangeWithoutPayload(t *testing.T) {
 		t.Fatalf("hook route was not redacted: %s", logs.String())
 	}
 }
+
+// TestMutationLogHidesRoutineHookPoll checks that a moderator pull stays out of
+// the normal change log, returns with debug, and that a real hook change stays visible.
+func TestMutationLogHidesRoutineHookPoll(t *testing.T) {
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() {
+		log.SetOutput(previous)
+		SetMutationDebug(false)
+	})
+	SetMutationDebug(false)
+
+	body := `{"community_id":"aaaaaaaaaaaaaaaa","peer_id":"bbbbbbbbbbbbbbbb","payload":"hook|pull","signature":"do-not-log"}`
+	pull, err := http.NewRequest(http.MethodPost, "http://server/v1/community/hook", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logMutationRequest(pull)
+	if logs.Len() != 0 {
+		t.Fatalf("routine hook pull should stay out of the normal log: %s", logs.String())
+	}
+
+	logs.Reset()
+	enable, err := http.NewRequest(http.MethodPost, "http://server/v1/community/hook", strings.NewReader(`{"community_id":"aaaaaaaaaaaaaaaa","peer_id":"bbbbbbbbbbbbbbbb","payload":"hook|enable","signature":"do-not-log"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logMutationRequest(enable)
+	out := logs.String()
+	if !strings.Contains(out, "client change POST /v1/community/hook") || strings.Contains(out, "do-not-log") || strings.Contains(out, "hook|enable") {
+		t.Fatalf("hook enable should stay a safe change trace: %s", out)
+	}
+
+	logs.Reset()
+	SetMutationDebug(true)
+	logMutationRequest(pull)
+	out = logs.String()
+	if !strings.Contains(out, "client change POST /v1/community/hook") ||
+		!strings.Contains(out, "community=aaaaaaaa") || !strings.Contains(out, "peer=bbbbbbbb") {
+		t.Fatalf("debug hook pull was not logged: %s", out)
+	}
+	if strings.Contains(out, "do-not-log") || strings.Contains(out, "hook|pull") {
+		t.Fatalf("debug hook log exposed the payload: %s", out)
+	}
+}

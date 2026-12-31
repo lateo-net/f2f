@@ -462,6 +462,7 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 				"connected":       direct,
 				"relay":           c.relayModeFor(p.PeerID, cid) && !direct,
 				"name":            p.Name,
+				"hostile":         p.NameHostile,
 				"version":         p.Version,
 				"incompatible":    c.peerIncompatibleLocked(p.PeerID, cid),
 			})

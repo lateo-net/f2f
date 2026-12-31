@@ -600,6 +600,7 @@ type ChatMsg struct {
 	From           string              `json:"from"`
 	CommunityID    string              `json:"community_id,omitempty"` // community that owns this message; empty for global local bot history
 	Name           string              `json:"name,omitempty"`         // nickname at send time; wall readers keep it offline
+	NameHostile    bool                `json:"name_hostile,omitempty"` // historical name needed reception sanitization
 	Text           string              `json:"text"`
 	TS             int64               `json:"ts"`
 	PM             bool                `json:"pm"`
@@ -619,6 +620,7 @@ type PeerView struct {
 	PublicEndpoint string   `json:"public_endpoint,omitempty"`
 	PublicIP       string   `json:"public_ip,omitempty"`
 	Name           string   `json:"name,omitempty"`
+	NameHostile    bool     `json:"-"` // presence name needed reception sanitization
 	LastSeen       int64    `json:"last_seen"`
 	Version        string   `json:"-"`
 	Compat         int      `json:"-"`

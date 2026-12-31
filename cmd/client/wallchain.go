@@ -58,14 +58,16 @@ type wallRec struct {
 // Peer signed the report. Author wrote the post, and Name is the nickname
 // stored in that post. At is the server receipt time. TS is the message
 // time the buttons act on. Text is the post as it stood when the report was
-// replayed. An applied delete or a moderator ignore removes the line.
+// replayed. NameHostile records that the historical nickname needed reception
+// sanitization. An applied delete or a moderator ignore removes the line.
 type wallReport struct {
-	Peer   string
-	At     int64
-	TS     int64
-	Text   string
-	Author string
-	Name   string
+	Peer        string
+	At          int64
+	TS          int64
+	Text        string
+	Author      string
+	Name        string
+	NameHostile bool
 }
 
 // wallDownload is the unsigned GET /v1/wall body.
@@ -554,22 +556,24 @@ func foldWallChain(secrets []string, moderator string, legacy []ChatMsg, recs []
 			text := ""
 			author := ""
 			name := ""
+			nameHostile := false
 			for i := range msgs {
 				if msgs[i].TS == op.TS {
 					msgs[i].Reports++
 					text = msgs[i].Text
 					author = msgs[i].From
-					// A nickname that would not be shown on the wall is not shown here either.
-					if cleaned, ok := protocol.CleanNickname(msgs[i].Name); ok {
-						name = cleaned
-					}
+					// Keep the same safe, truncated label as the wall and retain
+					// the reception warning in the report metadata.
+					cleaned, conforming := protocol.SanitizeNickname(msgs[i].Name)
+					name = cleaned
+					nameHostile = msgs[i].NameHostile || !conforming
 					break
 				}
 			}
 			// An empty signer has nothing to show. The count above still matches a replay.
 			if rec.PeerID != "" {
 				reports = append(reports, wallReport{
-					Peer: rec.PeerID, At: rec.At, TS: op.TS, Text: text, Author: author, Name: name,
+					Peer: rec.PeerID, At: rec.At, TS: op.TS, Text: text, Author: author, Name: name, NameHostile: nameHostile,
 				})
 			}
 		case "delete":
@@ -707,14 +711,15 @@ func (c *Client) reportState() []map[string]any {
 		}
 		for _, rep := range c.wallReports[comm.ID] {
 			out = append(out, map[string]any{
-				"community": comm.Name,
-				"id":        comm.ID,
-				"peer":      rep.Peer,
-				"author":    rep.Author,
-				"name":      rep.Name,
-				"at":        rep.At,
-				"ts":        rep.TS,
-				"text":      rep.Text,
+				"community":    comm.Name,
+				"id":           comm.ID,
+				"peer":         rep.Peer,
+				"author":       rep.Author,
+				"name":         rep.Name,
+				"name_hostile": rep.NameHostile,
+				"at":           rep.At,
+				"ts":           rep.TS,
+				"text":         rep.Text,
 			})
 		}
 	}

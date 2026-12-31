@@ -11,11 +11,12 @@ import (
 	"f2f/internal/avatars"
 )
 
-// avatarCacheControl keeps avatar responses cached for one day, except in
-// debug mode where the browser must fetch fresh portraits.
+// avatarCacheControl keeps avatar responses cached for one day. In debug mode,
+// responses must be revalidated: no-store would leave an older cached response
+// in place instead of replacing it with the freshly fetched portrait.
 func avatarCacheControl() string {
 	if debugLogging {
-		return "no-store"
+		return "no-cache"
 	}
 	return "private, max-age=86400"
 }

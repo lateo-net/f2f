@@ -542,12 +542,12 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
     <div class="dropdown-body">
       <form id="form-nick" class="row">
         <label><span data-t="nickname"></span> <button type="button" class="info" data-tip-key="nickname_help">i</button></label>
-        <input id="nick" name="nick" maxlength="32" data-ph="nickname_placeholder" style="width:min(100%,240px)">
+        <input id="nick" name="nick" maxlength="16" data-ph="nickname_placeholder" style="width:min(100%,240px)">
         <button class="action-button action-primary" data-t="save"></button>
       </form>
       <form id="form-description" class="row">
         <label><span data-t="description"></span> <button type="button" class="info" data-tip-key="description_help">i</button></label>
-        <textarea id="description" name="description" rows="3" maxlength="512" data-ph="description_placeholder"></textarea>
+        <textarea id="description" name="description" rows="2" maxlength="32" data-ph="description_placeholder"></textarea>
         <button class="action-button action-primary" data-t="save"></button>
       </form>
       <p class="row"><span data-t="avatar_pick"></span> <button type="button" class="info" data-tip-key="avatar_pick_help">i</button></p>
@@ -716,10 +716,6 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
       </form>
     </div>
   </details>
-  <details id="polls-reports" class="dropdown" hidden>
-    <summary data-t="reports"></summary>
-    <div id="polls-reports-list" class="dropdown-body"></div>
-  </details>
 </section>
 
 <section id="panel-ideas" class="panel" hidden>
@@ -743,10 +739,6 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
         </div>
       </form>
     </div>
-  </details>
-  <details id="ideas-reports" class="dropdown" hidden>
-    <summary data-t="reports"></summary>
-    <div id="ideas-reports-list" class="dropdown-body"></div>
   </details>
 </section>
 
@@ -1998,7 +1990,7 @@ function fillMessages(el, msgs, emptyText) {
     }
     var body = '<div class="text rich">' + renderChatBody(m.text) + '</div>';
     var community = m.community_id || currentCommunity();
-    return '<div class="msg' + (m.streaming ? ' bot-streaming' : '') + '">' + avatarMarkup(m.from, '', community) + '<div class="body"><div class="msg-head"><div class="who"><span>' + esc(authorName(m.from, '', community)) + '</span>' + stamp + '</div>' + delivery + copy + '</div>' + body + '</div></div>';
+    return '<div class="msg' + (m.streaming ? ' bot-streaming' : '') + '">' + avatarMarkup(m.from, '', community) + '<div class="body"><div class="msg-head"><div class="who"><span>' + esc(authorName(m.from, '', community)) + '</span>' + hostileMark(null, m.from, community) + stamp + '</div>' + delivery + copy + '</div>' + body + '</div></div>';
   }).join('');
   if (near) el.scrollTop = el.scrollHeight;
 }
@@ -2113,6 +2105,16 @@ function incompatMark(p) {
   }
   return '<span class="incompat" data-tip="' + esc(tip) + '" role="img" aria-label="' + esc(tip) + '"><i></i>' + esc(T.peer_incompatible_badge || '') + '</span>';
 }
+// hostileMark signals profile text that needed reception sanitization. The
+// server and PROFILE paths carry the flag locally; it is never trusted as a
+// reason to skip sanitizing the text itself.
+function hostileMark(p, id, community, storedHostile) {
+  var prof = profileOf(id, community);
+  if (!storedHostile && !(p && p.hostile) && !(prof && prof.hostile)) return '';
+  var tip = T.peer_hostile || 'Potentiellement hostile';
+  var badge = T.peer_hostile_badge || 'Potentiellement hostile';
+  return '<span class="incompat hostile" data-tip="' + esc(tip) + '" role="img" aria-label="' + esc(tip) + '"><i></i>' + esc(badge) + '</span>';
+}
 function peopleHTML(list, selected, showModelToggle) {
   var h = '<h3>' + esc(T.participants) + '</h3>';
   var profileName = botProfile === 'expert' ? T.bot_model_expert : T.bot_model_default;
@@ -2128,16 +2130,16 @@ function peopleHTML(list, selected, showModelToggle) {
   if (!online.length) h += '<p class="help" style="padding:0 .8rem">' + esc(T.no_peers) + '</p>';
   online.forEach(function (p) {
     var id = esc(p.peer_id);
-    var label = p.name || short(p.peer_id);
+    var label = authorName(p.peer_id, '', currentCommunity());
     var description = profileDescription(p.peer_id, currentCommunity());
-    h += '<div class="person' + (selected === p.peer_id ? ' active' : '') + '" data-peer="' + id + '"><button type="button" class="pick" data-peer="' + id + '">' + avatarMarkup(p.peer_id) + '<span><strong>' + esc(label) + '</strong>' + incompatMark(p) + '<small>' + esc(p.endpoint || '') + (p.relay ? ' · ' + esc(T.relay_badge) : '') + '</small>' + (description ? '<small class="profile-description">' + esc(description) + '</small>' : '') + '</span></button></div>';
+    h += '<div class="person' + (selected === p.peer_id ? ' active' : '') + '" data-peer="' + id + '"><button type="button" class="pick" data-peer="' + id + '">' + avatarMarkup(p.peer_id) + '<span><strong>' + esc(label) + '</strong>' + incompatMark(p) + hostileMark(p, p.peer_id, currentCommunity()) + '<small>' + esc(p.endpoint || '') + (p.relay ? ' · ' + esc(T.relay_badge) : '') + '</small>' + (description ? '<small class="profile-description">' + esc(description) + '</small>' : '') + '</span></button></div>';
   });
   if (offline.length) {
     h += '<h3>' + esc(T.known_peers) + '</h3>';
     offline.forEach(function (p) {
-      var offLabel = p.name || short(p.peer_id);
+      var offLabel = authorName(p.peer_id, '', currentCommunity());
       var description = profileDescription(p.peer_id, currentCommunity());
-      h += '<div class="person known">' + avatarMarkup(p.peer_id) + '<strong>' + esc(offLabel) + '</strong>' + incompatMark(p) + '<small>' + esc(p.endpoint || '') + '</small>' + (description ? '<small class="profile-description">' + esc(description) + '</small>' : '') + (p.incompatible ? '' : '<button type="button" class="action-button action-secondary" data-act="connect" data-peer="' + esc(p.peer_id) + '">' + esc(T.connect_peer) + '</button>') + '</div>';
+      h += '<div class="person known">' + avatarMarkup(p.peer_id) + '<strong>' + esc(offLabel) + '</strong>' + incompatMark(p) + hostileMark(p, p.peer_id, currentCommunity()) + '<small>' + esc(p.endpoint || '') + '</small>' + (description ? '<small class="profile-description">' + esc(description) + '</small>' : '') + (p.incompatible ? '' : '<button type="button" class="action-button action-secondary" data-act="connect" data-peer="' + esc(p.peer_id) + '">' + esc(T.connect_peer) + '</button>') + '</div>';
     });
   }
   return h;
@@ -2222,7 +2224,7 @@ function paintChats() {
         var stamp = when ? '<time>' + esc(when) + '</time>' : '';
         var reportBtn = (state && m.from === state.self) ? '' : '<button type="button" class="action-button action-report" data-wall="report" data-ts="' + m.ts + '">' + esc(T.report) + '</button> ';
         var deleteBtn = (wallModerator || (state && m.from === state.self)) ? '<button type="button" class="action-button action-danger" data-wall="delete" data-ts="' + m.ts + '">' + esc(T.delete_msg) + '</button>' : '';
-        return '<article class="post">' + avatarMarkup(m.from, m.name) + '<div class="post-body"><div class="who"><span>' + esc(authorName(m.from, m.name)) + '</span>' + stamp + '</div><div class="text rich">' + renderWallBody(m.text) + '</div>' + reactionBar(m) + '<div class="msg-actions action-row">' + reportBtn + deleteBtn + '</div></div></article>';
+        return '<article class="post">' + avatarMarkup(m.from, m.name) + '<div class="post-body"><div class="who"><span>' + esc(authorName(m.from, m.name)) + '</span>' + hostileMark(null, m.from, cid, m.name_hostile) + stamp + '</div><div class="text rich">' + renderWallBody(m.text) + '</div>' + reactionBar(m) + '<div class="msg-actions action-row">' + reportBtn + deleteBtn + '</div></div></article>';
       }).join('');
     }
     box.scrollTop = near ? 0 : prev + box.scrollHeight - prevHeight;
@@ -2805,13 +2807,13 @@ function paintTerms() {
 // reportsPageSize is how many reports one section shows before the rest
 // stay behind the older-reports button. Each row starts folded.
 var reportsPageSize = 8;
-var reportsShown = { wall: reportsPageSize, theme: reportsPageSize };
+var reportsShown = { wall: reportsPageSize, theme: reportsPageSize, poll: reportsPageSize, idea: reportsPageSize };
 var reportsUnfolded = {};
 var templateSwatch = {};
 // resetReportWindow folds the list back to the first page.
 // Closing the dialog calls it, so the next open does not paint every report.
 function resetReportWindow() {
-  reportsShown = { wall: reportsPageSize, theme: reportsPageSize };
+  reportsShown = { wall: reportsPageSize, theme: reportsPageSize, poll: reportsPageSize, idea: reportsPageSize };
   reportsUnfolded = {};
 }
 // reportWho is the nickname and the short id of one person.
@@ -2910,12 +2912,108 @@ function skinPreview(name, id) {
   var ratio = (w >= 1 && h >= 1 && w <= 4096 && h <= 4096) ? ' style="aspect-ratio:' + w + ' / ' + h + '"' : '';
   return '<div class="skin-swatch"' + attr + '><img alt="" src="' + esc(img) + '"' + ratio + '><span>' + esc(name) + '</span></div>';
 }
+// communityItemReportRows flattens the moderator-only metadata already held in
+// the local state. Only communities this peer runs are included; archived item
+// bodies are never requested just to decorate a report.
+function communityItemReportRows(kind) {
+  var rows = [];
+  var communities = {};
+  ((state && state.communities) || []).forEach(function (c) {
+    if (c && c.creator && c.id) communities[c.id] = c.name || c.id;
+  });
+  var all = (state && state.community_items) || {};
+  Object.keys(all).forEach(function (cid) {
+    if (!communities[cid]) return;
+    var data = all[cid] || {};
+    (data[kind + '_reports'] || []).forEach(function (row) {
+      if (!row || !row.item_id || !row.peer_id || (row.kind && row.kind !== kind)) return;
+      rows.push({
+        community_id: cid,
+        community: communities[cid],
+        kind: kind,
+        item_id: row.item_id,
+        peer_id: row.peer_id,
+        at: row.at
+      });
+    });
+  });
+  // Keep each community's reports newest first, as the Wall report list does.
+  rows.sort(function (a, b) {
+    if (a.community_id !== b.community_id) return a.community_id < b.community_id ? -1 : 1;
+    return Number(b.at || 0) - Number(a.at || 0);
+  });
+  return rows;
+}
+// communityItemReportItem finds the active, already decrypted item. If it is
+// absent, the report remains actionable but its body is not fabricated.
+function communityItemReportItem(row) {
+  var all = (state && state.community_items) || {};
+  var data = all[row.community_id] || {};
+  var items = data[row.kind] || [];
+  for (var i = 0; i < items.length; i++) {
+    if (items[i] && items[i].id === row.item_id) return items[i];
+  }
+  return null;
+}
+// communityItemReportBody renders only content the local client has already
+// decrypted. Poll options are read-only here; voting stays in the item tab.
+function communityItemReportBody(item, kind) {
+  if (kind === 'poll') {
+    var poll = '<h3 class="poll-title">' + esc(item.body || '') + '</h3>';
+    if (item.options && item.options.length) {
+      poll += '<ul class="poll-options-list">';
+      item.options.forEach(function (option) {
+        poll += '<li class="poll-option">' + esc(option) + '</li>';
+      });
+      poll += '</ul>';
+    }
+    return poll;
+  }
+  var title = item.title || item.body || '';
+  var idea = '<h3 class="poll-title">' + esc(title) + '</h3>';
+  if (item.title && item.body) {
+    idea += '<div class="text rich">' + renderWallBody(String(item.body)) + '</div>';
+  }
+  return idea;
+}
+// communityItemReportCard is the community-item counterpart of reportCard.
+// Anonymous ideas use the generic avatar and never reveal their creator.
+function communityItemReportCard(row, withActions) {
+  var kind = row.kind === 'idea' ? 'idea' : 'poll';
+  var community = row.community_id || '';
+  var item = communityItemReportItem(row);
+  var key = 'item|' + community + '|' + kind + '|' + row.item_id + '|' + row.peer_id + '|' + String(row.at || 0);
+  var opened = reportsUnfolded[key] ? ' open' : '';
+  var sentenceKey = kind === 'poll' ? 'reports_line_poll' : 'reports_line_idea';
+  var title = item ? (kind === 'poll' ? item.body : (item.title || item.body)) : '';
+  title = String(title || short(row.item_id)).replace(/\s+/g, ' ').trim();
+  if (title.length > 80) title = title.slice(0, 79) + '…';
+  var sentence = String(T[sentenceKey] || '').replace('{title}', title).replace('{who}', reportWho(row.peer_id, '', community)).replace('{when}', templateWhen(row.at));
+  var poster = '';
+  var body = '<p>' + esc(T.reports_item_missing || T.reports_missing || '') + '</p>';
+  if (item) {
+    if (item.anonymous) {
+      poster = '<div class="poster">' + communityItemAvatar(item, community) + '<span>' + esc(T.anonymous_idea || '') + '</span></div>';
+    } else if (item.creator) {
+      poster = '<div class="poster">' + communityItemAvatar(item, community) + '<span>' + esc(communityItemAuthor(item, community)) + '</span></div>';
+    } else {
+      poster = '<p class="poster unknown">' + esc(T.reports_author_unknown || '') + '</p>';
+    }
+    body = communityItemReportBody(item, kind);
+  }
+  var actions = '';
+  if (withActions) {
+    actions = '<div class="msg-actions"><button type="button" class="action-button action-secondary" data-report="ignore" data-item-kind="' + esc(kind) + '" data-item-id="' + esc(row.item_id) + '" data-community="' + esc(community) + '">' + esc(T.report_ignore || '') + '</button></div>';
+  }
+  return '<details data-key="' + esc(key) + '"' + opened + '><summary><span class="report-head">'
+    + avatarMarkup(row.peer_id, '', community) + '<span>' + esc(sentence) + '</span></span></summary>'
+    + '<div class="report-body">' + poster + body + actions + '</div></details>';
+}
 // paintReports shows the moderator's report list beside the terms button.
-// Wall reports and theme reports are two sections. Each row is folded:
-// the summary names the kind, the post author or the uploading user, the reporter,
-// and the date. The reported element is inside, under that person's avatar. Only the newest
-// page of each section is painted.
-// The first opened row of a post or a theme has Ignore and Censor.
+// Wall, community-item and theme reports are separate sections. Each row is
+// folded: the summary names the kind, the reporter and the date. The reported
+// element is inside, under that person's avatar. Only the newest page of each
+// section is painted. The first opened row has the actions allowed for its kind.
 function paintReports() {
   var open = document.getElementById('reports-open');
   var box = document.getElementById('reports-box');
@@ -2932,7 +3030,9 @@ function paintReports() {
   });
   var rows = (state && state.reports) || [];
   var themes = (themeMod && templateThemeReports) || [];
-  if (!rows.length && !themes.length) {
+  var polls = communityItemReportRows('poll');
+  var ideas = communityItemReportRows('idea');
+  if (!rows.length && !themes.length && !polls.length && !ideas.length) {
     list.textContent = T.reports_empty || '';
     return;
   }
@@ -2941,17 +3041,43 @@ function paintReports() {
       + '<button type="button" class="action-button action-danger" data-report="censor" ' + attrs + '>' + esc(T.report_censor || '') + '</button></div>';
   }
   // reportCard is one folded report. The summary stays visible.
-  function reportCard(key, skin, peer, person, stored, when, body, actions, community) {
+  function reportCard(key, skin, peer, person, stored, when, body, actions, community, hostile) {
     var kind = skin ? 'skin' : 'post';
     var opened = reportsUnfolded[key] ? ' open' : '';
     var skinAttr = skin ? ' data-skin="' + esc(skin) + '"' : '';
     return '<details data-key="' + esc(key) + '"' + skinAttr + opened + '><summary><span class="report-head">'
-      + avatarMarkup(peer, '', community) + '<span>' + esc(reportSentence(kind, peer, person, stored, when, community)) + '</span></span></summary>'
+      + avatarMarkup(peer, '', community) + '<span>' + esc(reportSentence(kind, peer, person, stored, when, community)) + '</span>' + hostileMark(null, person, community, hostile) + '</span></summary>'
       + '<div class="report-body">' + posterChip(kind, person, stored, community) + body + (actions || '') + '</div></details>';
   }
   function moreButton(which, rest) {
     var n = Math.min(reportsPageSize, rest);
     return '<p><button type="button" class="action-button action-secondary" data-reports-more="' + which + '">' + esc(String(T.reports_more || '').replace('{n}', String(n))) + '</button></p>';
+  }
+  // itemSection paints one community-item kind with the same folded cards and
+  // eight-row pagination as the Wall and theme sections.
+  function itemSection(kind, reports) {
+    var shown = reportsShown[kind] || reportsPageSize;
+    var visible = reports.slice(0, shown);
+    var label = kind === 'poll' ? T.reports_polls : T.reports_ideas;
+    var html = '<h3>' + esc(label || '') + '</h3>';
+    var seen = {};
+    visible.forEach(function (r) { if (r && r.community_id) seen[r.community_id] = true; });
+    var many = Object.keys(seen).length > 1;
+    var last = '';
+    var acted = {};
+    visible.forEach(function (r) {
+      if (!r) return;
+      if (many && r.community_id !== last) {
+        html += '<h4>' + esc(r.community || r.community_id || '') + '</h4>';
+        last = r.community_id;
+      }
+      var target = r.community_id + '|' + r.kind + '|' + r.item_id;
+      var withActions = !acted[target];
+      if (withActions) acted[target] = true;
+      html += communityItemReportCard(r, withActions);
+    });
+    if (reports.length > visible.length) html += moreButton(kind, reports.length - visible.length);
+    return html;
   }
   var html = '';
   if (rows.length) {
@@ -2977,10 +3103,12 @@ function paintReports() {
         acted[target] = true;
         actions = reportActions('data-community="' + esc(r.id) + '" data-ts="' + esc(String(r.ts)) + '"');
       }
-      html += reportCard('wall|' + target + '|' + String(r.peer || ''), '', r.peer, r.author, r.name, when, body, actions, r.id);
+      html += reportCard('wall|' + target + '|' + String(r.peer || ''), '', r.peer, r.author, r.name, when, body, actions, r.id, r.name_hostile);
     });
     if (rows.length > visible.length) html += moreButton('wall', rows.length - visible.length);
   }
+  if (polls.length) html += itemSection('poll', polls);
+  if (ideas.length) html += itemSection('idea', ideas);
   if (themes.length) {
     html += '<h3>' + esc(T.reports_themes || '') + '</h3>';
     var shownThemes = reportsShown.theme || reportsPageSize;
@@ -2994,7 +3122,7 @@ function paintReports() {
         actions = reportActions('data-theme="' + esc(r.id) + '"');
       }
       var name = String(r.name || r.id);
-      html += reportCard('skin|' + r.id + '|' + String(r.peer || ''), r.id, r.peer, themeUploader(r.id, r), '', templateWhen(r.at), skinPreview(name, r.id), actions, '');
+      html += reportCard('skin|' + r.id + '|' + String(r.peer || ''), r.id, r.peer, themeUploader(r.id, r), '', templateWhen(r.at), skinPreview(name, r.id), actions, '', false);
     });
     if (themes.length > visibleThemes.length) html += moreButton('theme', themes.length - visibleThemes.length);
   }
@@ -3109,16 +3237,6 @@ function communityItemHTML(item, kind, archived, moderator, community, responses
     + body + results + reports
     + '<div class="msg-actions action-row">' + withdraw + communityItemActions(item, kind, archived, moderator) + '</div></div></article>';
 }
-// communityItemReportsHTML contains metadata only. It never includes an item
-// body or a report explanation.
-function communityItemReportsHTML(rows, kind) {
-  return (rows || []).map(function (row) {
-    var when = row.at ? new Date(row.at * 1000).toLocaleString() : '';
-    return '<div class="post"><div class="post-body"><div class="msg-head"><span class="who">' + esc(short(row.peer_id)) + '</span>'
-      + (when ? '<time>' + esc(when) + '</time>' : '') + '</div><p class="meta">' + esc(short(row.item_id)) + '</p>'
-      + '<button type="button" class="action-button action-secondary" data-item-ignore="1" data-kind="' + kind + '" data-id="' + esc(row.item_id) + '">' + esc(T.report_ignore || '') + '</button></div></div>';
-  }).join('');
-}
 // paintCommunityItems paints active counts in the tabs and keeps archive views
 // separate. A normal state refresh never changes the archive visibility flag.
 function paintCommunityItems() {
@@ -3175,15 +3293,6 @@ function paintCommunityItems() {
     var archiveButton = document.querySelector('[data-community-archives="' + kind + '"]');
     archiveButton.hidden = none;
     archiveButton.textContent = showArchives ? (T.items_active || '') : (T.archives || '');
-    var reports = data[kind + '_reports'] || [];
-    var reportsBox = document.getElementById(panel + '-reports');
-    reportsBox.hidden = none || !moderator || !reports.length;
-    var reportsList = document.getElementById(panel + '-reports-list');
-    var reportsHTML = communityItemReportsHTML(reports, kind);
-    if (reportsList.innerHTML !== reportsHTML) reportsList.innerHTML = reportsHTML;
-    if (pendingHere) {
-      reportsList.querySelectorAll('[data-item-ignore]').forEach(function (control) { control.disabled = true; });
-    }
   });
 }
 function paint() {
@@ -3471,7 +3580,8 @@ document.getElementById('reports-box').addEventListener('toggle', function (ev) 
 document.getElementById('reports-box').addEventListener('click', function (ev) {
   var more = ev.target.closest && ev.target.closest('[data-reports-more]');
   if (more) {
-    var which = more.getAttribute('data-reports-more') === 'theme' ? 'theme' : 'wall';
+    var which = more.getAttribute('data-reports-more') || 'wall';
+    if (['wall', 'theme', 'poll', 'idea'].indexOf(which) < 0) which = 'wall';
     reportsShown[which] = (reportsShown[which] || reportsPageSize) + reportsPageSize;
     paintReports();
     return;
@@ -3486,6 +3596,16 @@ document.getElementById('reports-box').addEventListener('click', function (ev) {
     return;
   }
   var community = btn.getAttribute('data-community') || '';
+  var itemKind = btn.getAttribute('data-item-kind') || '';
+  var itemID = btn.getAttribute('data-item-id') || '';
+  if (itemKind || itemID) {
+    if (action === 'ignore' && community && itemID && (itemKind === 'poll' || itemKind === 'idea')) {
+      communityItemPost(itemKind, '/community-items-ignore', {
+        community: community, kind: itemKind, id: itemID
+      }, function () { notice(T.report_ignored || '', 'ok'); }, btn);
+    }
+    return;
+  }
   var ts = Number(btn.getAttribute('data-ts') || '0');
   if (!community || !ts) return;
   if (action === 'censor') {
@@ -3778,8 +3898,21 @@ document.getElementById('form-avatar').addEventListener('submit', function (ev) 
 const avatarCacheRefresh = __AVATAR_CACHE_REFRESH__;
 var avatarCatalogReady = false;
 var avatarCatalogLoading = false;
-// In debug mode, the nonce makes the browser bypass cached portraits.
-var avatarCatalogNonce = avatarCacheRefresh ? String(Date.now()) : '';
+// refreshAvatarFace reloads a portrait from the origin and displays the fresh
+// bytes. A reload updates the browser cache, unlike a no-store request, so the
+// next launch without debug does not resurrect the older portrait.
+function refreshAvatarFace(img) {
+  var url = img.dataset.avatarUrl;
+  fetch(url, {cache: 'reload'}).then(function (r) {
+    if (!r.ok) throw new Error('avatar');
+    return r.blob();
+  }).then(function (blob) {
+    // Object URLs are released automatically when this page is unloaded.
+    img.src = URL.createObjectURL(blob);
+  }).catch(function () {
+    // Do not fall back to an image that could come from the stale cache.
+  });
+}
 // loadAvatarCatalog fills the provided portraits once the Avatar section is open.
 // Faces are local images, not data URLs, so the 2-second /state poll stays small.
 function loadAvatarCatalog() {
@@ -3788,10 +3921,9 @@ function loadAvatarCatalog() {
   if (!box || !panel || !panel.open || avatarCatalogReady || avatarCatalogLoading) return;
   avatarCatalogLoading = true;
   var catalogURL = '/avatar-catalog';
-  if (avatarCacheRefresh) {
-    catalogURL += '?refresh=' + encodeURIComponent(avatarCatalogNonce);
-  }
-  fetch(catalogURL, {cache: avatarCacheRefresh ? 'no-store' : 'default'}).then(function (r) {
+  // Keep the canonical URL: reload replaces its cached entry, while a nonce
+  // would only create a separate entry and leave the old one untouched.
+  fetch(catalogURL, {cache: avatarCacheRefresh ? 'reload' : 'default'}).then(function (r) {
     if (!r.ok) throw new Error('avatars');
     return r.json();
   }).then(function (data) {
@@ -3803,13 +3935,16 @@ function loadAvatarCatalog() {
       for (var n = 0; n < nFaces; n++) {
         var pick = String(sheet.id || '') + '/' + n;
         var faceURL = '/avatar-face?sheet=' + encodeURIComponent(sheet.id || '') + '&n=' + n;
-        if (avatarCacheRefresh) {
-          faceURL += '&v=' + encodeURIComponent(avatarCatalogNonce);
-        }
-        cells += '<button type="button" class="avatar-pick" data-avatar-pick="' + esc(pick) + '" aria-label="' + esc(title + ' ' + (n + 1)) + '"><img alt="" src="' + faceURL + '"></button>';
+        var image = avatarCacheRefresh ?
+          '<img alt="" data-avatar-url="' + esc(faceURL) + '">' :
+          '<img alt="" src="' + esc(faceURL) + '">';
+        cells += '<button type="button" class="avatar-pick" data-avatar-pick="' + esc(pick) + '" aria-label="' + esc(title + ' ' + (n + 1)) + '">' + image + '</button>';
       }
       return '<div class="avatar-sheet"><h3>' + esc(title) + '</h3><div class="avatar-grid">' + cells + '</div></div>';
     }).join('');
+    if (avatarCacheRefresh) {
+      box.querySelectorAll('img[data-avatar-url]').forEach(refreshAvatarFace);
+    }
     box.hidden = sheets.length === 0;
     avatarCatalogReady = true;
     paintAvatarPicks();

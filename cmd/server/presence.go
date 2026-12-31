@@ -181,11 +181,14 @@ func (s *Server) handlePresence(w http.ResponseWriter, r *http.Request) {
 		s.logRejected(req.PeerID, req.CommunityID, claimed, "too many failures")
 		return
 	}
-	name, nameOK := protocol.CleanNickname(req.Name)
-	if !nameOK || !protocol.ValidPresenceEndpoint(req.Endpoint) || !protocol.ValidPresenceEndpoint(req.PublicEndpoint) {
+	// Display limits are enforced by each receiving client. The server only
+	// rejects transport ambiguity so a hostile or older name can still reach
+	// those clients, which truncate it and display their warning.
+	if !protocol.ValidPresenceNickname(req.Name) || !protocol.ValidPresenceEndpoint(req.Endpoint) || !protocol.ValidPresenceEndpoint(req.PublicEndpoint) {
 		http.Error(w, "pseudonyme ou endpoint refusé", http.StatusBadRequest)
 		return
 	}
+	name := req.Name
 	payload := protocol.PresenceBody(req.Endpoint, req.PublicEndpoint, req.PublicKey, name)
 	if !signedPeer(pub, req.CommunityID, req.PeerID, req.Timestamp, payload, sig) {
 		s.logRejected(req.PeerID, req.CommunityID, claimed, "invalid signature")

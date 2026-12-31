@@ -324,7 +324,7 @@ Quand la création est autorisée, une même adresse IP peut créer au plus **4 
 
 ### Limites HTTP et traces de changement
 
-Avant le routage, le serveur public réserve au plus **8 requêtes POST par seconde et par adresse**, avec une rafale de **64**. Cette limite distincte couvre aussi les routes inexistantes et les corps malformés ; une rafale excessive reçoit `429`. Les limites spécialisées des index, du mur, des templates et de la modération restent applicables séparément. Le client journalise les envois de changement sous la forme `client change POST <route>`, sans corps, signature ni secret. Le serveur journalise les mutations reçues, mais pas les lectures ordinaires de listes comme `community item listed`.
+Avant le routage, le serveur public réserve au plus **8 requêtes POST par seconde et par adresse**, avec une rafale de **64**. Cette limite distincte couvre aussi les routes inexistantes et les corps malformés ; une rafale excessive reçoit `429`. Les limites spécialisées des index, du mur, des templates et de la modération restent applicables séparément. Le client journalise les envois de changement sous la forme `client change POST <route>`, sans corps, signature ni secret. Le sondage périodique du webhook de forge (`hook|pull`) n’écrit cette ligne qu’avec `-debug`. Le serveur journalise les mutations reçues, mais pas les lectures ordinaires de listes comme `community item listed`.
 
 ### Index de recherche
 

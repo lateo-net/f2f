@@ -47,6 +47,6 @@ Choisis un emoji pour réagir ; choisir un autre emoji le remplace, et désactiv
 
 ## Archives, signalements et confidentialité
 
-Les archives ne sont téléchargées que lorsque tu demandes explicitement de les consulter. Un membre peut signaler un élément qui ne lui appartient pas, y compris une idée anonyme ; le signalement ne contient ni le corps ni une explication. Le modérateur peut ignorer un signalement sans supprimer l'élément.
+Les archives ne sont téléchargées que lorsque tu demandes explicitement de les consulter. Un membre peut signaler un élément qui ne lui appartient pas, y compris une idée anonyme ; le signalement ne contient ni le corps ni une explication. Le modérateur retrouve ces signalements dans la fenêtre **Signalements** en haut de l'écran, sous **Sondages** ou **Boîte à idées**. La ligne se replie et **Ignorer** efface les signalements sans supprimer l'élément.
 
 Si `community_items` est désactivé par l'administrateur, les sondages et la boîte à idées ne sont pas disponibles. Le Bot LLM peut expliquer leur fonctionnement, mais il ne liste pas les éléments actifs et ne vote pas à ta place : utilise les onglets **Sondages** et **Boîte à idées**.

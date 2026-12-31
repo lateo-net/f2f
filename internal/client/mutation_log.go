@@ -6,7 +6,19 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync/atomic"
 )
+
+// mutationDebug is set once at client startup. Routine hook polls stay out of
+// the normal log and reappear only when this flag is on.
+var mutationDebug atomic.Bool
+
+// SetMutationDebug records whether the client was started with -debug.
+// The moderator hook poll is a read repeated on the wall cadence; its change
+// line is useful only while diagnosing that poll.
+func SetMutationDebug(on bool) {
+	mutationDebug.Store(on)
+}
 
 // mutationLogSkipped reports POST routes that only probe, query, or relay
 // routine traffic. They are deliberately excluded so heartbeats, model calls,
@@ -82,13 +94,46 @@ func botMutationRequest(req *http.Request) bool {
 	return false
 }
 
+// hookRoutineRequest reports a moderator hook read: pull or status.
+// Those calls repeat while the client moderates a community, and the change
+// line cannot say whether a notice was returned. An unreadable body is treated
+// as routine so a poll cannot refill the normal log.
+func hookRoutineRequest(req *http.Request) bool {
+	if req == nil || req.URL == nil || req.URL.Path != "/v1/community/hook" {
+		return false
+	}
+	if req.GetBody == nil {
+		return true
+	}
+	body, err := req.GetBody()
+	if err != nil {
+		return true
+	}
+	defer body.Close()
+	var payload struct {
+		Payload string `json:"payload"`
+	}
+	if json.NewDecoder(io.LimitReader(body, 16<<10)).Decode(&payload) != nil {
+		return true
+	}
+	switch strings.TrimSpace(payload.Payload) {
+	case "hook|pull", "hook|status":
+		return true
+	default:
+		return false
+	}
+}
+
 // logMutationRequest records one outgoing change without logging its payload.
-// Replayable bodies are used only to classify bot commands and read identifiers.
+// Replayable bodies are used only to classify bot commands, hook reads, and identifiers.
 func logMutationRequest(req *http.Request) {
 	if req == nil || req.URL == nil || req.Method != http.MethodPost {
 		return
 	}
 	if mutationLogSkipped(req.URL.Path) && (req.URL.Path != "/v1/bot" || !botMutationRequest(req)) {
+		return
+	}
+	if !mutationDebug.Load() && hookRoutineRequest(req) {
 		return
 	}
 	identity, _ := communityRequestID(req)

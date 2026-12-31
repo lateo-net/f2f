@@ -141,6 +141,7 @@ func main() {
 	debug := flag.Bool("debug", false, "log HTTP diagnostics and force avatar cache refresh")
 	flag.Parse()
 	debugLogging = *debug
+	client.SetMutationDebug(*debug)
 
 	c, err := NewClient()
 	if err != nil {

@@ -74,8 +74,9 @@ func TestAvatarCatalogAndFaceStayLocal(t *testing.T) {
 	}
 }
 
-// TestAvatarCacheRefreshInDebugMode checks that debug mode disables avatar
-// caching for both the catalog and the portraits.
+// TestAvatarCacheRefreshInDebugMode checks that debug mode requires avatar
+// revalidation for both the catalog and the portraits, allowing the browser to
+// replace an older cached response instead of leaving it untouched.
 func TestAvatarCacheRefreshInDebugMode(t *testing.T) {
 	previous := debugLogging
 	debugLogging = true
@@ -93,14 +94,15 @@ func TestAvatarCacheRefreshInDebugMode(t *testing.T) {
 		if rr.Code != http.StatusOK {
 			t.Fatalf("GET %s: %d %s", path, rr.Code, rr.Body.String())
 		}
-		if got := rr.Header().Get("Cache-Control"); got != "no-store" {
-			t.Fatalf("GET %s Cache-Control = %q, want no-store", path, got)
+		if got := rr.Header().Get("Cache-Control"); got != "no-cache" {
+			t.Fatalf("GET %s Cache-Control = %q, want no-cache", path, got)
 		}
 	}
 }
 
 // TestRenderHomeAvatarCacheRefreshFollowsDebugMode checks that the page gets
-// the debug switch instead of leaving its placeholder in the JavaScript.
+// the debug switch instead of leaving its placeholder in the JavaScript. Debug
+// must reload canonical URLs so fresh responses replace the browser cache.
 func TestRenderHomeAvatarCacheRefreshFollowsDebugMode(t *testing.T) {
 	c, err := NewClient()
 	if err != nil {
@@ -121,12 +123,22 @@ func TestRenderHomeAvatarCacheRefreshFollowsDebugMode(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("renderHome: %d %s", rec.Code, rec.Body.String())
 		}
+		page := rec.Body.String()
 		needle := "const avatarCacheRefresh = " + tc.want + ";"
-		if !strings.Contains(rec.Body.String(), needle) {
+		if !strings.Contains(page, needle) {
 			t.Fatalf("rendered page missing %q", needle)
 		}
-		if strings.Contains(rec.Body.String(), "__AVATAR_CACHE_REFRESH__") {
+		if strings.Contains(page, "__AVATAR_CACHE_REFRESH__") {
 			t.Fatal("avatar cache placeholder was not replaced")
+		}
+		if strings.Contains(page, "avatarCatalogNonce") || strings.Contains(page, "catalogURL += '?refresh='") || strings.Contains(page, "faceURL += '&v='") {
+			t.Fatal("avatar refresh must use canonical URLs to replace cached entries")
+		}
+		if tc.debug {
+			if !strings.Contains(page, "fetch(catalogURL, {cache: avatarCacheRefresh ? 'reload' : 'default'})") ||
+				!strings.Contains(page, "fetch(url, {cache: 'reload'})") {
+				t.Fatal("debug avatar requests must reload and update the browser cache")
+			}
 		}
 	}
 }

@@ -144,11 +144,11 @@ Les commandes du bot `/peers`, `/status` et `/diag` affichent les pairs en ligne
 
 ### Pseudonyme et participants
 
-Dans **Paramètres**, tu peux choisir un pseudonyme de 32 caractères au plus. Il est signé et partagé avec les autres membres ; un champ vide affiche ton identifiant court. Le mur garde ce nom dans le message chiffré : les autres le voient même si tu n'es plus en ligne. Une image de profil JPEG ou PNG est réduite (96 pixels, 32 Ko au plus) puis envoyée aux membres connectés, en direct ou par le relais chiffré. Tant qu'ils ne l'ont pas reçue, ils voient des initiales. Un clic sur un participant ouvre son chat privé.
+Dans **Paramètres > Avatar**, tu peux choisir un pseudonyme de 16 caractères au plus. Il est assaini, signé et partagé avec les autres membres ; un champ vide affiche ton identifiant court. Le mur garde ce nom dans le message chiffré : les autres le voient même si tu n'es plus en ligne. Une image de profil JPEG ou PNG est réduite (96 pixels, 32 Ko au plus) puis envoyée aux membres connectés, en direct ou par le relais chiffré. Tant qu'ils ne l'ont pas reçue, ils voient des initiales. Un clic sur un participant ouvre son chat privé.
 
 Dans **Paramètres > Avatar**, des portraits fournis avec le client sont proposés par thèmes, avant le formulaire d’ajout. Un clic en choisit un. Le survol montre l’image à sa taille réelle. Tu peux toujours ajouter la tienne en JPEG ou PNG. Les avatars des auteurs sont aussi affichés dans les sondages et la boîte à idées, comme sur le Wall. Pour éviter les rafales, un changement d’avatar n’est transmis aux pairs qu’après **30 secondes sans nouveau changement** ; le dernier avatar est alors envoyé.
 
-Le champ **Description** dans **Paramètres > Avatar** accepte 512 caractères au plus. Il est enregistré localement et inclus dans le profil partagé avec les autres membres, puis affiché dans leurs cartes de participant. Les anciens profils sans ce champ conservent leur description existante lors d’une mise à jour.
+Le champ **Description** dans **Paramètres > Avatar** accepte deux lignes et 32 caractères au total, saut de ligne compris. Il est assaini, enregistré localement et inclus dans le profil partagé avec les autres membres, puis affiché dans leurs cartes de participant. Les anciens profils sans ce champ conservent leur description existante lors d’une mise à jour. À la réception, chaque client contrôle aussi ces textes : s’ils ne respectent pas ces limites, l’affichage est assaini et tronqué et la pastille **Potentiellement hostile** apparaît, sans empêcher les autres informations du profil d’être utilisées.
 
 ### Chat room
 
@@ -203,12 +203,12 @@ Le modérateur a aussi **Signalements**, à gauche de **Conditions**. Ce bouton 
 Dans **Signalements** :
 
 - La croix en haut ferme la fenêtre. La liste défile en dessous.
-- Le mur et les thèmes sont séparés.
-- Une ligne repliée nomme la publication et son auteur, ou le thème et l’utilisateur qui l’a envoyé, puis la personne qui l’a signalée et la date.
-- L’ouvrir montre cette personne, puis le message, ou le nom du thème avec l’aperçu préparé par le serveur.
+- Le mur, les sondages, les idées et les thèmes sont séparés.
+- Une ligne repliée nomme la publication, le sondage ou l'idée, puis la personne qui l'a signalée et la date. Pour un thème, elle nomme l'utilisateur qui l'a envoyé.
+- L'ouvrir montre cette personne, puis le message, le contenu du sondage ou de l'idée, ou le nom du thème avec l'aperçu préparé par le serveur. Une idée anonyme ne révèle pas son auteur.
 - Les huit plus récents de chaque catégorie sont affichés. Un bouton révèle les plus anciens, huit par huit.
-- **Ignorer** retire le signalement et laisse le message. Un nouveau signalement réaffiche une publication ignorée.
-- **Censurer** retire le message pour tout le monde, après confirmation.
+- **Ignorer** retire le signalement et laisse le message, le sondage ou l'idée. Un nouveau signalement réaffiche un élément ignoré.
+- **Censurer** retire un message ou un thème pour tout le monde, après confirmation.
 
 Le détail est dans le [Guide du modérateur](../moderateurs/MODERATOR-GUIDE.md).
 

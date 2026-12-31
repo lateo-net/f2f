@@ -38,12 +38,13 @@ Le serveur n’accepte ces actions que de la part du modérateur, et jamais cont
 **Signalements** est à gauche de **Conditions**, dans le groupe des boutons de l’utilisateur. Il apparaît pour le modérateur de communauté, et aussi pour un pair inscrit dans `theme_moderators`. **Conditions** reste le plus à droite. Les boutons d’administration du serveur forment l’autre groupe, à gauche.
 
 - La croix en haut ferme la fenêtre. La liste défile en dessous.
-- La fenêtre a deux parties : **Mur** et **Thèmes**.
-- Une ligne repliée se lit « Publication de … signalée par … le … : ». Le premier nom est l’auteur.
-- Ouvrir la ligne montre l’avatar, le pseudonyme et l’identifiant court de la personne qui a signalé, puis le message avec la même mise en forme que sur le mur.
+- La fenêtre a quatre parties : **Mur**, **Sondages**, **Boîte à idées** et **Thèmes**.
+- Une ligne repliée se lit « Publication de … signalée par … le … : ». Le premier nom est l'auteur.
+- Pour un sondage ou une idée, la ligne indique qui a signalé et quand. L'ouvrir montre l'auteur — ou « Idée anonyme » sans révéler son créateur —, le contenu et **Ignorer**.
+- Ouvrir une ligne de mur montre l'avatar, le pseudonyme et l'identifiant court de la personne qui a signalé, puis le message avec la même mise en forme que sur le mur.
 - Si cette personne n’est pas connue, la ligne le dit. À défaut de pseudonyme ou d’avatar, le client affiche un identifiant court et des initiales.
 - La date est l’heure d’enregistrement sur le serveur. Si elle manque, le serveur en cours ne l’envoie pas encore : elle apparaît après son redémarrage.
-- Les huit signalements les plus récents sont affichés. Un bouton révèle les plus anciens, huit par huit.
+- Les huit signalements les plus récents de chaque section sont affichés. Un bouton révèle les plus anciens, huit par huit.
 
 ### Ignorer ou censurer
 

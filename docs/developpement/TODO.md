@@ -124,6 +124,7 @@ Légende :
 - [ ] Chat vocal (PM et chatroom) :
   - [ ] Indicateur visuel lorsqu’un participant est en train de parler.
   - [ ] Coupe du son distincte pour tous les PM d’un côté et pour la chatroom de l’autre.
+- [?] Relais de chat par un pair, si le serveur est indisponible et que le lien direct échoue. Hors du premier chantier d’annuaire : les trames resteraient chiffrées, sans droit de modération.
 - [~] Sondages de communauté :
   - [x] Tous les membres peuvent proposer un sondage.
   - [x] Maximum 2 sondages actifs par membre, sans limite pour le modérateur.
