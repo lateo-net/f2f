@@ -3775,8 +3775,11 @@ document.getElementById('form-avatar').addEventListener('submit', function (ev) 
   }).catch(function (e) { notice(e.message); });
   withFormPending(form, pending, waitRow);
 });
+const avatarCacheRefresh = __AVATAR_CACHE_REFRESH__;
 var avatarCatalogReady = false;
 var avatarCatalogLoading = false;
+// In debug mode, the nonce makes the browser bypass cached portraits.
+var avatarCatalogNonce = avatarCacheRefresh ? String(Date.now()) : '';
 // loadAvatarCatalog fills the provided portraits once the Avatar section is open.
 // Faces are local images, not data URLs, so the 2-second /state poll stays small.
 function loadAvatarCatalog() {
@@ -3784,7 +3787,11 @@ function loadAvatarCatalog() {
   var panel = document.querySelector('details[data-section="avatar"]');
   if (!box || !panel || !panel.open || avatarCatalogReady || avatarCatalogLoading) return;
   avatarCatalogLoading = true;
-  fetch('/avatar-catalog').then(function (r) {
+  var catalogURL = '/avatar-catalog';
+  if (avatarCacheRefresh) {
+    catalogURL += '?refresh=' + encodeURIComponent(avatarCatalogNonce);
+  }
+  fetch(catalogURL, {cache: avatarCacheRefresh ? 'no-store' : 'default'}).then(function (r) {
     if (!r.ok) throw new Error('avatars');
     return r.json();
   }).then(function (data) {
@@ -3795,7 +3802,11 @@ function loadAvatarCatalog() {
       var nFaces = sheet.faces || 16;
       for (var n = 0; n < nFaces; n++) {
         var pick = String(sheet.id || '') + '/' + n;
-        cells += '<button type="button" class="avatar-pick" data-avatar-pick="' + esc(pick) + '" aria-label="' + esc(title + ' ' + (n + 1)) + '"><img alt="" src="/avatar-face?sheet=' + encodeURIComponent(sheet.id || '') + '&n=' + n + '"></button>';
+        var faceURL = '/avatar-face?sheet=' + encodeURIComponent(sheet.id || '') + '&n=' + n;
+        if (avatarCacheRefresh) {
+          faceURL += '&v=' + encodeURIComponent(avatarCatalogNonce);
+        }
+        cells += '<button type="button" class="avatar-pick" data-avatar-pick="' + esc(pick) + '" aria-label="' + esc(title + ' ' + (n + 1)) + '"><img alt="" src="' + faceURL + '"></button>';
       }
       return '<div class="avatar-sheet"><h3>' + esc(title) + '</h3><div class="avatar-grid">' + cells + '</div></div>';
     }).join('');

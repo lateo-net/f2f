@@ -138,7 +138,7 @@ func openBrowser(url string) {
 // main starts the local client, its peer listener, and the web interface.
 func main() {
 	daemon := flag.Bool("daemon", false, "run in background with tray icon")
-	debug := flag.Bool("debug", false, "log HTTP diagnostics for server connectivity and index uploads")
+	debug := flag.Bool("debug", false, "log HTTP diagnostics and force avatar cache refresh")
 	flag.Parse()
 	debugLogging = *debug
 

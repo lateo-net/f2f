@@ -247,6 +247,11 @@ func (c *Client) renderHome(w http.ResponseWriter) {
 		return
 	}
 	page := strings.ReplaceAll(homePage, "__TEXTS__", string(texts))
+	avatarRefresh := "false"
+	if debugLogging {
+		avatarRefresh = "true"
+	}
+	page = strings.ReplaceAll(page, "__AVATAR_CACHE_REFRESH__", avatarRefresh)
 	css := c.templateCSS(server, tplID)
 	c.noteTemplateStamp(tplID, css)
 	page = strings.ReplaceAll(page, "__EXTRA_CSS__", css)

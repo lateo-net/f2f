@@ -11,6 +11,15 @@ import (
 	"f2f/internal/avatars"
 )
 
+// avatarCacheControl keeps avatar responses cached for one day, except in
+// debug mode where the browser must fetch fresh portraits.
+func avatarCacheControl() string {
+	if debugLogging {
+		return "no-store"
+	}
+	return "private, max-age=86400"
+}
+
 // handleAvatarCatalog lists the portrait sheets compiled into this client.
 // The pictures themselves are fetched one face at a time, so /state stays small.
 func (c *Client) handleAvatarCatalog(w http.ResponseWriter, r *http.Request) {
@@ -24,7 +33,7 @@ func (c *Client) handleAvatarCatalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("Cache-Control", avatarCacheControl())
 	if r.Method == http.MethodHead {
 		return
 	}
@@ -55,7 +64,7 @@ func (c *Client) handleAvatarFace(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", mime)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("Cache-Control", avatarCacheControl())
 	w.Header().Set("Content-Length", strconv.Itoa(len(face.Pixels)))
 	if r.Method == http.MethodHead {
 		return

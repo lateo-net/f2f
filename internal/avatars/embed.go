@@ -1,5 +1,3 @@
-// Package avatars holds the 4×4 portrait sheets compiled into the client.
-// The pictures stay in this folder so a checkout and the binary share one copy.
 package avatars
 
 import "embed"
