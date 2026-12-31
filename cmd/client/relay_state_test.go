@@ -54,6 +54,7 @@ func TestRelayFrameAllowlist(t *testing.T) {
 		relayTestFrame(t, "SEARCH", files.SearchReq{Query: "file"}),
 		relayTestFrame(t, "SEARCH_RESP", files.SearchResp{}),
 		relayTestFrame(t, "GET", files.GetReq{Name: "file.txt"}),
+		[]byte("VOICE dddddddddddddddddddddddddddddddd.pm.ZGF0YQ=="),
 		[]byte("DELIVERY " + deliveryID + "\nGET {}"),
 		[]byte("DELIVERY_ACK not-an-id"),
 		[]byte("CHAT"),

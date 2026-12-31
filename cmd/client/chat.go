@@ -82,6 +82,9 @@ func (c *Client) handleMessageForSession(from, communityID string, raw []byte, s
 		c.handleSearchRespForSession(from, communityID, payload, sec)
 	case "GET":
 		c.handleGetForSession(from, communityID, payload, sec)
+	case "VOICE":
+		// Voice signaling may use a direct session, never the relay path.
+		c.handleDirectVoiceFrame(from, communityID, payload, sec)
 	default:
 		log.Printf("unknown msg type %s from %s", typ, shortID(from))
 	}
@@ -797,7 +800,7 @@ func (c *Client) localBot(lang, msg string) string {
 			{"/info gpu", "Cartes graphiques"},
 			{"/info load", "Charge et durée de fonctionnement"},
 			{"/info temp", "Températures des capteurs"},
-			{"/info llm", "État et modèles configurés"},
+			{"/info llm", "État, modèles configurés et modèle audio"},
 		})
 	case guides.InfoAPICommand(msg):
 		// The protocol table is compiled into the client, so this reading

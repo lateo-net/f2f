@@ -120,4 +120,13 @@ button.avatar-pick img { background: #1e2228; }
 .spoiler { background: #0e0f11; }
 .spoiler.open { background: #2a2e35; color: #e8eaed; }
 fieldset.soon { border-color: #5c6570; }
+.status { background: #1e3a5f; color: #e8eaed; }
+.incoming { background: #3a3018 !important; border-color: #8a7040 !important; color: #e8eaed !important; }
+#room-members li, #speaking-list li { background: #1e2228; }
+.speaking { background: #1e3a5f; color: #8ab4f8; }
+.link, .muted { color: #b8c0cc; }
+button.secondary { background: #2a2e35; color: #e8eaed; border-color: #4a5260; }
+.chat-log { background: #1e2228; }
+#chat-text { background: #1c1e22; color: #e8eaed; border: 1px solid #3a404a; }
+.share-stage, .voice-dock { background: transparent; }
 `

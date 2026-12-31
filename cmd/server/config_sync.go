@@ -203,6 +203,7 @@ func configFileDefaults(lan bool) *orderedObject {
 	obj.set("ollama_model", cfg.OllamaModel)
 	obj.set("ollama_expert_model", "")
 	obj.set("ollama_decision_model", "")
+	obj.set("ollama_transcribe_model", cfg.OllamaTranscribeModel)
 	obj.set("mod_level", "off")
 	obj.set("mod_prompt", cfg.ModPrompt)
 	obj.set("index_ttl_hours", cfg.IndexTTLHours)

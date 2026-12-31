@@ -5,6 +5,7 @@
   "ollama_model": "ministral-3:3b",
   "ollama_expert_model": "muse-glimmer:30b",
   "ollama_decision_model": "d1:3b",
+  "ollama_transcribe_model": "",
   "mod_level": "off",
   "mod_prompt": "Cette communauté est familiale. Pas de contenu sexuel, violent ou haineux. On peut plaisanter mais sans blesser. Réponds uniquement YES ou NO.",
   "index_ttl_hours": 128,

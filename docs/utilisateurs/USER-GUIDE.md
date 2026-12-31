@@ -15,7 +15,7 @@ Bienvenue dans f2f. Ce nom signifie friend to friend (d’ami à ami). C’est u
 
 1. Ouvre l’URL enregistrée dans `f2f-ui.url` (dans le dossier de configuration). Le journal affiche seulement `http://127.0.0.1:1337/`. Le fichier contient le jeton d’accès : ne le partage pas. Après l’ouverture, la page retire ce jeton de la barre d’adresse.
 2. N’utilise pas le port P2P pour ouvrir l’interface. Il est distinct du port web et apparaît séparément dans les logs. Si l’administrateur a fixé des plages de ports, le client écoute dans ces plages. Un port déjà enregistré est conservé tant qu’il y appartient. Sur le même réseau local, deux clients se cherchent aussi directement et essaient d’abord l’IPv4. Cette recherche locale ne remplace pas le serveur : tant que le serveur répond, une nouvelle connexion directe demande qu’il reconnaisse le pair.
-3. L’interface contient les onglets **Mur**, **Chat privé**, **Chat room**, **Transferts**, **Paramètres** et **Documentation**. Choisis ta langue dans **Paramètres**. Le signe f2f reste à côté du titre avec **Light**, **Dark** et chaque thème envoyé.
+3. L’interface contient les onglets **Mur**, **Chat privé**, **Chat room**, **Transferts**, **Paramètres** et **Documentation**. Choisis ta langue dans **Paramètres**. Le signe f2f reste à côté du titre avec **Light**, **Dark** et chaque thème envoyé. Les panneaux de l’interface laissent un peu voir le thème. L’apparence choisie s’applique aussi à la page `/voice`.
 
 Le bandeau indique si le serveur répond. S’il répond mais n’annonce pas le même numéro de compatibilité que ce client, le bandeau indique **Connecté au serveur incompatible**. Le survol rappelle la version annoncée lorsqu’elle est connue. Sans serveur, la création de communautés et les publications sur le mur sont indisponibles. Le client ne retente alors que la sonde du serveur, et il reprend le reste de son activité après un court délai étalé quand le serveur revient. Une coupure de quelques secondes n’ouvre pas le mode secours : le client attend 64 secondes, et il demande aux pairs connectés s’ils joignent encore le serveur. Ensuite, pendant au plus 48 heures, les membres déjà connus peuvent encore se retrouver pour le chat direct. Une session déjà ouverte peut continuer après ce délai. Si l’administrateur a configuré des conditions d’utilisation, le client demande de les accepter à la première ouverture, puis après chaque changement du texte.
 
@@ -27,14 +27,17 @@ Si le client redémarre alors qu’une page de son interface est ouverte, celle-
 
 ## Appels vocaux
 
-La page **`/voice`** (lien dans la barre supérieure) permet de faire un appel privé ou de rejoindre l’appel d’une chatroom. Le navigateur demande l’accès au microphone seulement lorsque tu commences ou rejoins un appel.
+La page **`/voice`** (lien dans la barre supérieure) permet de faire un appel privé ou de rejoindre l’appel d’une chatroom. Elle reprend l’apparence choisie dans **Paramètres**. Si le client redémarre alors que cette page est ouverte, elle se recharge comme le reste de l’interface. Le navigateur demande l’accès au microphone seulement lorsque tu commences ou rejoins un appel. L’espace principal est réservé au partage de fenêtre et laisse voir le thème. Les commandes, les participants et la discussion sont dans des panneaux sur le côté, qui laissent un peu voir le thème ; **Replier** en ferme un, et **Déplier** le rouvre. **Appel privé**, **Appel chatroom** et **Participants à l’appel** sont repliés au départ. Le nombre de participants reste visible sur ce dernier panneau, même replié. **Masquer les panneaux** cache les autres panneaux de la colonne de droite et laisse la discussion visible, sur toute la hauteur de la colonne ; **Afficher les panneaux** les ramène.
 
 - **Appel privé** : choisis un pair, clique sur **Appeler**, puis accepte ou refuse l’appel entrant.
-- **Chatroom** : clique sur **Rejoindre l’appel**. Les participants sont reliés en mesh ; **Quitter l’appel** ferme ta participation.
+- **Chatroom** : clique sur **Rejoindre l’appel**. Les participants sont reliés en mesh, jusqu’à 8 personnes ; **Quitter l’appel** ferme ta participation.
+- **Transcription** : si le serveur la propose, la page enregistre l’appel dans le navigateur, jusqu’à 7200 secondes. Après avoir raccroché ou quitté l’appel, **Télécharger la transcription** envoie cet enregistrement au serveur et enregistre le texte dans un fichier. L’audio de l’appel ne passe pas par le serveur ; seul l’enregistrement que tu choisis d’envoyer lui est remis, ainsi qu’au modèle de transcription.
 - **Couper les PM** et **Couper la chatroom** agissent sur deux flux microphone distincts.
-- Les participants qui parlent sont signalés dans la liste **Participants qui parlent**. Si le navigateur bloque la lecture audio, utilise le lecteur audio affiché.
+- La liste des participants indique qui est dans l’appel, l’état de chaque liaison, et qui parle. Si le navigateur bloque la lecture audio, utilise le lecteur audio affiché.
+- Un appel entrant s’affiche en haut de la page, avec **Accepter** et **Refuser**.
+- La **Discussion** reprend le chat privé du pair choisi, ou le chat de salon de la communauté. Le chat privé reste fermé tant qu’aucun pair n’est choisi. Les messages suivent le même envoi chiffré que dans l’interface principale, avec l’avatar de chaque auteur.
 
-Les messages de signalement sont chiffrés avec le secret de communauté. Le serveur ne voit pas le son, les descriptions SDP ou les candidats ICE.
+Les messages de signalement sont chiffrés avec le secret de communauté. Quand une liaison directe existe déjà avec le pair, ils passent par cette liaison ; sinon ils transitent par le serveur, qui ne voit ni le son, ni les descriptions SDP, ni les candidats ICE.
 
 ## Créer ou rejoindre une communauté
 
@@ -112,7 +115,7 @@ Les signalements de thèmes sont aussi dans **Signalements**, sous **Thèmes** :
 - Le détail est dans le [Guide du modérateur](../moderateurs/MODERATOR-GUIDE.md).
 
 - À côté : formulaire d’**upload d’archive** (`.zip` contenant `index.html` et/ou `style.css`, et éventuellement des images PNG, JPEG ou GIF citées dans le CSS par `url(fichier.png)`). L’archive fait au plus 1024 Ko et huit fichiers. Après un envoi accepté, le nom et le fichier sont effacés.
-- Après le rechargement, le CSS du template est injecté dans l’interface. L’envoi d’une archive garde son bouton.
+- Après le rechargement, le CSS du template est injecté dans l’interface et dans la page `/voice`. L’envoi d’une archive garde son bouton.
 - Les templates sont **globaux** sur le serveur (non liés à une communauté).
 - Le serveur vérifie strictement le contenu.
 - Voir `TEMPLATE-GUIDE.md`.

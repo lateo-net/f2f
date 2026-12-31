@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -11,12 +13,18 @@ import (
 
 	clientapi "f2f/internal/client"
 	"f2f/internal/protocol"
+	"f2f/internal/session"
 )
 
 const (
-	// voiceClientPollInterval is short enough for WebRTC control messages while
-	// remaining gentle on shared hosting.
+	// voiceClientPollInterval is the idle mailbox poll. It stays short enough
+	// for an incoming call while the voice page is closed.
 	voiceClientPollInterval = 2 * time.Second
+	// voiceClientActivePollInterval is used while the local voice page is
+	// reading signals, so ICE setup does not wait a full idle period.
+	voiceClientActivePollInterval = 1 * time.Second
+	// voiceClientWatchWindow keeps the faster poll only while the page is open.
+	voiceClientWatchWindow = 8 * time.Second
 	// voiceClientQueueCap bounds decrypted messages waiting for the browser.
 	voiceClientQueueCap = 64
 	// voiceClientSequenceCap bounds per-call sequence and replay state.
@@ -27,6 +35,9 @@ const (
 	// voiceClientSequenceRetention keeps sequence state for an entire call and
 	// for delayed retries without allowing an unbounded map to grow.
 	voiceClientSequenceRetention = 24 * time.Hour
+	// maxLocalVoiceWAV matches the server recording cap. The local route refuses
+	// a larger upload before it is signed and forwarded.
+	maxLocalVoiceWAV int64 = 256 << 20
 )
 
 var (
@@ -80,13 +91,15 @@ type voiceBrowserRoomRequest struct {
 // messages. It is separate from c.mu; lock order is always c.mu before
 // voice.mu when both are needed. No call or signaling payload is persisted.
 type voiceClientState struct {
-	mu        sync.RWMutex
-	metadata  string
-	pending   map[string][]voiceBrowserEvent
-	revisions map[string]uint64
-	sequences map[string]voiceSequenceState
-	rooms     map[string]clientapi.VoiceRoom
-	pollBusy  map[string]bool
+	mu         sync.RWMutex
+	metadata   string
+	pending    map[string][]voiceBrowserEvent
+	revisions  map[string]uint64
+	sequences  map[string]voiceSequenceState
+	rooms      map[string]clientapi.VoiceRoom
+	localRooms map[string]clientapi.VoiceRoom
+	pollBusy   map[string]bool
+	watchUntil time.Time
 }
 
 // cloneVoiceMessage deep-copies the variable-length payload of a message.
@@ -166,12 +179,30 @@ func (v *voiceClientState) acceptVoiceSequenceLocked(key string, sequence uint64
 	if _, duplicate := state.Seen[sequence]; duplicate {
 		return errVoiceClientSequence
 	}
-	if len(state.Seen) >= voiceClientSequenceWindow {
-		return errVoiceClientStateFull
+	// The first messages may arrive out of order, but a sequence far ahead of
+	// the window would let one peer pin the replay state. Older unseen values
+	// stay acceptable inside the window so ICE candidates can cross.
+	if state.Last == 0 {
+		if sequence > voiceClientSequenceWindow {
+			return errVoiceClientSequence
+		}
+	} else if sequence > state.Last+voiceClientSequenceWindow {
+		return errVoiceClientSequence
+	}
+	if state.Last >= voiceClientSequenceWindow && sequence+voiceClientSequenceWindow <= state.Last {
+		return errVoiceClientSequence
 	}
 	state.Seen[sequence] = struct{}{}
 	if sequence > state.Last {
 		state.Last = sequence
+	}
+	if state.Last > voiceClientSequenceWindow {
+		floor := state.Last - voiceClientSequenceWindow
+		for seen := range state.Seen {
+			if seen <= floor {
+				delete(state.Seen, seen)
+			}
+		}
 	}
 	state.Updated = now
 	v.sequences[key] = state
@@ -230,6 +261,7 @@ func (c *Client) clearVoiceCommunity(communityID string) {
 	delete(c.voice.pending, communityID)
 	delete(c.voice.revisions, communityID)
 	delete(c.voice.rooms, communityID)
+	delete(c.voice.localRooms, communityID)
 	prefix := communityID + "\x00"
 	for key := range c.voice.sequences {
 		if strings.HasPrefix(key, prefix) {
@@ -277,10 +309,80 @@ func (c *Client) handleVoiceConfig(w http.ResponseWriter, r *http.Request) {
 	if servers == nil {
 		servers = []VoiceICEServer{}
 	}
+	c.mu.RLock()
+	transcribe := c.voiceTranscribe
+	c.mu.RUnlock()
 	writeVoiceJSON(w, http.StatusOK, map[string]any{
 		"voice_room_metadata": metadata,
 		"voice_ice_servers":   servers,
+		"voice_transcribe":    transcribe,
 	})
+}
+
+// transcribeLanguage maps the interface language to the tag sent with a recording.
+func transcribeLanguage(language string) string {
+	switch language {
+	case "en_US":
+		return "en"
+	case "fr_FR", "":
+		return "fr"
+	default:
+		return ""
+	}
+}
+
+// handleVoiceTranscribe accepts one WAV from the local voice page, signs it,
+// and asks the community server for a transcript. The browser never sees the
+// server speech-model address.
+func (c *Client) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	communityID := voiceCommunityQuery(r)
+	if !protocol.ValidCommunityID(communityID) {
+		http.Error(w, "invalid community", http.StatusBadRequest)
+		return
+	}
+	wav, err := io.ReadAll(io.LimitReader(r.Body, maxLocalVoiceWAV+1))
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if len(wav) == 0 || int64(len(wav)) > maxLocalVoiceWAV {
+		http.Error(w, "recording too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	c.mu.Lock()
+	comm, joined := c.communityByID(communityID)
+	if !joined || c.identity == nil {
+		c.mu.Unlock()
+		http.Error(w, "community is not joined", http.StatusNotFound)
+		return
+	}
+	server := c.config.ServerURL
+	generation := c.configGeneration
+	id := c.identity
+	language := transcribeLanguage(c.config.Language)
+	enabled := c.voiceTranscribe
+	c.mu.Unlock()
+	if !enabled {
+		http.Error(w, "voice transcription unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	text, err := clientapi.TranscribeVoice(server, comm.ID, language, wav, id)
+	if err != nil {
+		writeVoiceUpstreamError(w, err)
+		return
+	}
+	c.mu.Lock()
+	current := c.communityRequestCurrentLocked(comm, server, generation)
+	c.mu.Unlock()
+	if !current {
+		http.Error(w, "community configuration changed", http.StatusConflict)
+		return
+	}
+	writeVoiceJSON(w, http.StatusOK, map[string]string{"text": text})
 }
 
 // writeVoiceJSON writes one bounded local JSON response without caching.
@@ -344,9 +446,12 @@ func (c *Client) handleVoiceSignalPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "community is not joined", http.StatusNotFound)
 		return
 	}
-	c.voice.mu.RLock()
+	c.voice.mu.Lock()
+	// Reading the local page means the voice controller is open, so the
+	// mailbox poll can run faster until the watch window expires.
+	c.voice.watchUntil = time.Now().Add(voiceClientWatchWindow)
 	page := c.voice.voicePageLocked(communityID, after)
-	c.voice.mu.RUnlock()
+	c.voice.mu.Unlock()
 	c.mu.RUnlock()
 	writeVoiceJSON(w, http.StatusOK, page)
 }
@@ -375,6 +480,13 @@ func (c *Client) handleVoiceSignalSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	// Speaking is computed from received audio. A network speaking message
+	// would leak activity to the mailbox and is refused here.
+	if message.Type == protocol.VoiceTypeSpeaking {
+		c.mu.Unlock()
+		http.Error(w, "voice speaking is local", http.StatusBadRequest)
+		return
+	}
 	key := voiceSequenceKey(comm.ID, "out", id.ID, req.To, req.Scope, req.CallID)
 	c.voice.mu.Lock()
 	sequence, err := c.voice.nextVoiceSequenceLocked(key, time.Now())
@@ -391,7 +503,7 @@ func (c *Client) handleVoiceSignalSend(w http.ResponseWriter, r *http.Request) {
 
 	payload, err := clientapi.EncryptVoiceMessage(comm.ID, comm.Secret, id, message)
 	if err == nil {
-		err = clientapi.SendVoicePayload(server, comm.ID, req.To, payload, id)
+		err = c.sendVoicePayload(comm.ID, req.To, payload, id, server)
 	}
 	if err != nil {
 		writeVoiceUpstreamError(w, err)
@@ -419,8 +531,9 @@ func (c *Client) handleVoiceRoom(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleVoiceRoomGet returns the latest cached roster snapshot. The background
-// poll refreshes it; client-only mode never exposes a server roster route.
+// handleVoiceRoomGet returns the latest roster snapshot. Hybrid and server
+// modes use the cached server roster. Client mode never contacts the server
+// and returns the local membership built from join and leave messages.
 func (c *Client) handleVoiceRoomGet(w http.ResponseWriter, r *http.Request) {
 	communityID := voiceCommunityQuery(r)
 	if !protocol.ValidCommunityID(communityID) {
@@ -436,12 +549,11 @@ func (c *Client) handleVoiceRoomGet(w http.ResponseWriter, r *http.Request) {
 	c.voice.mu.RLock()
 	mode := voiceMetadataOrHybrid(c.voice.metadata)
 	room, ok := c.voice.rooms[communityID]
+	if mode == protocol.VoiceMetadataClient {
+		room, ok = c.voice.localRooms[communityID]
+	}
 	c.voice.mu.RUnlock()
 	c.mu.RUnlock()
-	if mode == protocol.VoiceMetadataClient {
-		http.NotFound(w, r)
-		return
-	}
 	if !ok {
 		room = clientapi.VoiceRoom{Members: []clientapi.VoiceRoomMember{}}
 	}
@@ -464,7 +576,7 @@ func (c *Client) handleVoiceRoomPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c.voiceMetadataSnapshot() == protocol.VoiceMetadataClient {
-		http.NotFound(w, r)
+		c.handleLocalVoiceRoomPost(w, req)
 		return
 	}
 	c.mu.Lock()
@@ -511,6 +623,10 @@ func (c *Client) acceptVoiceMessage(comm CommunityConfig, server string, generat
 		c.mu.Unlock()
 		return
 	}
+	if message.Type == protocol.VoiceTypeSpeaking {
+		c.mu.Unlock()
+		return
+	}
 	c.voice.mu.Lock()
 	key := voiceSequenceKey(comm.ID, "in", message.From, message.To, message.Scope, message.CallID)
 	if err := c.voice.acceptVoiceSequenceLocked(key, message.Sequence, time.Now()); err != nil {
@@ -519,6 +635,9 @@ func (c *Client) acceptVoiceMessage(comm CommunityConfig, server string, generat
 		return
 	}
 	_, _ = c.voice.enqueueVoiceEventLocked(comm.ID, message)
+	if voiceMetadataOrHybrid(c.voice.metadata) == protocol.VoiceMetadataClient {
+		c.voice.noteLocalVoiceRoomMessageLocked(comm.ID, c.identity.ID, message)
+	}
 	c.voice.mu.Unlock()
 	c.mu.Unlock()
 }
@@ -596,7 +715,11 @@ func (c *Client) pollVoiceCommunityForConfig(comm CommunityConfig, server string
 
 // pollVoiceCommunities snapshots the current configuration once, then polls
 // each joined community without allowing a late response into a new scope.
+// Server mailbox reads pause with the other background server calls.
 func (c *Client) pollVoiceCommunities() {
+	if !c.serverWorkAllowed() {
+		return
+	}
 	c.mu.RLock()
 	comms := append([]CommunityConfig(nil), c.config.Communities...)
 	server := c.config.ServerURL
@@ -610,12 +733,24 @@ func (c *Client) pollVoiceCommunities() {
 	}
 }
 
+// voicePollInterval returns the idle mailbox period, or the faster period
+// while the local voice page is still reading signals.
+func (c *Client) voicePollInterval() time.Duration {
+	c.voice.mu.RLock()
+	watched := time.Now().Before(c.voice.watchUntil)
+	c.voice.mu.RUnlock()
+	if watched {
+		return voiceClientActivePollInterval
+	}
+	return voiceClientPollInterval
+}
+
 // voiceLoop polls voice signaling independently from text relay traffic.
+// Direct VOICE frames do not wait for this loop.
 func (c *Client) voiceLoop() {
-	ticker := time.NewTicker(voiceClientPollInterval)
-	defer ticker.Stop()
 	c.pollVoiceCommunities()
-	for range ticker.C {
+	for {
+		time.Sleep(c.voicePollInterval())
 		c.pollVoiceCommunities()
 	}
 }
@@ -636,7 +771,140 @@ func (v *voiceClientState) ensureVoiceClientStateLocked() {
 	if v.rooms == nil {
 		v.rooms = make(map[string]clientapi.VoiceRoom)
 	}
+	if v.localRooms == nil {
+		v.localRooms = make(map[string]clientapi.VoiceRoom)
+	}
 	if v.pollBusy == nil {
 		v.pollBusy = make(map[string]bool)
+	}
+}
+
+// sendVoicePayload prefers a live direct session and falls back to the server
+// mailbox. Direct frames stay community-encrypted and never use the relay.
+func (c *Client) sendVoicePayload(communityID, to, payload string, id *protocol.PeerIdentity, server string) error {
+	c.mu.RLock()
+	sec := c.directConnForCommunityLocked(to, communityID)
+	c.mu.RUnlock()
+	if sec != nil {
+		frame := append([]byte("VOICE "), payload...)
+		if err := c.writeDirectMessage(to, communityID, sec, frame); err == nil {
+			return nil
+		}
+	}
+	if server == "" || !c.serverWorkAllowed() {
+		return fmt.Errorf("voice signaling unavailable")
+	}
+	return clientapi.SendVoicePayload(server, communityID, to, payload, id)
+}
+
+// handleDirectVoiceFrame decrypts one VOICE frame from the named direct
+// session. Relay and compatibility callers pass a nil session and are ignored.
+func (c *Client) handleDirectVoiceFrame(from, communityID string, payload []byte, sec *session.SecureConn) {
+	if sec == nil || len(payload) == 0 || len(payload) > 256<<10 {
+		return
+	}
+	c.mu.RLock()
+	comm, joined := c.communityByID(communityID)
+	server := c.config.ServerURL
+	generation := c.configGeneration
+	id := c.identity
+	current := c.directMessageCurrentLocked(from, communityID, sec)
+	c.mu.RUnlock()
+	if !joined || id == nil || comm.Secret == "" || !current {
+		return
+	}
+	message, err := clientapi.DecryptVoiceSignal(communityID, comm.Secret, id, clientapi.VoiceSignal{
+		From:    from,
+		Payload: string(payload),
+		TS:      time.Now().Unix(),
+	})
+	if err != nil || message.From != from {
+		return
+	}
+	c.acceptVoiceMessage(comm, server, generation, message)
+}
+
+// handleLocalVoiceRoomPost joins or leaves the client-mode roster without
+// contacting the server. The room stays capped at VoiceRoomMaxMembers.
+func (c *Client) handleLocalVoiceRoomPost(w http.ResponseWriter, req voiceBrowserRoomRequest) {
+	c.mu.Lock()
+	comm, joined := c.communityByID(req.CommunityID)
+	if !joined || c.identity == nil {
+		c.mu.Unlock()
+		http.Error(w, "community is not joined", http.StatusNotFound)
+		return
+	}
+	c.voice.mu.Lock()
+	c.voice.ensureVoiceClientStateLocked()
+	revision, err := c.voice.setLocalVoiceMemberLocked(comm.ID, c.identity.ID, req.Action == "join")
+	c.voice.mu.Unlock()
+	c.mu.Unlock()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusTooManyRequests)
+		return
+	}
+	writeVoiceJSON(w, http.StatusOK, map[string]any{
+		"revision": revision,
+		"call_id":  protocol.VoiceRoomCallID(comm.ID),
+	})
+}
+
+// setLocalVoiceMemberLocked adds or removes one local roster member. A join
+// that would exceed the mesh cap is refused without changing the roster.
+// The caller holds voice.mu for writing.
+func (v *voiceClientState) setLocalVoiceMemberLocked(communityID, peerID string, join bool) (uint64, error) {
+	v.ensureVoiceClientStateLocked()
+	room := cloneVoiceRoom(v.localRooms[communityID])
+	index := -1
+	for i, member := range room.Members {
+		if member.PeerID == peerID {
+			index = i
+			break
+		}
+	}
+	if join {
+		if index >= 0 {
+			return room.Revision, nil
+		}
+		if len(room.Members) >= protocol.VoiceRoomMaxMembers {
+			return room.Revision, fmt.Errorf("voice room is full")
+		}
+		room.Members = append(room.Members, clientapi.VoiceRoomMember{PeerID: peerID, Joined: time.Now().Unix()})
+		room.Revision++
+	} else if index >= 0 {
+		room.Members = append(room.Members[:index], room.Members[index+1:]...)
+		room.Revision++
+	}
+	v.localRooms[communityID] = room
+	return room.Revision, nil
+}
+
+// localVoiceRoomHasLocked reports whether peerID is already in the local roster.
+// The caller holds voice.mu.
+func (v *voiceClientState) localVoiceRoomHasLocked(communityID, peerID string) bool {
+	for _, member := range v.localRooms[communityID].Members {
+		if member.PeerID == peerID {
+			return true
+		}
+	}
+	return false
+}
+
+// noteLocalVoiceRoomMessageLocked updates the client-mode roster from an
+// accepted join or leave. A remote join is kept only while the local peer is
+// already in the room, so an unsolicited join cannot enlarge the mesh.
+// The caller holds voice.mu for writing.
+func (v *voiceClientState) noteLocalVoiceRoomMessageLocked(communityID, selfID string, message protocol.VoiceMessage) {
+	if message.Scope != protocol.VoiceScopeRoom {
+		return
+	}
+	switch message.Type {
+	case protocol.VoiceTypeJoin:
+		if !v.localVoiceRoomHasLocked(communityID, selfID) {
+			return
+		}
+		_, _ = v.setLocalVoiceMemberLocked(communityID, message.From, true)
+	case protocol.VoiceTypeLeave:
+		_, _ = v.setLocalVoiceMemberLocked(communityID, message.From, false)
 	}
 }

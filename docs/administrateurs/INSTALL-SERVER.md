@@ -46,6 +46,7 @@ Principaux champs :
 - `ollama_model` : nom du modèle connu de l’endpoint compatible Ollama. Sans cette clé, le serveur prend `ministral-3:3b`. En production, l’administrateur peut choisir `gemma4:e4b` ou un modèle plus grand (jusqu’à environ 20 milliards de paramètres). L’endpoint compatible Ollama alloue la fenêtre de contexte au chargement ; pour l’élargir, utilise les paramètres de cet endpoint (par exemple `OLLAMA_CONTEXT_LENGTH` lorsqu’il est pris en charge).
 - `ollama_expert_model` : tag de modèle présent dans l’endpoint compatible Ollama, défini par l’administrateur et sélectionnable par un membre dans le chat privé du bot. Vide ou identique à `ollama_model`, le choix expert est désactivé.
 - `ollama_decision_model` : tag réservé à un futur modèle décisionnel. Il est affiché par `/info llm`, mais n’est pas encore chargé ni utilisé.
+- `ollama_transcribe_model` : modèle de transcription audio. La clé omise ou une valeur vide désactive la fonction, même si `ollama_url` est renseigné. Pour l’activer, tire un modèle qui accepte l’audio, par exemple `ollama pull lfm3-audio`, et indique ce tag. La transcription n’est proposée que si `ollama_url` est aussi renseigné. `/info llm` affiche ce tag au modérateur, sans l’adresse de l’endpoint. Un enregistrement fait au plus 256 Mio et 7200 secondes.
 - `mod_level` : `off` | `warn` | `censor` | `ban`
 - `filter_words` : masquage des grossièretés dans les chats. Absent ou `true` l’active. `false` le coupe, sauf si le modérateur d’une communauté le rallume
 - `blocklist` : fichier local (format PeerGuardian ou texte)
@@ -55,7 +56,7 @@ Principaux champs :
 - `blocklists` : URLs HTTPS supplémentaires (optionnel) ; redirections refusées, taille bornée
 - `ip_whitelist` : plages CIDR IPv4/IPv6 autorisées uniquement ; vide ou absent désactive la restriction
 - `client_ports` : ports pair-à-pair que les clients peuvent annoncer. Vide ou absent : tous les ports autorisés (1025–65535). Le détail est dans le [guide administrateur](ADMIN-GUIDE.md#ports-des-clients)
-- `voice_room_metadata` : politique du roster vocal optionnel (`client`, `hybrid` ou `server` ; défaut `hybrid`). `client` désactive les routes de roster côté serveur ; les messages vocaux restent chiffrés et ne sont jamais lisibles par le serveur
+- `voice_room_metadata` : politique du roster vocal optionnel (`client`, `hybrid` ou `server` ; défaut `hybrid`). `client` désactive les routes de roster côté serveur et laisse les pairs se découvrir entre eux. `hybrid` publie le roster comme indication. `server` le traite comme autoritatif. Un salon compte au plus 8 membres. Les messages vocaux restent chiffrés et ne sont jamais lisibles par le serveur
 - `metrics_interval_minutes` : intervalle des métriques et de la ligne `resources:` du journal. Multiple de 8, défaut 16. `F2F_METRICS_INTERVAL_MINUTES` le surcharge
 - `max_index_kib` : taille d’un index de fichiers chiffré, en Kio. Défaut 32 768, de 1 024 à 65 536
 - `max_wall_record_kib` : taille d’un enregistrement du mur, en Kio. Défaut 768, de 256 à 2 048
@@ -79,7 +80,7 @@ Les variables d’environnement (surchargent le fichier) :
 - `F2F_AUTO_BLUETACK=1`
 - `F2F_ALLOW_LOOPBACK=true` — exception IPv4 loopback pour un test local direct
 - `F2F_METRICS_INTERVAL_MINUTES` — intervalle des métriques, multiple de 8, défaut 16
-- `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_EXPERT_MODEL`
+- `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_EXPERT_MODEL`, `OLLAMA_TRANSCRIBE_MODEL`
 - `F2F_SERVER_UPDATES`, `F2F_SERVER_UPDATE_SOURCE`, `F2F_SERVER_UPDATE_CHANNEL`, `F2F_SERVER_UPDATE_FORGE`, `F2F_SERVER_UPDATE_URL`, `F2F_SERVER_UPDATE_ALLOW_HTTP`
 
 Aucune option en ligne de commande n’est nécessaire (sauf `-config`).

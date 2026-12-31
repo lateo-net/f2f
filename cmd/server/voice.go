@@ -19,7 +19,7 @@ const (
 	maxVoiceSignalBody int64 = 256 << 10
 	// voiceSignalQueueCap keeps a recipient's pending voice control messages
 	// bounded without evicting a message needed by an active call.
-	voiceSignalQueueCap = 16
+	voiceSignalQueueCap = protocol.VoiceSignalQueueCap
 	// voiceReplayCap bounds accepted-signature cache entries per community.
 	voiceReplayCap = 4096
 	// voiceReplayRetention covers the signature freshness window and retries.
@@ -295,6 +295,21 @@ func (s *Server) handleVoiceSignalGet(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, reason, status)
 		return
 	}
+	// A captured poll stays valid during the signature window. Remember the
+	// signature before clearing the inbox, so a replay cannot drain messages
+	// that arrived after the first read.
+	replayKey := "voice-poll\x00" + peerID + "\x00" + r.URL.Query().Get("timestamp") + "\x00" + r.URL.Query().Get("signature")
+	duplicate, accepted := voiceReplayDuplicate(c, replayKey, time.Now())
+	if !accepted {
+		c.mu.Unlock()
+		http.Error(w, "voice replay cache is full", http.StatusTooManyRequests)
+		return
+	}
+	if duplicate {
+		c.mu.Unlock()
+		http.Error(w, "invalid signature", http.StatusUnauthorized)
+		return
+	}
 	messages := c.voiceSignals[peerID]
 	c.voiceSignals[peerID] = nil
 	c.mu.Unlock()
@@ -391,7 +406,7 @@ func (s *Server) handleVoiceRoomPost(w http.ResponseWriter, r *http.Request) {
 	}
 	_, exists := c.voiceRoom[req.PeerID]
 	if req.Action == "join" && !exists {
-		if len(c.voiceRoom) >= s.clientLimit() {
+		if len(c.voiceRoom) >= protocol.VoiceRoomMaxMembers {
 			c.mu.Unlock()
 			http.Error(w, "voice room is full", http.StatusTooManyRequests)
 			return
@@ -444,6 +459,9 @@ func removeVoicePeerLocked(c *Community, peerID string) {
 	for key := range c.voiceSeen {
 		parts := strings.Split(key, "\x00")
 		if len(parts) >= 3 && parts[0] == "voice" && (parts[1] == peerID || parts[2] == peerID) {
+			delete(c.voiceSeen, key)
+		}
+		if len(parts) >= 2 && parts[0] == "voice-poll" && parts[1] == peerID {
 			delete(c.voiceSeen, key)
 		}
 	}

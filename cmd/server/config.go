@@ -22,6 +22,7 @@ type Config struct {
 	OllamaModel            string         `json:"ollama_model"`
 	OllamaExpertModel      string         `json:"ollama_expert_model,omitempty"`
 	OllamaDecisionModel    string         `json:"ollama_decision_model,omitempty"`
+	OllamaTranscribeModel  string         `json:"ollama_transcribe_model"` // speech model; omitted or empty disables transcription
 	ModLevel               string         `json:"mod_level"`
 	ModPrompt              string         `json:"mod_prompt"`
 	IndexTTLHours          int            `json:"index_ttl_hours"`
@@ -77,12 +78,14 @@ func loadConfig(path string) Config {
 		VoiceRoomMetadata:      protocol.VoiceMetadataHybrid,
 	}
 	if path == "" {
+		cfg.OllamaTranscribeModel = normalizeTranscribeModel(cfg.OllamaTranscribeModel)
 		normalizeSizeLimits(&cfg)
 		return cfg
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		log.Printf("config %s: %v (using defaults)", path, err)
+		cfg.OllamaTranscribeModel = normalizeTranscribeModel(cfg.OllamaTranscribeModel)
 		normalizeSizeLimits(&cfg)
 		return cfg
 	}
@@ -91,6 +94,7 @@ func loadConfig(path string) Config {
 		log.Printf("config parse: %v (using defaults)", err)
 		// Unmarshal can apply fields before returning a type error. Return the
 		// original defaults rather than a partially parsed configuration.
+		defaults.OllamaTranscribeModel = normalizeTranscribeModel(defaults.OllamaTranscribeModel)
 		normalizeSizeLimits(&defaults)
 		return defaults
 	}
@@ -102,6 +106,7 @@ func loadConfig(path string) Config {
 		cfg.VoiceRoomMetadata = protocol.VoiceMetadataClient
 	}
 	expandConfigPaths(&cfg)
+	cfg.OllamaTranscribeModel = normalizeTranscribeModel(cfg.OllamaTranscribeModel)
 	cfg.MetricsIntervalMinutes = normalizeMetricsIntervalMinutes(cfg.MetricsIntervalMinutes)
 	normalizeSizeLimits(&cfg)
 	log.Printf("loaded config from %s", path)
@@ -119,6 +124,26 @@ func sizeOrDefault(value, def int) int {
 
 // defaultMetricsIntervalMinutes is the sample period when the key is omitted.
 const defaultMetricsIntervalMinutes = 16
+
+// normalizeTranscribeModel keeps a short model tag. An empty value disables
+// transcription. A tag with spaces or control characters is refused.
+func normalizeTranscribeModel(model string) string {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return ""
+	}
+	if len(model) > 128 || strings.ContainsAny(model, " \t\r\n") {
+		log.Printf("ollama_transcribe_model %q ignored", model)
+		return ""
+	}
+	for _, r := range model {
+		if r < 32 || r == 127 {
+			log.Printf("ollama_transcribe_model ignored: control character")
+			return ""
+		}
+	}
+	return model
+}
 
 // normalizeMetricsIntervalMinutes keeps a positive multiple of 8.
 // Any other value, including 0, falls back to the default. An unusable
@@ -287,6 +312,15 @@ func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, 
 		log.Printf("[config] ollama expert model configured but ollama is disabled (%s)", expertModel)
 	default:
 		log.Printf("[config] ollama expert model configured (%s)", expertModel)
+	}
+	transcribeModel := strings.TrimSpace(cfg.OllamaTranscribeModel)
+	switch {
+	case transcribeModel == "":
+		log.Printf("[config] voice transcription disabled")
+	case c == nil || !c.Enabled():
+		log.Printf("[config] voice transcription configured but ollama is disabled (%s)", transcribeModel)
+	default:
+		log.Printf("[config] voice transcription model %s", transcribeModel)
 	}
 	log.Println(strings.Repeat("=", len(configBanner)))
 	return up

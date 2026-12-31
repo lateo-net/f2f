@@ -5,6 +5,7 @@
   "ollama_model": "ministral-3:3b",
   "ollama_expert_model": "",
   "ollama_decision_model": "",
+  "ollama_transcribe_model": "",
   "mod_level": "off",
   "mod_prompt": "Refuse only explicit sex, violence, threats, and hate. Everything else is allowed, including announcements and jokes.",
   "index_ttl_hours": 128,

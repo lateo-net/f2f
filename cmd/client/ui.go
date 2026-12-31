@@ -56,6 +56,7 @@ func (c *Client) probeServer() {
 				Ollama            bool            `json:"ollama"`
 				OllamaUp          bool            `json:"ollama_up"`
 				OllamaExpert      bool            `json:"ollama_expert"`
+				VoiceTranscribe   bool            `json:"voice_transcribe"`
 				TermsSHA256       string          `json:"terms_sha256"`
 				FilterWords       *bool           `json:"filter_words"`
 				ClientPorts       [][]int         `json:"client_ports"`
@@ -80,6 +81,7 @@ func (c *Client) probeServer() {
 			c.ollamaOn = info.Ollama
 			c.ollamaUp = info.OllamaUp
 			c.ollamaExpert = info.OllamaExpert
+			c.voiceTranscribe = info.VoiceTranscribe
 			c.filterWords = words
 			if info.CommunityItems != nil {
 				c.communityItemsDisabled = !*info.CommunityItems
@@ -1034,6 +1036,8 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 		c.handleVoiceSignals(w, r)
 	case "/voice/room":
 		c.handleVoiceRoom(w, r)
+	case "/voice/transcribe":
+		c.handleVoiceTranscribe(w, r)
 	case "/browse":
 		c.handleBrowse(w, r)
 	case "/remove-dir":

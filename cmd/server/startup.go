@@ -217,6 +217,9 @@ func main() {
 	if v := os.Getenv("OLLAMA_EXPERT_MODEL"); v != "" {
 		cfg.OllamaExpertModel = v
 	}
+	if v, ok := os.LookupEnv("OLLAMA_TRANSCRIBE_MODEL"); ok {
+		cfg.OllamaTranscribeModel = normalizeTranscribeModel(v)
+	}
 	if v := os.Getenv("F2F_MOD"); v != "" {
 		cfg.ModLevel = v
 	}
@@ -317,6 +320,7 @@ func main() {
 	s.cleanupIndexes(s.indexTTLHours)
 	s.ipWhitelist = ipWhitelist
 	s.ollamaDecisionModel = cfg.OllamaDecisionModel
+	s.setTranscribeModel(cfg.OllamaURL, cfg.OllamaTranscribeModel)
 	termsText, termsHash, termsTooLong := prepareTerms(cfg.Terms)
 	cfg.Terms = termsText
 	s.terms = termsText
@@ -379,6 +383,7 @@ func main() {
 	mux.HandleFunc("/v1/signal", s.handleSignal)
 	mux.HandleFunc("/v1/voice/signal", s.handleVoiceSignal)
 	mux.HandleFunc("/v1/voice/room", s.handleVoiceRoom)
+	mux.HandleFunc("/v1/voice/transcribe", s.handleVoiceTranscribe)
 	mux.HandleFunc("/v1/bot", s.handleBot)
 	mux.HandleFunc("/v1/mod", s.handleMod)
 	mux.HandleFunc("/v1/role", s.handleRole)
@@ -496,7 +501,8 @@ func main() {
 		log.Fatal(err)
 	}
 	// ReadTimeout covers a slow upload. WriteTimeout covers an expert
-	// generation (8 minutes) and a peer-events hold. IdleTimeout bounds a
+	// generation (8 minutes) and a peer-events hold. The transcription route
+	// lengthens its own deadlines for a large recording. IdleTimeout bounds a
 	// kept-alive connection that is no longer sending.
 	httpServer := &http.Server{
 		Handler:           handler,

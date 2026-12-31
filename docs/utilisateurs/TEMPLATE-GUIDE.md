@@ -1,6 +1,6 @@
 # Guide d’élaboration d’un template f2f
 
-Les templates personnalisent l’apparence de l’interface client.  
+Les templates personnalisent l’apparence de l’interface client et de la page `/voice`.  
 Ils sont **globaux** sur le serveur (non liés à une communauté) et strictement filtrés.
 
 > **Pages liées :** [index de la documentation](../../README.md) · [guide utilisateur](USER-GUIDE.md) · [guide du modérateur](../moderateurs/MODERATOR-GUIDE.md) · [protocole](../architecture/PROTOCOL.md)
@@ -24,7 +24,7 @@ Pour en préparer une :
 5. Dans **Paramètres**, section **Apparence**, saisis un nom, choisis l’archive, puis envoie-la.
 6. Après un envoi accepté, choisis le thème dans la liste. La page se recharge et applique le CSS.
 
-L’interface n’applique que la feuille de style. Le HTML est vérifié et conservé, mais il n’est pas injecté dans la page. Au moment de l’envoi, chaque image citée est intégrée dans le CSS. Le navigateur ne va donc rien chercher ailleurs.
+L’interface et la page `/voice` n’appliquent que la feuille de style. Le HTML est vérifié et conservé, mais il n’est pas injecté dans la page. Au moment de l’envoi, chaque image citée est intégrée dans le CSS. Le navigateur ne va donc rien chercher ailleurs.
 
 Le nom du fichier image commence par une lettre ou un chiffre, puis seulement des lettres, des chiffres, un point, un tiret ou un souligné. L’extension est `.png`, `.jpg`, `.jpeg` ou `.gif`.
 
@@ -142,7 +142,7 @@ Les liens `<a>` doivent rester relatifs ou des ancres (`#`).
 
 ## Images
 
-Le client applique la feuille de style. Le signe en haut de la page fait partie du client : **Light**, **Dark** et un thème envoyé le laissent visible. La feuille de style ne le remplace pas. Pour un fond ou une puce, place le fichier dans l’archive et écris dans `style.css` :
+Le client applique la feuille de style à l’interface et à la page `/voice`. Le signe en haut de ces pages fait partie du client : **Light**, **Dark** et un thème envoyé le laissent visible. La feuille de style ne le remplace pas. Pour un fond ou une puce, place le fichier dans l’archive et écris dans `style.css` :
 
 ```css
 body { background: url(fond.png) center / cover; }

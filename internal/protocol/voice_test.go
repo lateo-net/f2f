@@ -89,3 +89,11 @@ func TestParseVoiceMessageRejectsOversizedInput(t *testing.T) {
 		t.Fatal("oversized message accepted")
 	}
 }
+
+// TestVoiceProtocolCapsAreBounded checks the mesh and mailbox limits chosen
+// for signaling bursts without unbounded server or browser state.
+func TestVoiceProtocolCapsAreBounded(t *testing.T) {
+	if VoiceRoomMaxMembers != 8 || VoiceSignalQueueCap != 64 {
+		t.Fatalf("voice caps room=%d queue=%d", VoiceRoomMaxMembers, VoiceSignalQueueCap)
+	}
+}

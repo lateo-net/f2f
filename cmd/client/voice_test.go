@@ -58,8 +58,9 @@ func TestVoiceConfigIsAuthenticatedAndCopied(t *testing.T) {
 		t.Fatalf("authenticated config: %d %s", rec.Code, rec.Body.String())
 	}
 	var response struct {
-		Metadata string           `json:"voice_room_metadata"`
-		Servers  []VoiceICEServer `json:"voice_ice_servers"`
+		Metadata   string           `json:"voice_room_metadata"`
+		Servers    []VoiceICEServer `json:"voice_ice_servers"`
+		Transcribe bool             `json:"voice_transcribe"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)

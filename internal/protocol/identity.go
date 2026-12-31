@@ -125,10 +125,17 @@ func (p *PeerIdentity) Sign(communityID, peerID string, ts int64, payload []byte
 // The accepted clock skew is asymmetric: 300 seconds in the past and 60 seconds
 // in the future, matching the preserved protocol constants.
 func Verify(pub ed25519.PublicKey, communityID, peerID string, ts int64, payload, sig []byte) bool {
+	return VerifyAt(pub, communityID, peerID, ts, payload, sig, time.Now())
+}
+
+// VerifyAt checks an Ed25519 signature and timestamp freshness at a chosen time.
+// A long upload can use the time the request arrived, so a signature that was
+// fresh then is not rejected only because the body took longer to read.
+func VerifyAt(pub ed25519.PublicKey, communityID, peerID string, ts int64, payload, sig []byte, at time.Time) bool {
 	if len(pub) != ed25519.PublicKeySize || len(sig) != ed25519.SignatureSize {
 		return false
 	}
-	if time.Now().Unix()-ts > 300 || ts-time.Now().Unix() > 60 {
+	if at.Unix()-ts > 300 || ts-at.Unix() > 60 {
 		return false // asymmetric freshness: 300 seconds past, 60 seconds future
 	}
 	msg := signatureMessage(communityID, peerID, ts, payload)

@@ -37,6 +37,12 @@ const (
 
 	// VoiceCallIDBytes is the size of a random PM connection identifier.
 	VoiceCallIDBytes = 16
+	// VoiceRoomMaxMembers caps a room mesh. Eight keeps each participant
+	// within seven peer connections while the community itself may be larger.
+	VoiceRoomMaxMembers = 8
+	// VoiceSignalQueueCap bounds one recipient's pending signaling mailbox.
+	// Sixty-four holds a room join burst of ICE candidates between two polls.
+	VoiceSignalQueueCap = 64
 	// VoiceMaxPayloadBytes bounds one decrypted signaling payload.
 	VoiceMaxPayloadBytes = 64 << 10
 	// VoiceMaxMessageBytes bounds the encoded JSON message before decryption.

@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"strings"
@@ -32,6 +33,14 @@ const longGenerationTimeout = 8 * time.Minute
 
 // shortGenerationTimeout bounds a wall review. It stays under a full generation.
 const shortGenerationTimeout = 128 * time.Second
+
+// transcriptionTimeout bounds one speech-to-text call, including model load.
+// A recording may last two hours and is transcribed in short clips, so this
+// wait is longer than an expert generation.
+const transcriptionTimeout = 32 * time.Minute
+
+// maxTranscriptionResponse bounds the JSON transcript returned by Ollama.
+const maxTranscriptionResponse = 1 << 20
 
 // ErrContextExceeded means Ollama refused the prompt because it does not fit the loaded window.
 var ErrContextExceeded = errors.New("ollama context exceeded")
@@ -426,6 +435,82 @@ func (c *Connector) generateStream(parent context.Context, prompt string, option
 	}
 	c.noteOK()
 	return gen, nil
+}
+
+// Transcribe sends one WAV recording to the OpenAI-compatible transcription route.
+// language is an optional ISO 639-1 tag such as fr. The audio and the transcript
+// are not logged. An empty transcript is treated as a failure.
+func (c *Connector) Transcribe(wav []byte, language string) (string, error) {
+	if !c.Enabled() {
+		return "", fmt.Errorf("ollama is not configured")
+	}
+	if len(wav) == 0 {
+		return "", fmt.Errorf("empty audio")
+	}
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	if err := form.WriteField("model", c.Model); err != nil {
+		return "", err
+	}
+	if err := form.WriteField("response_format", "json"); err != nil {
+		return "", err
+	}
+	language = strings.TrimSpace(language)
+	if language != "" {
+		if err := form.WriteField("language", language); err != nil {
+			return "", err
+		}
+	}
+	part, err := form.CreateFormFile("file", "session.wav")
+	if err != nil {
+		return "", err
+	}
+	if _, err := part.Write(wav); err != nil {
+		return "", err
+	}
+	if err := form.Close(); err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), transcriptionTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL+"/v1/audio/transcriptions", &body)
+	if err != nil {
+		return "", fmt.Errorf("build transcription request: %w", err)
+	}
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	resp, err := httpClient(transcriptionTimeout).Do(req)
+	if err != nil {
+		c.NoteFailure("transcription request failed")
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxTranscriptionResponse+1))
+	if err != nil {
+		c.NoteFailure("transcription response read failed")
+		return "", fmt.Errorf("read transcription response: %w", err)
+	}
+	if len(raw) > maxTranscriptionResponse {
+		c.NoteFailure("transcription response too large")
+		return "", fmt.Errorf("transcription response too large")
+	}
+	if resp.StatusCode != http.StatusOK {
+		c.NoteFailure(fmt.Sprintf("transcription status %d", resp.StatusCode))
+		return "", fmt.Errorf("transcription status %d", resp.StatusCode)
+	}
+	var parsed struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		c.NoteFailure("invalid transcription response")
+		return "", fmt.Errorf("invalid transcription response")
+	}
+	text := strings.TrimSpace(parsed.Text)
+	if text == "" {
+		c.NoteFailure("empty transcription")
+		return "", fmt.Errorf("empty transcription")
+	}
+	c.noteOK()
+	return text, nil
 }
 
 // Healthy checks that Ollama answers and lists the configured model tag.

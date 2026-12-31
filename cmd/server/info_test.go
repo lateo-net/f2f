@@ -88,7 +88,7 @@ func TestBotInfoLoadTempAndOllama(t *testing.T) {
 
 	s.infoNext = nil
 	s.ollama = bot.New("", "hidden")
-	if got = s.botInfo("cid", "alice", "/info llm"); !strings.Contains(got, "| Service LLM | désactivé |") || !strings.Contains(got, "| Modèle standard | hidden |") {
+	if got = s.botInfo("cid", "alice", "/info llm"); !strings.Contains(got, "| Service LLM | désactivé |") || !strings.Contains(got, "| Modèle standard | hidden |") || !strings.Contains(got, "| Modèle audio | désactivé |") {
 		t.Fatalf("off: %q", got)
 	}
 	s.infoNext = nil
@@ -96,7 +96,7 @@ func TestBotInfoLoadTempAndOllama(t *testing.T) {
 	down.NoteFailure("dial secret-host.example")
 	s.ollama = down
 	got = s.botInfo("cid", "alice", "/info llm")
-	if !strings.Contains(got, "| Service LLM | en échec |") || !strings.Contains(got, "| Modèle standard | ministral |") || strings.Contains(got, "secret-host") {
+	if !strings.Contains(got, "| Service LLM | en échec |") || !strings.Contains(got, "| Modèle standard | ministral |") || !strings.Contains(got, "| Modèle audio | désactivé |") || strings.Contains(got, "secret-host") {
 		t.Fatalf("down: %q", got)
 	}
 
@@ -112,8 +112,31 @@ func TestBotInfoLoadTempAndOllama(t *testing.T) {
 	s.infoNext = nil
 	s.ollama = up
 	got = s.botInfo("cid", "alice", "/info llm")
-	if !strings.Contains(got, "| Service LLM | opérationnel |") || !strings.Contains(got, "| Modèle standard | ministral |") || strings.Contains(got, srv.URL) {
+	if !strings.Contains(got, "| Service LLM | opérationnel |") || !strings.Contains(got, "| Modèle standard | ministral |") || !strings.Contains(got, "| Modèle audio | désactivé |") || strings.Contains(got, srv.URL) {
 		t.Fatalf("up: %q", got)
+	}
+}
+
+// TestBotInfoLLMReportsAudioModel checks that the moderator reading names the
+// speech model and still hides the endpoint address.
+func TestBotInfoLLMReportsAudioModel(t *testing.T) {
+	s := &Server{communities: map[string]*Community{"cid": {creator: "alice"}}}
+	s.setTranscribeModel("", "lfm3-audio")
+	got := s.botInfo("cid", "alice", "/info llm")
+	if !strings.Contains(got, "| Modèle audio | lfm3-audio (endpoint LLM désactivé) |") {
+		t.Fatalf("configured without endpoint: %q", got)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"models": []map[string]string{{"name": "lfm3-audio"}}})
+	}))
+	defer srv.Close()
+	s.infoNext = nil
+	s.setTranscribeModel(srv.URL, "lfm3-audio")
+	got = s.botInfo("cid", "alice", "/info llm")
+	if !strings.Contains(got, "| Modèle audio | lfm3-audio |") || strings.Contains(got, srv.URL) {
+		t.Fatalf("enabled: %q", got)
 	}
 }
 

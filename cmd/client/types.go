@@ -286,6 +286,7 @@ type Client struct {
 	ollamaOn               bool // server has an Ollama-compatible endpoint configured
 	ollamaUp               bool // that endpoint has answered
 	ollamaExpert           bool // server administrator configured an optional expert profile
+	voiceTranscribe        bool // server accepts a session recording for transcription
 	moderator              bool
 	themeModerator         bool // administrator listed this peer in theme_moderators
 	creatorOf              map[string]bool

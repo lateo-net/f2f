@@ -100,9 +100,15 @@ type Server struct {
 	mu                     sync.RWMutex
 	communities            map[string]*Community
 	ollama                 *bot.Connector
-	ollamaExpert           *bot.Connector      // optional, administrator-selected model for explicit expert requests
-	ollamaExpertModel      string              // configured expert tag, including when it matches the standard model
-	ollamaDecisionModel    string              // reserved model tag; decision-model behavior is not implemented yet
+	ollamaExpert           *bot.Connector // optional, administrator-selected model for explicit expert requests
+	ollamaExpertModel      string         // configured expert tag, including when it matches the standard model
+	ollamaDecisionModel    string         // reserved model tag; decision-model behavior is not implemented yet
+	ollamaTranscribe       *bot.Connector // optional speech model; nil when transcription is disabled
+	ollamaTranscribeModel  string         // configured speech tag, kept even when the endpoint is missing
+	transcribeLimit        map[string]*rate.Limiter
+	transcribeSlots        chan struct{}
+	transcribeBusy         map[string]bool
+	transcribeMu           sync.Mutex
 	botMemory              map[string][]string // community ID + NUL + peer ID -> recent turns
 	botEpoch               map[string]uint64   // same key; bumps on /clear to block stale replies
 	botNotice              map[string]string   // same key; context warning for the next reply
@@ -244,6 +250,9 @@ func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, bloc
 		expertBotSlots:         make(chan struct{}, expertBotConcurrency),
 		botGenerationLimit:     make(map[string]*rate.Limiter),
 		botSlots:               make(chan struct{}, 2),
+		transcribeLimit:        make(map[string]*rate.Limiter),
+		transcribeSlots:        make(chan struct{}, voiceTranscribeConcurrency),
+		transcribeBusy:         make(map[string]bool),
 		createCount:            make(map[string][]int64),
 		maxCreates:             defaultDailyCreates,
 		powChallenges:          make(map[string]time.Time),

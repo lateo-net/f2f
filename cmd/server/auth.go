@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"f2f/internal/protocol"
 )
@@ -39,5 +40,10 @@ func parsePeerKey(pubB64, sigB64 string) (ed25519.PublicKey, []byte, bool) {
 // signedPeer reports a fresh signature whose claimed id is the hash of the key.
 // Verify alone accepts any id the key signs over, so a caller could name someone else.
 func signedPeer(pub ed25519.PublicKey, cid, peerID string, ts int64, payload, sig []byte) bool {
-	return protocol.Verify(pub, cid, peerID, ts, payload, sig) && samePeer(pub, peerID)
+	return signedPeerAt(pub, cid, peerID, ts, payload, sig, time.Now())
+}
+
+// signedPeerAt is signedPeer with freshness judged at the given time.
+func signedPeerAt(pub ed25519.PublicKey, cid, peerID string, ts int64, payload, sig []byte, at time.Time) bool {
+	return protocol.VerifyAt(pub, cid, peerID, ts, payload, sig, at) && samePeer(pub, peerID)
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -59,6 +60,17 @@ func TestVoiceBrowserQueueBoundsAndSequences(t *testing.T) {
 	}
 	if err := state.acceptVoiceSequenceLocked(inKey, 3, now); err == nil {
 		t.Fatal("duplicate out-of-order sequence was accepted")
+	}
+	if err := state.acceptVoiceSequenceLocked(inKey, 4+voiceClientSequenceWindow+1, now); err == nil {
+		t.Fatal("sequence too far ahead was accepted")
+	}
+	for sequence := uint64(5); sequence <= 4+voiceClientSequenceWindow; sequence++ {
+		if err := state.acceptVoiceSequenceLocked(inKey, sequence, now); err != nil {
+			t.Fatalf("sequence %d inside the window was rejected: %v", sequence, err)
+		}
+	}
+	if err := state.acceptVoiceSequenceLocked(inKey, 1, now); err == nil {
+		t.Fatal("sequence older than the sliding window was accepted")
 	}
 
 	message := protocol.NewVoiceMessage(protocol.VoiceTypeOffer, communityID, protocol.VoiceScopePM, "from", "to", strings.Repeat("d", 32), 1, json.RawMessage(`{"sdp":"v=0"}`))
@@ -229,8 +241,15 @@ func TestVoiceRoomRouteHonorsMetadataMode(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/voice/room?community="+comm.ID+"&token=tokensecret", nil)
 	rec := httptest.NewRecorder()
 	c.handleUI(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("client-only room: %d, want 404", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("client-only room: %d %s", rec.Code, rec.Body.String())
+	}
+	var local clientapi.VoiceRoom
+	if err := json.Unmarshal(rec.Body.Bytes(), &local); err != nil {
+		t.Fatal(err)
+	}
+	if len(local.Members) != 0 {
+		t.Fatalf("client-only room leaked the server roster: %+v", local)
 	}
 
 	c.setVoiceMetadata(protocol.VoiceMetadataHybrid)
@@ -245,5 +264,101 @@ func TestVoiceRoomRouteHonorsMetadataMode(t *testing.T) {
 	}
 	if room.Revision != 3 || len(room.Members) != 1 || room.Members[0].PeerID != peer.ID {
 		t.Fatalf("unexpected room: %+v", room)
+	}
+}
+
+// TestVoiceSpeakingIsLocalOnly checks that the browser cannot publish a
+// speaking message and that an incoming speaking message is dropped.
+func TestVoiceSpeakingIsLocalOnly(t *testing.T) {
+	secret := "a test community secret with enough entropy"
+	c, comm := voiceBridgeFixture(t, "http://127.0.0.1:1", secret)
+	recipient, _ := protocol.NewPeerIdentity()
+	body, _ := json.Marshal(map[string]any{
+		"community_id": comm.ID,
+		"to":           recipient.ID,
+		"scope":        protocol.VoiceScopePM,
+		"call_id":      strings.Repeat("d", 32),
+		"type":         protocol.VoiceTypeSpeaking,
+		"payload":      json.RawMessage(`{"speaking":true}`),
+	})
+	req := httptest.NewRequest(http.MethodPost, "/voice/signals?token=tokensecret", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	c.handleUI(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("speaking send: %d %s", rec.Code, rec.Body.String())
+	}
+
+	remote, _ := protocol.NewPeerIdentity()
+	message := protocol.NewVoiceMessage(protocol.VoiceTypeSpeaking, comm.ID, protocol.VoiceScopePM, remote.ID, c.identity.ID, strings.Repeat("d", 32), 1, json.RawMessage(`{"speaking":true}`))
+	c.acceptVoiceMessage(comm, c.config.ServerURL, c.configGeneration, message)
+	c.voice.mu.RLock()
+	pending := len(c.voice.pending[comm.ID])
+	c.voice.mu.RUnlock()
+	if pending != 0 {
+		t.Fatalf("speaking message reached the browser queue: %d", pending)
+	}
+}
+
+// TestDirectVoiceFrameDecryptsWithoutMailbox checks that a direct VOICE frame
+// is accepted from the named session and ignored when no session is attached.
+func TestDirectVoiceFrameDecryptsWithoutMailbox(t *testing.T) {
+	secret := "a test community secret with enough entropy"
+	c, comm := voiceBridgeFixture(t, "", secret)
+	remote, _ := protocol.NewPeerIdentity()
+	c.peers[comm.ID] = []PeerView{{PeerID: remote.ID}}
+	callID := strings.Repeat("d", 32)
+	message := protocol.NewVoiceMessage(protocol.VoiceTypeOffer, comm.ID, protocol.VoiceScopePM, remote.ID, c.identity.ID, callID, 1, json.RawMessage(`{"sdp":"v=0"}`))
+	payload, err := clientapi.EncryptVoiceMessage(comm.ID, secret, remote, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.handleDirectVoiceFrame(remote.ID, comm.ID, []byte(payload), nil)
+	c.voice.mu.RLock()
+	pending := len(c.voice.pending[comm.ID])
+	c.voice.mu.RUnlock()
+	if pending != 0 {
+		t.Fatal("VOICE frame without a direct session was accepted")
+	}
+
+	sec := &session.SecureConn{}
+	c.mu.Lock()
+	c.conns[remote.ID] = sec
+	c.linkCommunity[remote.ID] = comm.ID
+	c.mu.Unlock()
+	c.handleDirectVoiceFrame(remote.ID, comm.ID, []byte(payload), sec)
+	c.voice.mu.RLock()
+	pending = len(c.voice.pending[comm.ID])
+	got := c.voice.pending[comm.ID]
+	c.voice.mu.RUnlock()
+	if pending != 1 || got[0].Message.From != remote.ID || string(got[0].Message.Payload) != `{"sdp":"v=0"}` {
+		t.Fatalf("direct VOICE frame was not published: %+v", got)
+	}
+}
+
+// TestLocalVoiceRoomJoinCapsMembers checks the client-mode roster stays local
+// and refuses a ninth participant.
+func TestLocalVoiceRoomJoinCapsMembers(t *testing.T) {
+	secret := "a test community secret with enough entropy"
+	c, comm := voiceBridgeFixture(t, "", secret)
+	c.setVoiceMetadata(protocol.VoiceMetadataClient)
+	body, _ := json.Marshal(map[string]string{"community_id": comm.ID, "action": "join"})
+	req := httptest.NewRequest(http.MethodPost, "/voice/room?token=tokensecret", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	c.handleUI(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("local join: %d %s", rec.Code, rec.Body.String())
+	}
+	c.voice.mu.Lock()
+	for i := 0; i < protocol.VoiceRoomMaxMembers-1; i++ {
+		peer := strings.Repeat(fmt.Sprintf("%x", i+1), 64)[:64]
+		if _, err := c.voice.setLocalVoiceMemberLocked(comm.ID, peer, true); err != nil {
+			c.voice.mu.Unlock()
+			t.Fatal(err)
+		}
+	}
+	_, err := c.voice.setLocalVoiceMemberLocked(comm.ID, strings.Repeat("f", 64), true)
+	c.voice.mu.Unlock()
+	if err == nil {
+		t.Fatal("ninth local room member was accepted")
 	}
 }

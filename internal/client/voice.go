@@ -1,10 +1,14 @@
 package client
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -23,7 +27,19 @@ const (
 	maxVoiceRoomResponseBytes = 64 << 10
 	// maxVoiceErrorBodyBytes keeps diagnostics bounded on failed requests.
 	maxVoiceErrorBodyBytes = 512
+	// maxVoiceTranscriptResponseBytes bounds the transcript JSON returned by the server.
+	maxVoiceTranscriptResponseBytes = 1 << 20
+	// voiceTranscribeTimeout covers upload and the server-side speech model.
+	// It stays above the server wait so a long recording can finish.
+	voiceTranscribeTimeout = 64 * time.Minute
 )
+
+// voiceTranscribeClient waits for one session transcription. The short shared
+// client would cut that wait off after 16 seconds.
+var voiceTranscribeClient = &http.Client{
+	Timeout:   voiceTranscribeTimeout,
+	Transport: httpClient.Transport,
+}
 
 // VoiceSignal is one opaque voice control message returned by the server.
 type VoiceSignal struct {
@@ -327,6 +343,74 @@ func GetVoiceRoom(serverURL, communityID string, id *protocol.PeerIdentity, comm
 		return VoiceRoom{}, fmt.Errorf("decode voice room: invalid JSON object")
 	}
 	return *room, nil
+}
+
+// TranscribeVoice sends one WAV recording to the community server and returns
+// the transcript. The signature covers the recording digest. The server address
+// of the speech model is never part of this call.
+func TranscribeVoice(serverURL, communityID, language string, wav []byte, id *protocol.PeerIdentity) (string, error) {
+	if !validVoiceIdentity(communityID, id) || len(wav) == 0 {
+		return "", fmt.Errorf("invalid voice transcription request")
+	}
+	if language != "" && language != "fr" && language != "en" {
+		return "", fmt.Errorf("invalid transcription language")
+	}
+	endpoint, err := voiceEndpoint(serverURL, "/v1/voice/transcribe")
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(wav)
+	payload := "voice-transcribe|" + hex.EncodeToString(sum[:]) + "|" + language
+	stamp := SignStamp(communityID, payload, id)
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	fields := map[string]string{
+		"community_id": communityID,
+		"from":         id.ID,
+		"language":     language,
+		"timestamp":    strconv.FormatInt(stamp.Timestamp, 10),
+		"signature":    stamp.Signature,
+		"public_key":   stamp.PublicKey,
+	}
+	for _, name := range []string{"community_id", "from", "language", "timestamp", "signature", "public_key"} {
+		if err := form.WriteField(name, fields[name]); err != nil {
+			return "", err
+		}
+	}
+	part, err := form.CreateFormFile("file", "session.wav")
+	if err != nil {
+		return "", err
+	}
+	if _, err := part.Write(wav); err != nil {
+		return "", err
+	}
+	if err := form.Close(); err != nil {
+		return "", err
+	}
+	req, err := http.NewRequest(http.MethodPost, endpoint.String(), &body)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	resp, err := voiceTranscribeClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", voiceHTTPError(resp, "voice transcription")
+	}
+	raw, err := readVoiceResponse(resp, maxVoiceTranscriptResponseBytes)
+	if err != nil {
+		return "", fmt.Errorf("read voice transcription: %w", err)
+	}
+	var result struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil || strings.TrimSpace(result.Text) == "" {
+		return "", fmt.Errorf("decode voice transcription: invalid JSON object")
+	}
+	return result.Text, nil
 }
 
 // voiceHTTPError preserves the HTTP status for caller retry policy and includes

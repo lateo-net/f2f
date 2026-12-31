@@ -90,7 +90,7 @@ func infoUsage() string {
 		{"/info gpu", "Cartes graphiques"},
 		{"/info load", "Charge et durée de fonctionnement"},
 		{"/info temp", "Températures des capteurs"},
-		{"/info llm", "État et modèles configurés"},
+		{"/info llm", "État, modèles configurés et modèle audio"},
 	})
 }
 
@@ -146,8 +146,9 @@ func infoTemp() string {
 	return clipInfo(markdown.Table([]string{"Capteur", "Température"}, temperatureRows(lines)))
 }
 
-// infoLLM reports the connector state and administrator-configured model tags.
-// It never exposes the inference endpoint URL or claims the decision model is active.
+// infoLLM reports the connector state and administrator-configured model tags,
+// including the audio model. It never exposes the inference endpoint URL or
+// claims the decision model is active.
 func (s *Server) infoLLM() string {
 	rawStandardModel := "ministral-3:3b"
 	if s.ollama != nil && strings.TrimSpace(s.ollama.Model) != "" {
@@ -202,7 +203,25 @@ func (s *Server) infoLLM() string {
 		{"Modèle standard", standardModel},
 		{"Modèle expert", expertValue},
 		{"Modèle décisionnel", decisionValue},
+		{"Modèle audio", s.infoAudioModel()},
 	})
+}
+
+// infoAudioModel reports the configured speech-model tag for the moderator.
+// An empty tag means transcription is off. The endpoint URL stays hidden.
+func (s *Server) infoAudioModel() string {
+	model := strings.TrimSpace(s.ollamaTranscribeModel)
+	if model == "" && s.ollamaTranscribe != nil {
+		model = strings.TrimSpace(s.ollamaTranscribe.Model)
+	}
+	if model == "" {
+		return "désactivé"
+	}
+	value := infoModelTag(model)
+	if !s.voiceTranscribeEnabled() {
+		value += " (endpoint LLM désactivé)"
+	}
+	return value
 }
 
 // infoModelTag collapses line breaks and bounds an administrator-configured tag

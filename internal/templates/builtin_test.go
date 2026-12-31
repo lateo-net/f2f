@@ -50,6 +50,9 @@ func TestDarkCSSIsAccepted(t *testing.T) {
 	if !strings.Contains(b.CSS, "#notice:not([hidden]) { background: #3a2412 !important; border-color: #e0a15a !important; color: #ffe8c7 !important; }") {
 		t.Fatal("dark theme should keep the warning banner readable")
 	}
+	if !strings.Contains(b.CSS, ".incoming { background: #3a3018 !important;") || !strings.Contains(b.CSS, "#room-members li, #speaking-list li { background: #1e2228; }") {
+		t.Fatal("dark theme should recolor the voice page")
+	}
 	light, ok := Lookup("light")
 	if !ok || light.CSS != "" || light.Name != "light" {
 		t.Fatalf("light = %#v", light)

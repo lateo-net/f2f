@@ -281,6 +281,7 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		"client_ports":          s.clientPorts.Pairs(),
 		"voice":                 true,
 		"voice_room_metadata":   s.voiceMetadataMode(),
+		"voice_transcribe":      s.voiceTranscribeEnabled(),
 		"themes_rev":            s.themeCatalogRev(),
 		"peer_events_hold":      s.peerEventsHold(),
 		"client_updates":        s.publishedClientUpdates(),

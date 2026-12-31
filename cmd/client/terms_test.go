@@ -126,6 +126,7 @@ func TestTopbarActionZones(t *testing.T) {
 		`<details`,
 		`data-reports-more`,
 		`topbar-admin:not(:has(button:not([hidden])))`,
+		`.topbar-voice { margin-right: .75rem; }`,
 	} {
 		if !strings.Contains(homePage, needle) {
 			t.Fatalf("missing %s", needle)

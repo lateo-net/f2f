@@ -115,7 +115,7 @@ Près de la limite, le bot rappelle que l’administrateur peut activer les inde
 
 Dans les suggestions du chat, `/status` est décrit pour toi comme incluant cette mémoire. `/claim` ne t’est pas proposé tant que tu as déjà le rôle.
 
-Les commandes `/info part`, `/info mem`, `/info gpu`, `/info load`, `/info temp` et `/info llm` ne sont proposées qu’à toi. Elles affichent les partitions, la mémoire, les cartes graphiques, la charge sur 1, 5 et 15 minutes, la durée de fonctionnement, les températures des capteurs, l’état LLM et les tags des modèles configurés, dans des tableaux Markdown. `/info api` reste proposé à tous les membres : il reprend les endpoints principaux du protocole.
+Les commandes `/info part`, `/info mem`, `/info gpu`, `/info load`, `/info temp` et `/info llm` ne sont proposées qu’à toi. Elles affichent les partitions, la mémoire, les cartes graphiques, la charge sur 1, 5 et 15 minutes, la durée de fonctionnement, les températures des capteurs, l’état LLM et les tags des modèles configurés, dans des tableaux Markdown. `/info llm` indique aussi le modèle audio, ou « désactivé » tant qu’aucun modèle de transcription n’est nommé. L’adresse de l’endpoint n’y figure pas. `/info api` reste proposé à tous les membres : il reprend les endpoints principaux du protocole.
 
 Une même commande ne peut pas être relancée immédiatement. `/info gpu` essaie `nvtop`, `nvidia-smi`, `amd-smi` et `gpustat` selon leur disponibilité, puis les informations PCI/DRM et NVIDIA du noyau si nécessaire. Le relevé donne les informations GPU disponibles, sans les arguments des processus, les chemins de périphériques ou l’adresse du service d’inférence.
 

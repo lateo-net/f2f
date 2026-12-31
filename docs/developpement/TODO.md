@@ -123,10 +123,13 @@ Légende :
 ## À faire — Communications et sondages
 
 - [~] Chat vocal (PM et chatroom) :
-  - [x] Signalisation chiffrée, file locale bornée et roster optionnel : API client/serveur et pont local implémentés avec tests.
+  - [x] Signalisation chiffrée, file locale bornée et roster optionnel : session directe préférée, rejeu de lecture refusé, salon limité à 8, modes client/hybrid/server distincts.
   - [~] Interface WebRTC pour les appels PM et chatroom : page `/voice` et flux simulés implémentés ; validation avec deux navigateurs réels à faire.
   - [~] Indicateur visuel lorsqu’un participant est en train de parler : analyse locale de l’audio implémentée, validation navigateur à faire.
   - [~] Coupe du son distincte pour tous les PM d’un côté et pour la chatroom de l’autre : deux flux microphone indépendants implémentés, validation navigateur à faire.
+  - [x] Chatbox sur `/voice` : le chat privé et le chat de salon déjà chiffrés, sans second canal de messages, avec l’avatar de chaque auteur.
+  - [x] Affichage de `/voice` : l’espace principal est réservé au partage de fenêtre et laisse voir le thème ; commandes, participants et discussion sont dans des panneaux latéraux repliables et un peu transparents. Appel privé, chatroom et participants sont repliés au départ, avec le nombre de participants visible. Les panneaux de la colonne de droite peuvent être masqués, sauf la discussion, qui prend alors toute la hauteur.
+  - [~] Transcription de session : désactivée tant que `ollama_transcribe_model` est vide ; après l’appel, le participant peut envoyer un enregistrement WAV d’au plus 256 Mio et 7200 secondes et télécharger le texte. `/info llm` indique le modèle audio au modérateur. Validation navigateur et présence du modèle sur l’endpoint à faire.
 - [?] Relais de chat par un pair, si le serveur est indisponible et que le lien direct échoue. Hors du premier chantier d’annuaire : les trames resteraient chiffrées, sans droit de modération.
 - [~] Sondages de communauté :
   - [x] Tous les membres peuvent proposer un sondage.

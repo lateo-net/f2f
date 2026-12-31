@@ -15,6 +15,7 @@
   "blocklists": [],
   "ollama_expert_model": "",
   "ollama_decision_model": "",
+  "ollama_transcribe_model": "",
   "max_clients": 32,
   "max_index_kib": 32768,
   "max_wall_record_kib": 768,

@@ -165,14 +165,13 @@ func TestVoiceSignalQueueRefusesOverflow(t *testing.T) {
 	}
 }
 
-// TestVoiceRoomUsesClientLimit checks idempotent joins and max_clients cap.
-func TestVoiceRoomUsesClientLimit(t *testing.T) {
+// TestVoiceRoomJoinIsIdempotent checks repeated joins and a later leave.
+func TestVoiceRoomJoinIsIdempotent(t *testing.T) {
 	s, cid := wallChainFixture(t)
 	first, _ := protocol.NewPeerIdentity()
 	second, _ := protocol.NewPeerIdentity()
 	announcePresence(t, s, cid, first)
 	announcePresence(t, s, cid, second)
-	s.maxClients = 2
 	if rec := postVoiceRoom(s, cid, first, "join"); rec.Code != http.StatusOK {
 		t.Fatalf("first join: %d %s", rec.Code, rec.Body.String())
 	}
@@ -190,19 +189,8 @@ func TestVoiceRoomUsesClientLimit(t *testing.T) {
 	if members != 2 || revision != 2 {
 		t.Fatalf("roster members=%d revision=%d, want 2 and 2", members, revision)
 	}
-
-	third, _ := protocol.NewPeerIdentity()
-	s.maxClients = 3
-	announcePresence(t, s, cid, third)
-	s.maxClients = 2
-	if rec := postVoiceRoom(s, cid, third, "join"); rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("full room join: %d %s", rec.Code, rec.Body.String())
-	}
 	if rec := postVoiceRoom(s, cid, second, "leave"); rec.Code != http.StatusOK {
 		t.Fatalf("leave: %d %s", rec.Code, rec.Body.String())
-	}
-	if rec := postVoiceRoom(s, cid, third, "join"); rec.Code != http.StatusOK {
-		t.Fatalf("join after leave: %d %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -288,5 +276,67 @@ func TestRemoveVoicePeerPurgesBothDirections(t *testing.T) {
 	}
 	if len(c.voiceSeen) != 1 {
 		t.Fatalf("replay entries after revocation: %+v", c.voiceSeen)
+	}
+}
+
+// TestVoiceSignalPollReplayDoesNotDrain checks that a captured inbox read
+// cannot clear messages that arrived after the first successful poll.
+func TestVoiceSignalPollReplayDoesNotDrain(t *testing.T) {
+	s, cid := wallChainFixture(t)
+	sender, _ := protocol.NewPeerIdentity()
+	recipient, _ := protocol.NewPeerIdentity()
+	announcePresence(t, s, cid, sender)
+	announcePresence(t, s, cid, recipient)
+	if rec := postVoiceSignal(s, voiceSignalBody(cid, sender, recipient, "dddddddddddddddddddddddddddddddd.pm.ZGF0YQ==")); rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Body.String())
+	}
+	query := signedSensitiveReadQuery(cid, recipient, "voice-signal-poll", "voice-signal-poll")
+	rec := httptest.NewRecorder()
+	s.handleVoiceSignal(rec, httptest.NewRequest(http.MethodGet, "/v1/voice/signal?"+query.Encode(), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("first poll: %d %s", rec.Code, rec.Body.String())
+	}
+	later := voiceSignalBody(cid, sender, recipient, "dddddddddddddddddddddddddddddddd.pm.bGF0ZXI=")
+	if rec := postVoiceSignal(s, later); rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	s.handleVoiceSignal(rec, httptest.NewRequest(http.MethodGet, "/v1/voice/signal?"+query.Encode(), nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("replayed poll: %d %s", rec.Code, rec.Body.String())
+	}
+	c := s.existingCommunity(cid)
+	c.mu.RLock()
+	queued := len(c.voiceSignals[recipient.ID])
+	c.mu.RUnlock()
+	if queued != 1 {
+		t.Fatalf("replayed poll drained later messages: %d", queued)
+	}
+}
+
+// TestVoiceRoomCapsMeshMembers checks the eight-member room ceiling even when
+// the community itself still has spare admission slots.
+func TestVoiceRoomCapsMeshMembers(t *testing.T) {
+	s, cid := wallChainFixture(t)
+	s.maxClients = 16
+	var members []*protocol.PeerIdentity
+	for i := 0; i < protocol.VoiceRoomMaxMembers; i++ {
+		id, _ := protocol.NewPeerIdentity()
+		announcePresence(t, s, cid, id)
+		if rec := postVoiceRoom(s, cid, id, "join"); rec.Code != http.StatusOK {
+			t.Fatalf("join %d: %d %s", i+1, rec.Code, rec.Body.String())
+		}
+		members = append(members, id)
+	}
+	extra, _ := protocol.NewPeerIdentity()
+	announcePresence(t, s, cid, extra)
+	if rec := postVoiceRoom(s, cid, extra, "join"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("ninth join: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := postVoiceRoom(s, cid, members[0], "leave"); rec.Code != http.StatusOK {
+		t.Fatalf("leave: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := postVoiceRoom(s, cid, extra, "join"); rec.Code != http.StatusOK {
+		t.Fatalf("join after leave: %d %s", rec.Code, rec.Body.String())
 	}
 }

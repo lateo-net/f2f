@@ -68,6 +68,25 @@ func TestSignVerify(t *testing.T) {
 	}
 }
 
+// TestVerifyAtKeepsFreshnessAtReceipt checks that a signature fresh when the
+// request arrived stays acceptable after a long upload.
+func TestVerifyAtKeepsFreshnessAtReceipt(t *testing.T) {
+	id, err := NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cid := CommunityID("test", "secret-fort-123456789")
+	received := time.Now()
+	ts := received.Unix()
+	sig := id.Sign(cid, id.ID, ts, []byte("hello"))
+	if !VerifyAt(id.PublicKey, cid, id.ID, ts, []byte("hello"), sig, received) {
+		t.Fatal("signature fresh at receipt was rejected")
+	}
+	if VerifyAt(id.PublicKey, cid, id.ID, ts, []byte("hello"), sig, received.Add(301*time.Second)) {
+		t.Fatal("signature accepted after the freshness window")
+	}
+}
+
 // TestValidCommunityID checks the canonical network representation.
 func TestValidCommunityID(t *testing.T) {
 	id := CommunityID("test", "secret-fort-123456789")

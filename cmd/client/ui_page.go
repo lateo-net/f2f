@@ -23,13 +23,13 @@ h1 { margin-bottom: .2rem; }
 .topbar h1.brand { display: flex; align-items: center; gap: .4em; margin: -.8rem 0 0; line-height: 1; }
 .topbar h1.brand img { display: block !important; width: 1.65em !important; height: 1.65em !important; flex: none; border-radius: .35em; object-fit: contain; visibility: visible !important; opacity: 1 !important; }
 .topbar-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
-.topbar-user, .topbar-admin { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+.topbar-user, .topbar-admin, .topbar-voice { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
 /* A group with no visible button must not shift Conditions. */
 .topbar-user:not(:has(button:not([hidden]))),
 .topbar-admin:not(:has(button:not([hidden]))) { display: none; }
 .topbar-admin:has(button:not([hidden])) { margin-right: .75rem; }
-/* The voice zone is logical only: its link joins the parent flex row. */
-.topbar-voice { display: contents; }
+/* Voice stays its own zone, apart from Documentation and Conditions. */
+.topbar-voice { margin-right: .75rem; }
 #terms-open, #reports-open, #docs-link, #voice-link { flex: none; margin: 0; }
 #terms-box, #reports-box { position: fixed; inset: 0; z-index: 90; background: rgba(28, 28, 28, .45); display: flex; align-items: center; justify-content: center; padding: 1rem; }
 .terms-card { background: #fff; color: #1c1c1c; width: min(100%, 40rem); max-height: min(80vh, 36rem); overflow: auto; border-radius: 10px; padding: 1rem 1.1rem; box-sizing: border-box; }
@@ -357,12 +357,13 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
 <div class="topbar">
 <h1 class="brand"><img class="mark" src="/f2f_alt.png" alt="" width="53" height="53">f2f</h1>
 <div class="topbar-actions">
-<div class="topbar-admin"></div>
+<div class="topbar-admin">
+<button type="button" class="action-button action-secondary" id="reports-open" hidden data-t="reports_open" data-tip-key="reports_help"></button>
+</div>
 <div class="topbar-voice">
-<a class="ghost" id="voice-link" href="/voice" data-t="voice_title"></a>
+<a class="action-button action-secondary" id="voice-link" href="/voice" data-t="voice_title"></a>
 </div>
 <div class="topbar-user">
-<button type="button" class="action-button action-secondary" id="reports-open" hidden data-t="reports_open" data-tip-key="reports_help"></button>
 <button type="button" class="action-button action-secondary" id="docs-link" data-t="tab_docs"></button>
 <button type="button" class="action-button action-secondary" id="terms-open" hidden data-t="terms_open" data-tip-key="terms_help"></button>
 </div>
@@ -3316,6 +3317,30 @@ function paint() {
   paintCommunityItemSync('idea');
   syncFormPending();
   paintTransfers();
+  softenMainPanels();
+}
+// translucentColor keeps the color chosen by the appearance and only lowers
+// its opacity, so an uploaded theme still tints the main panels.
+function translucentColor(raw, alpha) {
+  var value = String(raw || '').trim();
+  var match = value.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,\/]\s*([\d.]+%?))?\s*\)$/i);
+  if (!match) return '';
+  var current = match[4] == null ? 1 : (String(match[4]).indexOf('%') >= 0 ? Number(match[4]) / 100 : Number(match[4]));
+  if (!(current > 0)) return '';
+  return 'rgba(' + match[1] + ', ' + match[2] + ', ' + match[3] + ', ' + alpha + ')';
+}
+// softenMainPanels lets a little of the theme show through the main panels.
+// It reads the color the appearance already painted and only lowers that
+// opacity. A page rule must not replace the theme fill first.
+// Nested chat surfaces are included so an opaque inner block does not hide
+// the panel. The slash-command list keeps the theme color the same way.
+// Dialogs, banners, and fields stay as the theme painted them.
+function softenMainPanels() {
+  var alpha = 0.75;
+  document.querySelectorAll('section.card, details.dropdown, .chat, .people, .thread, .composer, .preview, #cmd-pop').forEach(function (panel) {
+    var next = translucentColor(getComputedStyle(panel).backgroundColor, alpha);
+    if (next) panel.style.backgroundColor = next;
+  });
 }
 var stateGen = 0;
 var uiLocalFailures = 0;
@@ -4260,11 +4285,23 @@ function hideCmdPop() {
   cmdPop.hidden = true;
   cmdField = null;
 }
+// placeCmdPop keeps the slash-command list inside the window. The moderator
+// list is taller than the space under the composer, so the menu scrolls.
 function placeCmdPop(field) {
   var r = field.getBoundingClientRect();
-  var left = Math.max(8, Math.min(r.left, window.innerWidth - cmdPop.offsetWidth - 8));
-  var top = r.top - cmdPop.offsetHeight - 6;
-  if (top < 8) top = r.bottom + 6;
+  var margin = 8;
+  var gap = 6;
+  var spaceAbove = r.top - margin - gap;
+  var spaceBelow = window.innerHeight - r.bottom - margin - gap;
+  var above = spaceAbove >= spaceBelow;
+  var room = Math.max(above ? spaceAbove : spaceBelow, 96);
+  cmdPop.style.maxHeight = room + 'px';
+  cmdPop.style.overflowY = 'auto';
+  var height = cmdPop.offsetHeight;
+  var top = above ? r.top - height - gap : r.bottom + gap;
+  if (top < margin) top = margin;
+  if (top + height > window.innerHeight - margin) top = Math.max(margin, window.innerHeight - margin - height);
+  var left = Math.max(margin, Math.min(r.left, window.innerWidth - cmdPop.offsetWidth - margin));
   cmdPop.style.left = left + 'px';
   cmdPop.style.top = top + 'px';
 }
@@ -4283,6 +4320,7 @@ function paintCmdPop(field) {
     return '<button type="button" data-cmd="' + esc(row[0]) + '"' + (i === cmdIndex ? ' class="on"' : '') + '><code>' + esc(row[0]) + '</code><span>' + esc(T[row[1]] || '') + '</span></button>';
   }).join('');
   cmdPop.hidden = false;
+  softenMainPanels();
   placeCmdPop(field);
 }
 function acceptCmd(cmd) {
@@ -4647,6 +4685,7 @@ document.addEventListener('click', function (ev) {
     communityItemPost(kind, '/community-items-ignore', body, null, button);
   }
 });
+softenMainPanels();
 tick();
 setInterval(tick, 2000);
 loadBrowse('');
