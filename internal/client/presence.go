@@ -66,9 +66,8 @@ func SendPresence(serverURL, communityID, endpoint, publicEndpoint, name string,
 	if id == nil {
 		return PresenceReply{}, fmt.Errorf("peer identity is required")
 	}
-	// The server trims and validates the nickname before reconstructing the
-	// signed payload. Do the same here so a hand-edited config cannot make the
-	// client sign bytes that the server will reject.
+	// Apply the local display policy before signing. The server checks transport
+	// safety only; receiving clients enforce the display limits and warnings.
 	name, ok := protocol.CleanNickname(name)
 	if !ok || !protocol.ValidPresenceEndpoint(endpoint) || !protocol.ValidPresenceEndpoint(publicEndpoint) {
 		return PresenceReply{}, fmt.Errorf("invalid presence name or endpoint")

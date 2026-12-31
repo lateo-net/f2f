@@ -10,7 +10,6 @@ import (
 	"os"
 	"strings"
 	"time"
-	"unicode"
 
 	"f2f/internal/client"
 	"f2f/internal/imageutil"
@@ -18,13 +17,17 @@ import (
 	"f2f/internal/session"
 )
 
-// peerProfile is the display name and picture last received for one member.
-// Seen orders eviction. The picture is a small JPEG or PNG data URL.
+// peerProfile is the display text, picture and reception warnings last
+// received for one member. Seen orders eviction. The picture is a small JPEG
+// or PNG data URL.
 type peerProfile struct {
-	Name        string `json:"name,omitempty"`
-	Avatar      string `json:"avatar,omitempty"`
-	Description string `json:"description,omitempty"`
-	Seen        int64  `json:"seen,omitempty"`
+	Name                string `json:"name,omitempty"`
+	Avatar              string `json:"avatar,omitempty"`
+	Description         string `json:"description,omitempty"`
+	NameHostile         bool   `json:"name_hostile,omitempty"`
+	PresenceNameHostile bool   `json:"presence_name_hostile,omitempty"`
+	DescriptionHostile  bool   `json:"description_hostile,omitempty"`
+	Seen                int64  `json:"seen,omitempty"`
 }
 
 // profileGap is the shortest pause between accepted profile updates from one
@@ -41,33 +44,21 @@ const profileBookCap = 128
 // It leaves room for a reduced picture and a bounded description.
 const maxProfilePayload = 64 << 10
 
-// maxProfileDescriptionRunes bounds the description shared in a PROFILE frame.
-// It stays small enough for older clients with the same payload ceiling.
-const maxProfileDescriptionRunes = 512
+// maxProfileDescriptionRunes and maxProfileDescriptionLines keep the local
+// validation tests and callers tied to the protocol's profile text policy.
+const (
+	maxProfileDescriptionRunes = protocol.MaxProfileDescriptionRunes
+	maxProfileDescriptionLines = protocol.MaxProfileDescriptionLines
+)
 
 // avatarDataMax is the largest data URL stored for a profile picture.
 const avatarDataMax = 48 << 10
 
-// cleanProfileDescription normalizes and validates a profile description.
-// Newlines and tabs are allowed for a readable bio; other control characters
-// are refused. The limit is expressed in runes, not bytes.
+// cleanProfileDescription normalizes and validates a local profile description.
+// Receiving-side truncation and the hostile flag are handled separately by
+// protocol.SanitizeProfileDescription.
 func cleanProfileDescription(s string) (string, bool) {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
-	s = strings.TrimSpace(s)
-	runes := []rune(s)
-	if len(runes) > maxProfileDescriptionRunes {
-		return "", false
-	}
-	for _, r := range runes {
-		if r == '\n' || r == '\t' {
-			continue
-		}
-		if unicode.IsControl(r) {
-			return "", false
-		}
-	}
-	return s, true
+	return protocol.CleanProfileDescription(s)
 }
 
 // loadProfiles restores names and pictures from the last run.
@@ -94,23 +85,18 @@ func (c *Client) loadProfiles() {
 			if !validHexID(id) {
 				continue
 			}
-			name, ok := protocol.CleanNickname(p.Name)
-			if !ok {
-				name = ""
-			}
+			name, nameConforming := protocol.SanitizeNickname(p.Name)
+			p.NameHostile = p.NameHostile || !nameConforming
 			if !avatarFits(p.Avatar) {
 				p.Avatar = ""
 			}
-			description, descriptionOK := cleanProfileDescription(p.Description)
-			if !descriptionOK {
-				p.Description = ""
-			} else {
-				p.Description = description
-			}
-			if name == "" && p.Avatar == "" && p.Description == "" {
+			description, descriptionConforming := protocol.SanitizeProfileDescription(p.Description)
+			p.DescriptionHostile = p.DescriptionHostile || !descriptionConforming
+			p.Name = name
+			p.Description = description
+			if name == "" && p.Avatar == "" && p.Description == "" && !p.NameHostile && !p.PresenceNameHostile && !p.DescriptionHostile {
 				continue
 			}
-			p.Name = name
 			kept[id] = p
 		}
 		if len(kept) > 0 {
@@ -124,7 +110,8 @@ func (c *Client) loadProfiles() {
 }
 
 // saveProfiles writes the profile book.
-// The file holds display names and pictures, not secrets. The mode is 0600.
+// The file holds display text, pictures and reception warnings, not secrets.
+// The mode is 0600.
 func (c *Client) saveProfiles() {
 	c.mu.RLock()
 	b, err := json.Marshal(c.profiles)
@@ -138,16 +125,16 @@ func (c *Client) saveProfiles() {
 }
 
 // notePresenceProfile remembers a signed nickname in one community.
-// The caller holds c.mu. An empty name clears the stored one and leaves the picture.
-// The return value is true when the book changed and should be saved.
+// The caller holds c.mu. Receiving-side names are sanitized and truncated;
+// PresenceNameHostile is kept separate from a PROFILE name warning so a valid
+// presence cannot erase a hostile PROFILE update. An empty, conforming name
+// clears only the name and leaves other profile data. The return value is true
+// when the book changed and should be saved.
 func (c *Client) notePresenceProfile(peerID, communityID, name string) bool {
 	if !validHexID(peerID) || communityID == "" || c.identity == nil || peerID == c.identity.ID {
 		return false
 	}
-	clean, ok := protocol.CleanNickname(name)
-	if !ok {
-		return false
-	}
+	clean, conforming := protocol.SanitizeNickname(name)
 	if c.profiles == nil {
 		c.profiles = map[string]map[string]peerProfile{}
 	}
@@ -158,22 +145,25 @@ func (c *Client) notePresenceProfile(peerID, communityID, name string) bool {
 	}
 	prev := profiles[peerID]
 	prev.Seen = time.Now().Unix()
-	hasOther := prev.Avatar != "" || prev.Description != ""
-	if prev.Name == clean && (clean != "" || hasOther) {
+	previousPresenceHostile := prev.PresenceNameHostile
+	prev.PresenceNameHostile = !conforming
+	hasOther := prev.Avatar != "" || prev.Description != "" || prev.DescriptionHostile || prev.NameHostile
+	if prev.Name == clean && previousPresenceHostile == prev.PresenceNameHostile && (clean != "" || hasOther || prev.PresenceNameHostile) {
 		profiles[peerID] = prev
 		return false
 	}
-	if clean == "" && !hasOther {
+	if clean == "" && !hasOther && !prev.PresenceNameHostile {
 		delete(profiles, peerID)
 		if len(profiles) == 0 {
 			delete(c.profiles, communityID)
 		}
-		if prev.Name != "" || prev.Description != "" {
-			// Removing the last visible value must invalidate the page's cached
-			// profile revision just like an insertion or update does.
+		changed := prev.Name != "" || previousPresenceHostile || prev.NameHostile || prev.DescriptionHostile
+		if changed {
+			// Removing the last visible value or warning must invalidate the
+			// page's cached profile revision just like an insertion or update.
 			c.profileRev++
 		}
-		return prev.Name != "" || prev.Description != ""
+		return changed
 	}
 	prev.Name = clean
 	profiles[peerID] = prev
@@ -267,8 +257,9 @@ func (c *Client) beginProfileForSession(from, communityID string, sec *session.S
 // handleProfile stores a nickname and picture received from a connected peer.
 // The peer id is the authenticated sender, not a field inside the payload.
 // communityID is the session or relay scope; a frame cannot choose another one.
-// A picture that is not a JPEG or a PNG is ignored and the previous picture stays.
-// An empty picture clears it. The name still updates.
+// Text is sanitized and truncated at reception, with hostile flags retained for
+// the UI. A picture that is not a JPEG or a PNG is ignored and the previous
+// picture stays. An empty picture clears it. The name still updates.
 func (c *Client) handleProfile(from, communityID string, payload []byte) {
 	c.handleProfileForSession(from, communityID, payload, nil)
 }
@@ -286,17 +277,26 @@ func (c *Client) handleProfileForSession(from, communityID string, payload []byt
 	if self || !admitted || !c.beginProfileForSession(from, communityID, sec) {
 		return
 	}
+	// RawMessage distinguishes an omitted description (preserve the old value)
+	// from null or a wrong JSON type (a non-conforming received value).
 	var wire struct {
-		Name        string  `json:"name"`
-		Avatar      string  `json:"avatar"`
-		Description *string `json:"description"`
+		Name        json.RawMessage `json:"name"`
+		Avatar      string          `json:"avatar"`
+		Description json.RawMessage `json:"description"`
 	}
 	if json.Unmarshal(payload, &wire) != nil {
 		return
 	}
-	name, ok := protocol.CleanNickname(wire.Name)
-	if !ok {
-		return
+	name := ""
+	nameConforming := true
+	if len(wire.Name) > 0 {
+		var rawName string
+		jsonOK := strings.TrimSpace(string(wire.Name)) != "null" && json.Unmarshal(wire.Name, &rawName) == nil
+		if !jsonOK {
+			nameConforming = false
+		} else {
+			name, nameConforming = protocol.SanitizeNickname(rawName)
+		}
 	}
 	avatar := ""
 	avatarOK := wire.Avatar == ""
@@ -308,12 +308,15 @@ func (c *Client) handleProfileForSession(from, communityID string, payload []byt
 		}
 	}
 	description := ""
-	descriptionSet := wire.Description != nil
+	descriptionSet := len(wire.Description) > 0
+	descriptionConforming := true
 	if descriptionSet {
-		var descriptionOK bool
-		description, descriptionOK = cleanProfileDescription(*wire.Description)
-		if !descriptionOK {
-			return
+		var rawDescription string
+		jsonOK := strings.TrimSpace(string(wire.Description)) != "null" && json.Unmarshal(wire.Description, &rawDescription) == nil
+		if !jsonOK {
+			descriptionConforming = false
+		} else {
+			description, descriptionConforming = protocol.SanitizeProfileDescription(rawDescription)
 		}
 	}
 	c.mu.Lock()
@@ -323,7 +326,7 @@ func (c *Client) handleProfileForSession(from, communityID string, payload []byt
 		c.mu.Unlock()
 		return
 	}
-	changed := c.storeProfileLocked(from, communityID, name, avatar, description, avatarOK, descriptionSet)
+	changed := c.storeProfileLockedHostile(from, communityID, name, avatar, description, avatarOK, descriptionSet, !nameConforming, descriptionSet && !descriptionConforming)
 	c.mu.Unlock()
 	if changed {
 		log.Printf("profile from %s [%s]", shortID(from), shortID(communityID))
@@ -331,11 +334,19 @@ func (c *Client) handleProfileForSession(from, communityID string, payload []byt
 	}
 }
 
-// storeProfileLocked applies one accepted profile in one community.
-// The caller holds c.mu and has rechecked admission. avatarOK is false when
-// the picture was refused. descriptionSet is false for older payloads that do
-// not contain a description, so their existing description is preserved.
+// storeProfileLocked applies one accepted, already sanitized profile in one
+// community. It is kept for callers that do not have reception flags.
+// The caller holds c.mu and has rechecked admission.
 func (c *Client) storeProfileLocked(from, communityID, name, avatar, description string, avatarOK, descriptionSet bool) bool {
+	return c.storeProfileLockedHostile(from, communityID, name, avatar, description, avatarOK, descriptionSet, false, false)
+}
+
+// storeProfileLockedHostile applies one accepted profile and records which
+// received text fields needed sanitization. The caller holds c.mu and has
+// rechecked admission. avatarOK is false when the picture was refused.
+// descriptionSet is false for older payloads that do not contain a description,
+// so their existing description and its warning are preserved.
+func (c *Client) storeProfileLockedHostile(from, communityID, name, avatar, description string, avatarOK, descriptionSet, nameHostile, descriptionHostile bool) bool {
 	if c.profiles == nil {
 		c.profiles = map[string]map[string]peerProfile{}
 	}
@@ -347,18 +358,21 @@ func (c *Client) storeProfileLocked(from, communityID, name, avatar, description
 	prev := profiles[from]
 	next := prev
 	next.Name = name
+	next.NameHostile = nameHostile
 	next.Seen = time.Now().Unix()
 	if avatarOK {
 		next.Avatar = avatar
 	}
 	if descriptionSet {
 		next.Description = description
+		next.DescriptionHostile = descriptionHostile
 	}
-	if next.Name == prev.Name && next.Avatar == prev.Avatar && next.Description == prev.Description {
+	if next.Name == prev.Name && next.Avatar == prev.Avatar && next.Description == prev.Description &&
+		next.NameHostile == prev.NameHostile && next.DescriptionHostile == prev.DescriptionHostile {
 		profiles[from] = next
 		return false
 	}
-	if next.Name == "" && next.Avatar == "" && next.Description == "" {
+	if next.Name == "" && next.Avatar == "" && next.Description == "" && !next.NameHostile && !next.PresenceNameHostile && !next.DescriptionHostile {
 		delete(profiles, from)
 		if len(profiles) == 0 {
 			delete(c.profiles, communityID)
@@ -496,7 +510,7 @@ func (c *Client) shareProfileWith(peerID, communityID string, sec *session.Secur
 	var sendErr error
 	if sec != nil {
 		sendErr = c.writeDirectMessage(peerID, communityID, sec, payload)
-	} else if id != nil && server != "" && secret != "" && c.peerCurrentlyAdmitted(peerID, communityID) {
+	} else if id != nil && server != "" && secret != "" && c.peerCurrentlyAdmitted(peerID, communityID) && c.serverWorkAllowed() {
 		sendErr = client.RelayMessage(server, communityID, secret, peerID, string(payload), id)
 	} else {
 		sendErr = errors.New("no path")
@@ -512,9 +526,9 @@ func (c *Client) shareProfileWith(peerID, communityID string, sec *session.Secur
 // A stored picture that is still too large is reduced once and saved.
 func (c *Client) profilePayload() ([]byte, string, error) {
 	c.mu.RLock()
-	name, _ := protocol.CleanNickname(c.config.Nickname)
+	name, _ := protocol.SanitizeNickname(c.config.Nickname)
 	avatar := c.config.Avatar
-	description := c.config.Description
+	description, _ := protocol.SanitizeProfileDescription(c.config.Description)
 	c.mu.RUnlock()
 	if avatar != "" && !avatarFits(avatar) {
 		shrunk, err := shrinkAvatar(avatar)
@@ -545,8 +559,8 @@ func (c *Client) profilePayload() ([]byte, string, error) {
 // profilesForUI is the community-partitioned book the page paints, without
 // the eviction clock. The caller holds c.mu. Keeping the community as the first
 // key prevents a peer's profile in one community from being reused in another.
-func (c *Client) profilesForUI() map[string]map[string]map[string]string {
-	out := map[string]map[string]map[string]string{}
+func (c *Client) profilesForUI() map[string]map[string]map[string]any {
+	out := map[string]map[string]map[string]any{}
 	for communityID, profiles := range c.profiles {
 		for id, p := range profiles {
 			if c.identity != nil && id == c.identity.ID {
@@ -556,10 +570,10 @@ func (c *Client) profilesForUI() map[string]map[string]map[string]string {
 			if avatarFits(p.Avatar) {
 				avatar = p.Avatar
 			}
-			if p.Name == "" && avatar == "" && p.Description == "" {
+			if p.Name == "" && avatar == "" && p.Description == "" && !p.NameHostile && !p.PresenceNameHostile && !p.DescriptionHostile {
 				continue
 			}
-			item := map[string]string{}
+			item := map[string]any{}
 			if p.Name != "" {
 				item["name"] = p.Name
 			}
@@ -569,8 +583,11 @@ func (c *Client) profilesForUI() map[string]map[string]map[string]string {
 			if p.Description != "" {
 				item["description"] = p.Description
 			}
+			if p.NameHostile || p.PresenceNameHostile || p.DescriptionHostile {
+				item["hostile"] = true
+			}
 			if out[communityID] == nil {
-				out[communityID] = map[string]map[string]string{}
+				out[communityID] = map[string]map[string]any{}
 			}
 			out[communityID][id] = item
 		}
@@ -579,13 +596,11 @@ func (c *Client) profilesForUI() map[string]map[string]map[string]string {
 }
 
 // wallWireMessage is the encrypted wall line for one post.
-// Name is the nickname at posting time. Readers show it when the author is away.
+// Name is the sanitized nickname at posting time. Readers show it when the
+// author is away; NameHostile preserves a non-conforming legacy value.
 func wallWireMessage(from, text, name string, ts int64) ChatMsg {
-	clean, ok := protocol.CleanNickname(name)
-	if !ok {
-		clean = ""
-	}
-	return ChatMsg{From: from, Text: text, TS: ts, Name: clean}
+	clean, conforming := protocol.SanitizeNickname(name)
+	return ChatMsg{From: from, Text: text, TS: ts, Name: clean, NameHostile: !conforming}
 }
 
 // avatarFits reports whether s is a small JPEG or PNG data URL safe to store and paint.

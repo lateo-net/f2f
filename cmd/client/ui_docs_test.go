@@ -22,7 +22,7 @@ func TestDocumentationAndTermsShareUserZone(t *testing.T) {
 	if reportsAt < 0 || voiceAt < reportsAt || userAt < voiceAt || docsAt < userAt || termsAt < docsAt {
 		t.Fatalf("documentation and Conditions must follow the voice zone: %s", head)
 	}
-	if !strings.Contains(head, `<button type="button" class="ghost" id="docs-link"`) {
+	if !strings.Contains(head, `<button type="button" class="action-button action-secondary" id="docs-link"`) {
 		t.Fatal("Documentation must be a button in the title row")
 	}
 	if strings.Contains(homePage, `class="docs-link"`) || strings.Contains(homePage, `href="#docs"`) {

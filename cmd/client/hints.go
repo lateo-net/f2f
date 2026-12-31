@@ -143,6 +143,14 @@ func (c *Client) noteThemeRevForConfig(rev, server string, generation uint64) {
 // busy flag, revision, or active theme.
 func (c *Client) applyThemeRevForConfig(server string, generation uint64) {
 	for {
+		if !c.serverWorkAllowed() {
+			c.mu.Lock()
+			if c.themeConfigCurrentLocked(server, generation) {
+				c.themeRevBusy = false
+			}
+			c.mu.Unlock()
+			return
+		}
 		c.mu.Lock()
 		if !c.themeConfigCurrentLocked(server, generation) {
 			c.mu.Unlock()
@@ -202,6 +210,9 @@ func (c *Client) noteSignal(comm CommunityConfig, server string, generation uint
 // have been seen. The slow pass uses waitingOnly false so a missed flag
 // cannot leave a relay message queued forever.
 func (c *Client) pollSignals(waitingOnly bool) {
+	if !c.serverWorkAllowed() {
+		return
+	}
 	c.mu.RLock()
 	comms := append([]CommunityConfig(nil), c.config.Communities...)
 	server := c.config.ServerURL

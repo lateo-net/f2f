@@ -66,6 +66,10 @@ Aucun flag métier n’est nécessaire (seul `-config` ou `F2F_CONFIG`).
 
 `voice_room_metadata` contrôle le roster vocal optionnel : `client` désactive les routes de roster côté serveur, tandis que `hybrid` et `server` les autorisent. Le défaut est `hybrid`. Les messages vocaux restent chiffrés. La page `/voice` implémente les appels ; la validation de bout en bout avec deux navigateurs réels reste à faire.
 
+### Modérateurs et signalements
+
+L’administrateur ne désigne pas de modérateur de communauté dans la configuration. Le créateur de la communauté en est le modérateur, y compris pour les signalements du mur, des idées et des sondages. Les champs `mod_level` et `mod_prompt` règlent uniquement le filtrage de contenu ; ils ne transfèrent pas ce rôle. La seule exception est la modération globale des skins, réservée aux identifiants de `theme_moderators`.
+
 ### Commandes d’administration
 
 Les commandes admin sont dispatchées avant le démarrage normal du serveur ; elles ne changent pas le chemin de démarrage habituel. Les options globales (`-config`, `-debug`) doivent précéder la sous-commande.
@@ -320,6 +324,10 @@ Ou : `F2F_ALLOW_CREATE=0`
 Les clients affichent alors « Création de communautés interdite par l’admin ».
 
 Quand la création est autorisée, une même adresse IP peut créer au plus **4 communautés par jour**. Chaque création exige en plus un proof-of-work de 26 bits, sur un défi émis par le serveur, à usage unique et valable 3 minutes. Le calcul est fait par le client (souvent de l’ordre de quelques secondes à une vingtaine de secondes). Un client qui réenvoie un vieux résultat est refusé. L’émission du défi est en outre limitée à une rafale de **4 demandes**, puis à **1 demande par seconde et par adresse** ; des compartiments hachés bornent la mémoire utilisée.
+
+### Limites HTTP et traces de changement
+
+Avant le routage, le serveur public réserve au plus **8 requêtes POST par seconde et par adresse**, avec une rafale de **64**. Cette limite distincte couvre aussi les routes inexistantes et les corps malformés ; une rafale excessive reçoit `429`. Les limites spécialisées des index, du mur, des templates et de la modération restent applicables séparément. Le client journalise les envois de changement sous la forme `client change POST <route>`, sans corps, signature ni secret. Le sondage périodique du webhook de forge (`hook|pull`) n’écrit cette ligne qu’avec `-debug`. Le serveur journalise les mutations reçues, mais pas les lectures ordinaires de listes comme `community item listed`.
 
 ### Index de recherche
 

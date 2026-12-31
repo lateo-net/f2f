@@ -50,6 +50,28 @@ var httpClient = &http.Client{
 	Transport: client.WrapServerTransport(http.DefaultTransport),
 }
 
+// communityItemHTTPTimeout allows large signed list responses to finish on a
+// slow LAN without raising the timeout used by short server calls.
+const communityItemHTTPTimeout = 64 * time.Second
+
+// communityItemHTTPClient keeps the community-item timeout above the global
+// client cap while sharing the same transport and retry behavior.
+var communityItemHTTPClient = &http.Client{
+	Timeout:   communityItemHTTPTimeout,
+	Transport: httpClient.Transport,
+}
+
+// wallHTTPTimeout gives paged wall downloads the same slow-LAN headroom as
+// community-item reads without changing short server calls.
+const wallHTTPTimeout = 64 * time.Second
+
+// wallHTTPClient is used only for wall chain reads; writes retain the short
+// client behavior and are never held behind a background refresh.
+var wallHTTPClient = &http.Client{
+	Timeout:   wallHTTPTimeout,
+	Transport: httpClient.Transport,
+}
+
 // maxBotStreamPreview bounds repeated cumulative snapshots sent to the browser.
 const maxBotStreamPreview = 16 << 10
 
@@ -124,11 +146,27 @@ type Client struct {
 	invalidShares      map[string]bool
 	peers              map[string][]PeerView
 	knownPeers         map[string]map[string]KnownPeer // community -> peer -> endpoint hints, never an admission list
+	knownMembers       map[string]map[string]time.Time // community -> peer -> last observation, capped at 24 hours
+	knownMembersSaveMu sync.Mutex
+	directoryEpoch     map[string][]directoryEpochPeer         // community -> last successful server list
+	directorySeen      time.Time                               // last successful server list
+	directoryPresent   map[string]map[string]directoryPresence // community -> peer -> directory presence
+	directoryHeard     map[string]map[string]directoryPresence // community -> peer -> presence collected by a local directory
+	directoryReplyAt   map[string]map[string]time.Time         // community -> directory -> last accepted reply
+	directoryVouch     map[string]map[string]map[string]bool   // community -> directory -> vouched peer
+	directoryQueryAt   map[string]time.Time                    // community|peer -> last accepted directory query
+	directorySaveMu    sync.Mutex
 	lanPeers           map[string]lanHint              // peer -> local reachability hint, never an admission list
 	lanRates           map[string]lanSourceRate        // discovery source -> recent datagram count
 	lanMu              sync.Mutex                      // protects lanRates separately from c.mu
 	peerMiss           map[string]map[string]int       // community -> peer -> consecutive server lists that omitted the peer
 	peerListOK         map[string]bool                 // community -> last full peer list was accepted
+	peerListAt         map[string]time.Time            // community -> time that list was accepted
+	serverSeenAt       time.Time                       // last successful GET /v1/info
+	serverOutageSince  time.Time                       // first failed probe when this run never saw the server
+	serverSight        map[string]map[string]time.Time // community -> peer -> announced server sighting
+	serverSightReplyAt map[string]time.Time            // community|peer -> last accepted sight reply
+	serverSightAskAt   map[string]time.Time            // community|peer -> last sight query sent
 	admissionRefresh   map[string]chan struct{}        // community -> in-flight incoming admission reload
 	admissionRefreshAt map[string]time.Time            // community -> last incoming admission reload
 	dialRetryAt        map[string]time.Time            // community|peer -> next automatic direct dial
@@ -229,7 +267,10 @@ type Client struct {
 	// mutex and is never persisted to disk.
 	voice                  voiceClientState
 	serverOK               bool
-	serverHTTPStatus       int // last HTTP error status, distinct from a network failure
+	serverResumeAt         time.Time // background server calls wait until this instant after a return
+	serverResumeGen        uint64    // cancels a catch-up when the server drops or returns again
+	indexPushPending       bool      // an index upload was deferred while the server was unreachable
+	serverHTTPStatus       int       // last HTTP error status, distinct from a network failure
 	serverInfoMu           sync.Mutex
 	serverInfoKey          serverInfoCacheKey
 	serverInfoAt           time.Time
@@ -303,6 +344,7 @@ type Client struct {
 	communityItemArchiveLoaded map[communityItemScope]bool
 	communityItemRefreshMu     sync.Mutex
 	communityItemEditMu        sync.Mutex
+	communityItemRefreshTail   chan struct{} // last queued refresh completion; guarded by communityItemEditMu
 	sawCommunityItemCounts     bool
 	wallSeeded                 map[string]bool // local history already copied onto an empty chain
 	wallFlush                  sync.Mutex      // one wall upload or local wall edit at a time
@@ -425,6 +467,7 @@ func (c *Client) installDirectConnLocked(peerID, communityID string, sec *sessio
 	c.linkCommunity[peerID] = communityID
 	c.conns[peerID] = sec
 	c.clearRelayModeLocked(peerID, communityID)
+	c.noteKnownMemberLocked(communityID, peerID, time.Now())
 	return true
 }
 
@@ -456,7 +499,7 @@ func (c *Client) peerCurrentlyAdmitted(peerID, communityID string) bool {
 // instead, so a failed refresh does not tear them down.
 // The caller must hold c.mu for writing.
 func (c *Client) installAdmittedDirectConnLocked(peerID, communityID string, sec *session.SecureConn) bool {
-	if !c.peerListOK[communityID] || !c.peerAdmittedLocked(peerID, communityID) {
+	if !c.newSessionAllowedLocked(peerID, communityID) {
 		return false
 	}
 	return c.installDirectConnLocked(peerID, communityID, sec)
@@ -590,6 +633,7 @@ type ChatMsg struct {
 	From           string              `json:"from"`
 	CommunityID    string              `json:"community_id,omitempty"` // community that owns this message; empty for global local bot history
 	Name           string              `json:"name,omitempty"`         // nickname at send time; wall readers keep it offline
+	NameHostile    bool                `json:"name_hostile,omitempty"` // historical name needed reception sanitization
 	Text           string              `json:"text"`
 	TS             int64               `json:"ts"`
 	PM             bool                `json:"pm"`
@@ -609,6 +653,7 @@ type PeerView struct {
 	PublicEndpoint string   `json:"public_endpoint,omitempty"`
 	PublicIP       string   `json:"public_ip,omitempty"`
 	Name           string   `json:"name,omitempty"`
+	NameHostile    bool     `json:"-"` // presence name needed reception sanitization
 	LastSeen       int64    `json:"last_seen"`
 	Version        string   `json:"-"`
 	Compat         int      `json:"-"`

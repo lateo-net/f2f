@@ -51,6 +51,7 @@ Légende :
 - [x] Daemon + tray + UI localhost:1337 (token)
 - [x] Multi-communautés, config, invitations (.f2finvite)
 - [x] Live chat + mur + messages privés
+- [x] Annuaire de pairs si le serveur est indisponible : mémoire des pairs connus pendant 24 heures, élection d’environ un pair sur 8, priorité au réseau local, reconnexion pendant 48 heures, sessions déjà ouvertes conservées ensuite
 - [x] Chats : mots grossiers masqués depuis `filters/badwords-fr` ou `filters/badwords-en`, selon la langue de l’interface (dossier relu au démarrage du client quand le projet est visible). Mention en italique si le texte change. `filter_words` du serveur (actif par défaut) ; la case du modérateur a le dernier mot
 - [x] Mur : pastille de synchro avec le serveur
 - [x] Mur : relecture par le LLM avant publication ; une politique active refuse la publication si le modèle configuré est indisponible.
@@ -126,6 +127,7 @@ Légende :
   - [~] Interface WebRTC pour les appels PM et chatroom : page `/voice` et flux simulés implémentés ; validation avec deux navigateurs réels à faire.
   - [~] Indicateur visuel lorsqu’un participant est en train de parler : analyse locale de l’audio implémentée, validation navigateur à faire.
   - [~] Coupe du son distincte pour tous les PM d’un côté et pour la chatroom de l’autre : deux flux microphone indépendants implémentés, validation navigateur à faire.
+- [?] Relais de chat par un pair, si le serveur est indisponible et que le lien direct échoue. Hors du premier chantier d’annuaire : les trames resteraient chiffrées, sans droit de modération.
 - [~] Sondages de communauté :
   - [x] Tous les membres peuvent proposer un sondage.
   - [x] Maximum 2 sondages actifs par membre, sans limite pour le modérateur.

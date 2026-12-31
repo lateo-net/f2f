@@ -109,6 +109,10 @@ func (c *Client) loadConfig() error {
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		return err
 	}
+	// Configurations written by older versions may contain longer profile
+	// text. Keep the local copy safe as well as every outgoing payload.
+	cfg.Nickname, _ = protocol.SanitizeNickname(cfg.Nickname)
+	cfg.Description, _ = protocol.SanitizeProfileDescription(cfg.Description)
 	if err := validateVoiceICEServers(cfg.VoiceICEServers); err != nil {
 		return err
 	}

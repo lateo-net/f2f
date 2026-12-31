@@ -150,6 +150,10 @@ body { background: url(fond.png) center / cover; }
 
 Au moment de l’envoi, `fond.png` est remplacé par une adresse `data:`. Le navigateur ne va donc rien chercher ailleurs. Un SVG, une adresse `https://`, ou un fichier absent sont refusés. Une balise `<img src="fond.png">` dans `index.html` est intégrée de la même façon ; l’interface n’injecte aujourd’hui que le CSS.
 
+## Classes de boutons partagées
+
+Les boutons d’action standard utilisent `action-button` avec une variante `action-secondary`, `action-primary`, `action-danger` ou `action-report`. Les groupes d’actions utilisent `action-row`. Conservez ces classes dans les templates personnalisés : deux boutons portant le même libellé visible doivent avoir la même variante, quel que soit leur emplacement. Les contrôles spécialisés (onglets, icônes, avatar, options de vote) conservent leurs propres classes. Si vous personnalisez les couleurs, définissez les variantes dans `style.css` plutôt que de modifier les sélecteurs de position. La classe réutilisable `hover-border` change uniquement la couleur de la bordure au survol ou au focus, sans épaisseur ni arrière-plan ; elle est réservée aux options de sondage pour l’instant.
+
 ## Bonnes pratiques
 
 - Préférer le CSS pour les thèmes (plus sûr et plus simple).

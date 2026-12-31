@@ -489,6 +489,9 @@ func (c *Client) forgetCommunity(id, name string) {
 	delete(c.networkIdxAt, id)
 	delete(c.peers, id)
 	delete(c.knownPeers, id)
+	delete(c.knownMembers, id)
+	delete(c.directoryEpoch, id)
+	c.clearDirectoryLiveLocked(id)
 	delete(c.peerMiss, id)
 	delete(c.peerListOK, id)
 	delete(c.admissionRefreshAt, id)
@@ -595,6 +598,12 @@ func (c *Client) forgetCommunity(id, name string) {
 	if removed {
 		if err := c.saveKnownPeers(); err != nil {
 			log.Printf("save known peers: %v", err)
+		}
+		if err := c.saveKnownMembers(); err != nil {
+			log.Printf("save known members: %v", err)
+		}
+		if err := c.saveDirectoryEpoch(); err != nil {
+			log.Printf("save directory epoch: %v", err)
 		}
 	}
 	if err := c.saveConfig(); err != nil {

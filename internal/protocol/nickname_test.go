@@ -22,11 +22,11 @@ func TestCleanNicknameAndPresenceBody(t *testing.T) {
 		t.Fatal("presence endpoint delimiter validation")
 	}
 	long := ""
-	for i := 0; i < 33; i++ {
+	for i := 0; i < 17; i++ {
 		long += "é"
 	}
 	if _, ok := CleanNickname(long); ok {
-		t.Fatal("33 runes should be refused")
+		t.Fatal("17 runes should be refused")
 	}
 	if string(PresenceBody("1.2.3.4:1", "", "PUB", "")) != "1.2.3.4:1||PUB" {
 		t.Fatalf("empty name body: %s", PresenceBody("1.2.3.4:1", "", "PUB", ""))

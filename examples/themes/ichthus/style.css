@@ -28,6 +28,11 @@ input, select, textarea, .fake-field { background: #ffffff; color: #163044; bord
 .fake-field { color: #5c6e78; }
 button.primary, form button, .browser button { background: #1d6a94; color: #f7fbfc; border-color: #1d6a94; }
 button.ghost, a.ghost, button.pick, .person { background: #f7fbfc; color: #163044; border-color: #c5d5dc; }
+/* Shared action button variants. */
+.action-button.action-secondary { background: #f7fbfc; color: #163044; border-color: #c5d5dc; }
+.action-button.action-primary { background: #1d6a94; color: #f7fbfc; border-color: #1d6a94; }
+.action-button.action-danger { background: #b91c1c; color: #fff; border-color: #b91c1c; }
+.action-button.action-report { background: #c2410c; color: #fff; border-color: #c2410c; }
 .reacts button { color: #163044; background: #f7fbfc; border-color: #c5d5dc; }
 .reacts button.mine { color: #f7fbfc; background: #1d6a94; border-color: #1d6a94; }
 .person.active { background: #e4f1f6; }

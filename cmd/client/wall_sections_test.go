@@ -14,7 +14,7 @@ func TestWallContentAndComposerAreSeparate(t *testing.T) {
 	if content < 0 || composer < 0 || form < 0 || content > composer || composer > form {
 		t.Fatal("Wall content and composer are not separate sections")
 	}
-	if !strings.Contains(homePage, `id="wall-composer-section" class="dropdown community-composer" open`) {
+	if !strings.Contains(homePage, `id="wall-composer-section" class="dropdown community-composer">`) {
 		t.Fatal("Wall composer is not a collapsible section")
 	}
 	if !strings.Contains(homePage, `wallComposerSection.hidden = none || locked || banned`) {

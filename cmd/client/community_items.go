@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -214,7 +215,7 @@ func (c *Client) communityItemRequest(comm CommunityConfig, server, method, path
 			return 0, nil, err
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), serverHTTPTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), communityItemHTTPTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, bytes.NewReader(requestBody))
 	if err != nil {
@@ -224,11 +225,13 @@ func (c *Client) communityItemRequest(comm CommunityConfig, server, method, path
 		req.Header.Set("Content-Type", "application/json")
 	}
 	started := time.Now()
-	resp, err := httpClient.Do(req)
+	resp, err := communityItemHTTPClient.Do(req)
 	if err != nil {
 		if method == http.MethodGet {
 			// Do not log the error text: it can contain the signed URL query.
 			debugHTTPf("community item GET %s failed duration=%s", path, time.Since(started).Round(time.Millisecond))
+		} else {
+			log.Printf("community item %s %s failed duration=%s", method, path, time.Since(started).Round(time.Millisecond))
 		}
 		return 0, nil, err
 	}
@@ -237,6 +240,8 @@ func (c *Client) communityItemRequest(comm CommunityConfig, server, method, path
 	if method == http.MethodGet {
 		// Log only route metadata and timing, never signatures or ciphertext.
 		debugHTTPf("community item GET %s status=%d bytes=%d duration=%s", path, resp.StatusCode, len(buf), time.Since(started).Round(time.Millisecond))
+	} else {
+		log.Printf("community item %s %s response status=%d bytes=%d duration=%s", method, path, resp.StatusCode, len(buf), time.Since(started).Round(time.Millisecond))
 	}
 	if err != nil {
 		return resp.StatusCode, nil, err
@@ -498,6 +503,9 @@ func (c *Client) refreshCommunityItems(comm CommunityConfig, server string, gene
 // refreshAllCommunityItems refreshes every joined community from one
 // configuration snapshot. Late responses are discarded by the generation check.
 func (c *Client) refreshAllCommunityItems() {
+	if !c.serverWorkAllowed() {
+		return
+	}
 	c.mu.RLock()
 	if c.communityItemsDisabled {
 		c.mu.RUnlock()
@@ -525,6 +533,41 @@ func (c *Client) communityItemInitialRefresh() {
 	c.refreshAllCommunityItems()
 }
 
+// withCommunityItemMutation serializes signed sends and queues their refreshes
+// in the same order. A successful send receives a completion channel; the edit
+// lock is released before waiting for the previous refresh. Thus a slow refresh
+// cannot block another send, and two refreshes cannot overwrite each other out
+// of order. Generation checks still reject stale configuration responses.
+func (c *Client) withCommunityItemMutation(comm CommunityConfig, server string, generation uint64, send func() error, refresh func() error) error {
+	var previous, done chan struct{}
+	if err := func() error {
+		c.communityItemEditMu.Lock()
+		defer c.communityItemEditMu.Unlock()
+		c.mu.RLock()
+		current := c.communityRequestCurrentLocked(comm, server, generation)
+		c.mu.RUnlock()
+		if !current {
+			return errCommunityItemConfigChanged
+		}
+		if err := send(); err != nil {
+			return err
+		}
+		// Enqueue while still holding the edit lock so concurrent sends cannot
+		// take their refresh turns out of order. Waiting happens after unlock.
+		previous = c.communityItemRefreshTail
+		done = make(chan struct{})
+		c.communityItemRefreshTail = done
+		return nil
+	}(); err != nil {
+		return err
+	}
+	if previous != nil {
+		<-previous
+	}
+	defer close(done)
+	return refresh()
+}
+
 // createCommunityItem encrypts one plaintext item and sends the signed create
 // request. The server receives only the ciphertext and its hash in the signed
 // payload.
@@ -546,34 +589,30 @@ func (c *Client) createCommunityItem(comm CommunityConfig, server string, genera
 	if err != nil {
 		return err
 	}
-	c.communityItemEditMu.Lock()
-	defer c.communityItemEditMu.Unlock()
-	c.mu.RLock()
-	current := c.communityRequestCurrentLocked(comm, server, generation)
-	c.mu.RUnlock()
-	if !current {
-		return errCommunityItemConfigChanged
-	}
-	blob, err := index.EncryptWall(comm.Secret, communityItemPlain{Text: text, Title: title, Options: options})
-	if err != nil {
-		return err
-	}
-	payload := protocol.CommunityItemCreatePayload(kind, anonymous, blob)
-	body := map[string]any{
-		"body":      base64.StdEncoding.EncodeToString(blob),
-		"anonymous": anonymous,
-	}
-	status, response, err := c.communityItemRequest(comm, server, http.MethodPost, "/v1/community/"+kind, payload, body)
-	if err != nil {
-		return err
-	}
-	if status != http.StatusOK {
-		return communityItemStatusError(status, response)
-	}
-	if err := c.refreshCommunityItems(comm, server, generation, kind); err != nil && !errors.Is(err, errCommunityItemConfigChanged) {
-		debugHTTPf("community item create refresh: %v", err)
-	}
-	return nil
+	return c.withCommunityItemMutation(comm, server, generation, func() error {
+		blob, err := index.EncryptWall(comm.Secret, communityItemPlain{Text: text, Title: title, Options: options})
+		if err != nil {
+			return err
+		}
+		payload := protocol.CommunityItemCreatePayload(kind, anonymous, blob)
+		body := map[string]any{
+			"body":      base64.StdEncoding.EncodeToString(blob),
+			"anonymous": anonymous,
+		}
+		status, response, err := c.communityItemRequest(comm, server, http.MethodPost, "/v1/community/"+kind, payload, body)
+		if err != nil {
+			return err
+		}
+		if status != http.StatusOK {
+			return communityItemStatusError(status, response)
+		}
+		return nil
+	}, func() error {
+		if err := c.refreshCommunityItems(comm, server, generation, kind); err != nil && !errors.Is(err, errCommunityItemConfigChanged) {
+			debugHTTPf("community item create refresh: %v", err)
+		}
+		return nil
+	})
 }
 
 // communityItemAction sends an archive or delete action and refreshes the
@@ -583,36 +622,31 @@ func (c *Client) communityItemAction(comm CommunityConfig, server string, genera
 	if !protocol.ValidCommunityItemKind(kind) || !protocol.ValidCommunityItemID(id) || !protocol.ValidCommunityItemAction(action) {
 		return errors.New("invalid community item action")
 	}
-	c.communityItemEditMu.Lock()
-	defer c.communityItemEditMu.Unlock()
-	c.mu.RLock()
-	current := c.communityRequestCurrentLocked(comm, server, generation)
-	c.mu.RUnlock()
-	if !current {
-		return errCommunityItemConfigChanged
-	}
-	payload := protocol.CommunityItemActionPayload(kind, id, action)
-	status, response, err := c.communityItemRequest(comm, server, http.MethodPost, "/v1/community/"+kind+"/action", payload,
-		map[string]any{"id": id, "action": action})
-	if err != nil {
-		return err
-	}
-	if status != http.StatusNoContent {
-		return communityItemStatusError(status, response)
-	}
-	if err := c.refreshCommunityItems(comm, server, generation, kind); err != nil && !errors.Is(err, errCommunityItemConfigChanged) {
-		debugHTTPf("community item action refresh: %v", err)
-	}
-	c.mu.RLock()
-	loaded := c.communityItemArchiveLoaded[communityItemScope{Community: comm.ID, Kind: kind, Archived: true}]
-	c.mu.RUnlock()
-	if loaded {
-		err = c.refreshCommunityItemArchives(comm, server, generation, kind)
-		if err != nil && !errors.Is(err, errCommunityItemConfigChanged) {
-			debugHTTPf("community item archive refresh: %v", err)
+	return c.withCommunityItemMutation(comm, server, generation, func() error {
+		payload := protocol.CommunityItemActionPayload(kind, id, action)
+		status, response, err := c.communityItemRequest(comm, server, http.MethodPost, "/v1/community/"+kind+"/action", payload,
+			map[string]any{"id": id, "action": action})
+		if err != nil {
+			return err
 		}
-	}
-	return nil
+		if status != http.StatusNoContent {
+			return communityItemStatusError(status, response)
+		}
+		return nil
+	}, func() error {
+		if err := c.refreshCommunityItems(comm, server, generation, kind); err != nil && !errors.Is(err, errCommunityItemConfigChanged) {
+			debugHTTPf("community item action refresh: %v", err)
+		}
+		c.mu.RLock()
+		loaded := c.communityItemArchiveLoaded[communityItemScope{Community: comm.ID, Kind: kind, Archived: true}]
+		c.mu.RUnlock()
+		if loaded {
+			if err := c.refreshCommunityItemArchives(comm, server, generation, kind); err != nil && !errors.Is(err, errCommunityItemConfigChanged) {
+				debugHTTPf("community item archive refresh: %v", err)
+			}
+		}
+		return nil
+	})
 }
 
 // reportCommunityItem sends one signed report and refreshes the active count.
@@ -620,26 +654,22 @@ func (c *Client) reportCommunityItem(comm CommunityConfig, server string, genera
 	if !protocol.ValidCommunityItemKind(kind) || !protocol.ValidCommunityItemID(id) {
 		return errors.New("invalid community item report")
 	}
-	c.communityItemEditMu.Lock()
-	defer c.communityItemEditMu.Unlock()
-	c.mu.RLock()
-	current := c.communityRequestCurrentLocked(comm, server, generation)
-	c.mu.RUnlock()
-	if !current {
-		return errCommunityItemConfigChanged
-	}
-	payload := protocol.CommunityItemReportPayload(kind, id)
-	status, response, err := c.communityItemRequest(comm, server, http.MethodPost, "/v1/community/"+kind+"/report", payload, map[string]any{"id": id})
-	if err != nil {
-		return err
-	}
-	if status != http.StatusOK {
-		return communityItemStatusError(status, response)
-	}
-	if err := c.refreshCommunityItems(comm, server, generation, kind); err != nil && !errors.Is(err, errCommunityItemConfigChanged) {
-		debugHTTPf("community item report refresh: %v", err)
-	}
-	return nil
+	return c.withCommunityItemMutation(comm, server, generation, func() error {
+		payload := protocol.CommunityItemReportPayload(kind, id)
+		status, response, err := c.communityItemRequest(comm, server, http.MethodPost, "/v1/community/"+kind+"/report", payload, map[string]any{"id": id})
+		if err != nil {
+			return err
+		}
+		if status != http.StatusOK {
+			return communityItemStatusError(status, response)
+		}
+		return nil
+	}, func() error {
+		if err := c.refreshCommunityItems(comm, server, generation, kind); err != nil && !errors.Is(err, errCommunityItemConfigChanged) {
+			debugHTTPf("community item report refresh: %v", err)
+		}
+		return nil
+	})
 }
 
 // ignoreCommunityItemReports sends a moderator ignore and refreshes the active
@@ -648,27 +678,28 @@ func (c *Client) ignoreCommunityItemReports(comm CommunityConfig, server string,
 	if !protocol.ValidCommunityItemKind(kind) || !protocol.ValidCommunityItemID(id) {
 		return errors.New("invalid community item report action")
 	}
-	c.communityItemEditMu.Lock()
-	defer c.communityItemEditMu.Unlock()
-	c.mu.RLock()
-	current := c.communityRequestCurrentLocked(comm, server, generation)
-	moderator := c.creatorOf[comm.ID]
-	c.mu.RUnlock()
-	if !current || !moderator {
-		return errors.New("not moderator")
-	}
-	payload := protocol.CommunityItemIgnorePayload(kind, id)
-	status, response, err := c.communityItemRequest(comm, server, http.MethodPost, "/v1/community/"+kind+"/report/ignore", payload, map[string]any{"id": id})
-	if err != nil {
-		return err
-	}
-	if status != http.StatusOK {
-		return communityItemStatusError(status, response)
-	}
-	if err := c.refreshCommunityItems(comm, server, generation, kind); err != nil && !errors.Is(err, errCommunityItemConfigChanged) {
-		debugHTTPf("community item ignore refresh: %v", err)
-	}
-	return nil
+	return c.withCommunityItemMutation(comm, server, generation, func() error {
+		c.mu.RLock()
+		moderator := c.creatorOf[comm.ID]
+		c.mu.RUnlock()
+		if !moderator {
+			return errors.New("not moderator")
+		}
+		payload := protocol.CommunityItemIgnorePayload(kind, id)
+		status, response, err := c.communityItemRequest(comm, server, http.MethodPost, "/v1/community/"+kind+"/report/ignore", payload, map[string]any{"id": id})
+		if err != nil {
+			return err
+		}
+		if status != http.StatusOK {
+			return communityItemStatusError(status, response)
+		}
+		return nil
+	}, func() error {
+		if err := c.refreshCommunityItems(comm, server, generation, kind); err != nil && !errors.Is(err, errCommunityItemConfigChanged) {
+			debugHTTPf("community item ignore refresh: %v", err)
+		}
+		return nil
+	})
 }
 
 // refreshCommunityItemArchives loads archives only when the UI explicitly asks

@@ -9,6 +9,9 @@ import (
 // refreshWordFilters reloads, for every joined community, the moderator's word-list choice.
 // A failed read leaves the previous choice in place. An empty override follows the server flag.
 func (c *Client) refreshWordFilters() {
+	if !c.serverWorkAllowed() {
+		return
+	}
 	c.mu.RLock()
 	comms := append([]CommunityConfig(nil), c.config.Communities...)
 	server := c.config.ServerURL

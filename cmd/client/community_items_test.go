@@ -228,6 +228,70 @@ func TestCommunityItemTabsAndArchiveControls(t *testing.T) {
 	}
 }
 
+// TestActionRowsAreSharedAndRightAligned checks the common action row and the
+// semantic primary and danger variants.
+func TestActionRowsAreSharedAndRightAligned(t *testing.T) {
+	for _, needle := range []string{
+		`class="msg-actions action-row"`,
+		`.action-row { display: flex; flex-wrap: wrap; justify-content: flex-end;`,
+		`.action-button.action-primary { background: #0b57d0;`,
+		`.action-button.action-danger { background: #b91c1c;`,
+	} {
+		if !strings.Contains(homePage, needle) {
+			t.Fatalf("missing shared action style %q", needle)
+		}
+	}
+}
+
+// TestReportButtonsShareStyle checks that wall, community-item and skin report
+// buttons all use the same visible report style.
+func TestReportButtonsShareStyle(t *testing.T) {
+	for _, needle := range []string{
+		`class="action-button action-report" id="template-report"`,
+		`class="action-button action-report" data-wall="report"`,
+		`class="action-button action-report" data-item-report="1"`,
+		`.action-button.action-report { background: #c2410c;`,
+	} {
+		if !strings.Contains(homePage, needle) {
+			t.Fatalf("missing shared report button style %q", needle)
+		}
+	}
+}
+
+// TestDeleteButtonsShareDangerStyle enforces the same visible label rule for
+// every delete action, including the Wall and transfer controls.
+func TestDeleteButtonsShareDangerStyle(t *testing.T) {
+	for _, needle := range []string{
+		`class="action-button action-danger" data-wall="delete"`,
+		`class="action-button action-danger" data-item-action="delete"`,
+		`class="action-button action-danger" id="template-remove"`,
+		`action === 'delete' ? 'action-danger' : 'action-secondary'`,
+		`.action-button.action-danger { background: #b91c1c;`,
+	} {
+		if !strings.Contains(homePage, needle) {
+			t.Fatalf("missing shared delete button style %q", needle)
+		}
+	}
+}
+
+// TestPollActionsAndWallLayout checks that vote withdrawal joins the action
+// row before moderation controls and that poll options have a hover style.
+func TestPollActionsAndWallLayout(t *testing.T) {
+	for _, needle := range []string{
+		`var withdraw = '';`,
+		`withdraw = pollResults.withdraw;`,
+		`class="action-button action-secondary poll-withdraw" data-poll-vote="-1"`,
+		`+ withdraw + communityItemActions(item, kind, archived, moderator)`,
+		`class="ghost poll-option hover-border`,
+		`.hover-border:hover`,
+		`class="msg-actions action-row"`,
+	} {
+		if !strings.Contains(homePage, needle) {
+			t.Fatalf("missing poll action or wall layout fragment %q", needle)
+		}
+	}
+}
+
 // TestCommunityItemPostsRenderPosterAvatar checks that community items use the
 // same avatar renderer as Wall posts without exposing anonymous creators.
 func TestCommunityItemPostsRenderPosterAvatar(t *testing.T) {

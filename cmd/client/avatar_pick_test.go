@@ -31,20 +31,33 @@ func TestAvatarCatalogAndFaceStayLocal(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("catalog: %d %s", rr.Code, rr.Body.String())
 	}
+	if got := rr.Header().Get("Cache-Control"); got != "private, max-age=86400" {
+		t.Fatalf("catalog Cache-Control = %q, want private, max-age=86400", got)
+	}
 	var payload struct {
 		Sheets []avatars.Sheet `json:"sheets"`
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if len(payload.Sheets) != 12 || payload.Sheets[0].ID != "animals" || payload.Sheets[0].Faces != 16 {
+	if len(payload.Sheets) != 23 || payload.Sheets[0].ID != "arts-fr" || payload.Sheets[0].Faces != 16 {
 		t.Fatalf("catalog %+v", payload.Sheets)
 	}
-	req = httptest.NewRequest(http.MethodGet, "/avatar-face?sheet=animals&n=0&token=tokensecret", nil)
+	for _, lang := range []string{"fr_FR", "en_US"} {
+		for _, sheet := range payload.Sheets {
+			if got := i18n.T(lang, sheet.Title); got == sheet.Title {
+				t.Fatalf("%s missing title translation for %s", lang, sheet.Title)
+			}
+		}
+	}
+	req = httptest.NewRequest(http.MethodGet, "/avatar-face?sheet=animals-fr&n=0&token=tokensecret", nil)
 	rr = httptest.NewRecorder()
 	c.handleUI(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("face: %d %s", rr.Code, rr.Body.String())
+	}
+	if got := rr.Header().Get("Cache-Control"); got != "private, max-age=86400" {
+		t.Fatalf("face Cache-Control = %q, want private, max-age=86400", got)
 	}
 	img, format, err := image.Decode(bytes.NewReader(rr.Body.Bytes()))
 	if err != nil || (format != "png" && format != "jpeg") {
@@ -58,6 +71,75 @@ func TestAvatarCatalogAndFaceStayLocal(t *testing.T) {
 	c.handleUI(rr, req)
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("path sheet: %d", rr.Code)
+	}
+}
+
+// TestAvatarCacheRefreshInDebugMode checks that debug mode requires avatar
+// revalidation for both the catalog and the portraits, allowing the browser to
+// replace an older cached response instead of leaving it untouched.
+func TestAvatarCacheRefreshInDebugMode(t *testing.T) {
+	previous := debugLogging
+	debugLogging = true
+	t.Cleanup(func() { debugLogging = previous })
+
+	c := &Client{}
+	c.config.UIToken = "tokensecret"
+	for _, path := range []string{
+		"/avatar-catalog?token=tokensecret",
+		"/avatar-face?sheet=animals-fr&n=0&token=tokensecret",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rr := httptest.NewRecorder()
+		c.handleUI(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, rr.Code, rr.Body.String())
+		}
+		if got := rr.Header().Get("Cache-Control"); got != "no-cache" {
+			t.Fatalf("GET %s Cache-Control = %q, want no-cache", path, got)
+		}
+	}
+}
+
+// TestRenderHomeAvatarCacheRefreshFollowsDebugMode checks that the page gets
+// the debug switch instead of leaving its placeholder in the JavaScript. Debug
+// must reload canonical URLs so fresh responses replace the browser cache.
+func TestRenderHomeAvatarCacheRefreshFollowsDebugMode(t *testing.T) {
+	c, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := debugLogging
+	t.Cleanup(func() { debugLogging = previous })
+	for _, tc := range []struct {
+		debug bool
+		want  string
+	}{
+		{debug: false, want: "false"},
+		{debug: true, want: "true"},
+	} {
+		debugLogging = tc.debug
+		rec := httptest.NewRecorder()
+		c.renderHome(rec)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("renderHome: %d %s", rec.Code, rec.Body.String())
+		}
+		page := rec.Body.String()
+		needle := "const avatarCacheRefresh = " + tc.want + ";"
+		if !strings.Contains(page, needle) {
+			t.Fatalf("rendered page missing %q", needle)
+		}
+		if strings.Contains(page, "__AVATAR_CACHE_REFRESH__") {
+			t.Fatal("avatar cache placeholder was not replaced")
+		}
+		if strings.Contains(page, "avatarCatalogNonce") || strings.Contains(page, "catalogURL += '?refresh='") || strings.Contains(page, "faceURL += '&v='") {
+			t.Fatal("avatar refresh must use canonical URLs to replace cached entries")
+		}
+		if tc.debug {
+			if !strings.Contains(page, "fetch(catalogURL, {cache: avatarCacheRefresh ? 'reload' : 'default'})") ||
+				!strings.Contains(page, "fetch(url, {cache: 'reload'})") {
+				t.Fatal("debug avatar requests must reload and update the browser cache")
+			}
+		}
 	}
 }
 
@@ -77,7 +159,7 @@ func TestAvatarPickStoresAProvidedPortrait(t *testing.T) {
 		c.profileAnnounceMu.Unlock()
 	})
 	c.config.UIToken = "tokensecret"
-	body := strings.NewReader(`{"pick":"animals/0"}`)
+	body := strings.NewReader(`{"pick":"animals-fr/0"}`)
 	req := httptest.NewRequest(http.MethodPost, "/avatar?token=tokensecret", body)
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
@@ -85,10 +167,10 @@ func TestAvatarPickStoresAProvidedPortrait(t *testing.T) {
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("pick: %d %s", rr.Code, rr.Body.String())
 	}
-	if c.config.AvatarPick != "animals/0" || safeAvatarData(c.config.Avatar) == "" {
+	if c.config.AvatarPick != "animals-fr/0" || safeAvatarData(c.config.Avatar) == "" {
 		t.Fatalf("stored pick %q avatar %d", c.config.AvatarPick, len(c.config.Avatar))
 	}
-	body = strings.NewReader(`{"pick":"animals/99"}`)
+	body = strings.NewReader(`{"pick":"animals-fr/99"}`)
 	req = httptest.NewRequest(http.MethodPost, "/avatar?token=tokensecret", body)
 	req.Header.Set("Content-Type", "application/json")
 	rr = httptest.NewRecorder()

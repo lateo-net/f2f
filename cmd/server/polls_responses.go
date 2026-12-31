@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"log"
 	"net/http"
 	"strconv"
 	"time"
@@ -42,6 +43,7 @@ func (s *Server) handleCommunityItemResponse(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
+	log.Printf("community item response received kind=%s response=%s id=%s community=%s peer=%s", kind, responseKind, shortID(req.ID), shortID(req.CommunityID), shortID(req.PeerID))
 	err = s.store.SetCommunityItemResponse(req.CommunityID, kind, req.ID, responseKind, req.PeerID, raw, time.Now().Unix())
 	c.mu.Unlock()
 	if err != nil {

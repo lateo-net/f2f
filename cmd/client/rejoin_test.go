@@ -107,7 +107,8 @@ func TestNotMemberRetriesTheOriginalCall(t *testing.T) {
 }
 
 // TestProbeServerRejoinsWhenTheLinkReturns checks that a recovered /v1/info
-// renews presence without waiting for the next heartbeat.
+// renews presence after this peer's return delay, without waiting for the
+// next heartbeat once that delay has passed.
 func TestProbeServerRejoinsWhenTheLinkReturns(t *testing.T) {
 	id, err := protocol.NewPeerIdentity()
 	if err != nil {
@@ -151,7 +152,7 @@ func TestProbeServerRejoinsWhenTheLinkReturns(t *testing.T) {
 	// The /v1/info cache keeps a failed probe for two seconds.
 	time.Sleep(2100 * time.Millisecond)
 	c.probeServer()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(serverReturnDelay(id.ID) + 3*time.Second)
 	for presence.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}

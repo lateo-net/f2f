@@ -362,8 +362,10 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	// Apply source-IP policy before routing any HTTP endpoint.
-	handler := guardRequests(s, cfg.ProxyToken, mux)
+	// Apply source-IP policy before routing any HTTP endpoint. The POST budget
+	// sits behind that policy and before the mux, so unknown routes are covered.
+	handler := s.limitPosts(mux)
+	handler = guardRequests(s, cfg.ProxyToken, handler)
 	if debugLogging {
 		handler = debugHTTPHandler(handler)
 	}

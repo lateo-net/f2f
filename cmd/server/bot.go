@@ -20,6 +20,7 @@ import (
 	"f2f/internal/bot"
 	"f2f/internal/i18n"
 	"f2f/internal/markdown"
+	"f2f/internal/protocol"
 	"f2f/internal/version"
 )
 
@@ -726,7 +727,8 @@ func (s *Server) botIndexMemory() string {
 
 // botPeers lists who is online in a Markdown table. Each row adds the version
 // that peer announced. An empty version is shown as unknown; the list is not a
-// proof of the binary.
+// proof of the binary. Received names are sanitized and truncated here too,
+// with a visible warning when their original value was non-conforming.
 func (s *Server) botPeers(cid string) string {
 	s.mu.RLock()
 	c, ok := s.communities[cid]
@@ -750,9 +752,12 @@ func (s *Server) botPeers(cid string) string {
 		if len(short) > 8 {
 			short = short[:8]
 		}
-		name := p.Name
+		name, conforming := protocol.SanitizeNickname(p.Name)
 		if name == "" {
 			name = "—"
+		}
+		if !conforming {
+			name += " [Potentiellement hostile]"
 		}
 		rows = append(rows, []string{
 			name,

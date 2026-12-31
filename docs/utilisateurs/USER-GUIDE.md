@@ -14,10 +14,10 @@ Bienvenue dans f2f. Ce nom signifie friend to friend (d’ami à ami). C’est u
 ## Premiers pas
 
 1. Ouvre l’URL enregistrée dans `f2f-ui.url` (dans le dossier de configuration). Le journal affiche seulement `http://127.0.0.1:1337/`. Le fichier contient le jeton d’accès : ne le partage pas. Après l’ouverture, la page retire ce jeton de la barre d’adresse.
-2. N’utilise pas le port P2P pour ouvrir l’interface. Il est distinct du port web et apparaît séparément dans les logs. Si l’administrateur a fixé des plages de ports, le client écoute dans ces plages. Un port déjà enregistré est conservé tant qu’il y appartient. Sur le même réseau local, deux clients se cherchent aussi directement et essaient d’abord l’IPv4. Cette recherche locale ne remplace pas le serveur : une nouvelle connexion directe demande toujours que le serveur reconnaisse le pair.
+2. N’utilise pas le port P2P pour ouvrir l’interface. Il est distinct du port web et apparaît séparément dans les logs. Si l’administrateur a fixé des plages de ports, le client écoute dans ces plages. Un port déjà enregistré est conservé tant qu’il y appartient. Sur le même réseau local, deux clients se cherchent aussi directement et essaient d’abord l’IPv4. Cette recherche locale ne remplace pas le serveur : tant que le serveur répond, une nouvelle connexion directe demande qu’il reconnaisse le pair.
 3. L’interface contient les onglets **Mur**, **Chat privé**, **Chat room**, **Transferts**, **Paramètres** et **Documentation**. Choisis ta langue dans **Paramètres**. Le signe f2f reste à côté du titre avec **Light**, **Dark** et chaque thème envoyé.
 
-Le bandeau indique si le serveur répond. S’il répond mais n’annonce pas le même numéro de compatibilité que ce client, le bandeau indique **Connecté au serveur incompatible**. Le survol rappelle la version annoncée lorsqu’elle est connue. Sans serveur, la découverte des membres, la création de communautés et les publications sur le mur sont indisponibles. Si l’administrateur a configuré des conditions d’utilisation, le client demande de les accepter à la première ouverture, puis après chaque changement du texte.
+Le bandeau indique si le serveur répond. S’il répond mais n’annonce pas le même numéro de compatibilité que ce client, le bandeau indique **Connecté au serveur incompatible**. Le survol rappelle la version annoncée lorsqu’elle est connue. Sans serveur, la création de communautés et les publications sur le mur sont indisponibles. Le client ne retente alors que la sonde du serveur, et il reprend le reste de son activité après un court délai étalé quand le serveur revient. Une coupure de quelques secondes n’ouvre pas le mode secours : le client attend 64 secondes, et il demande aux pairs connectés s’ils joignent encore le serveur. Ensuite, pendant au plus 48 heures, les membres déjà connus peuvent encore se retrouver pour le chat direct. Une session déjà ouverte peut continuer après ce délai. Si l’administrateur a configuré des conditions d’utilisation, le client demande de les accepter à la première ouverture, puis après chaque changement du texte.
 
 Sous Windows, `-daemon` place le signe `docs/f2f_alt.png` dans la zone de notification et ajoute **Open UI** à son menu. Sous macOS, une compilation locale avec CGO place ce signe dans la barre de menus. Les binaires macOS publiés par les workflows, ainsi que Linux et FreeBSD, rouvrent l’interface par le fichier `f2f-ui.url`.
 
@@ -73,7 +73,7 @@ Exemples **bons** (passphrases) :
 ### Rejoindre une communauté existante
 
 - En important un fichier `.f2finvite` reçu d’un membre. L’import utilise l’adresse du serveur contenue dans le fichier pour créer ou rejoindre la communauté, puis l’installe comme serveur courant. Cette adresse doit être `http` ou `https`, avec un hôte. Un serveur local ou privé reste accepté.
-- En saisissant le nom et le secret. Après un renouvellement du secret, ajoute aussi l’identifiant de communauté indiqué dans l’invitation : le nom et le nouveau secret ne suffisent plus à retrouver la communauté.
+- Pour créer une communauté, saisis seulement le nom et le secret : l’identifiant est dérivé automatiquement. Pour rejoindre une communauté après une rotation, importe l’invitation ; l’identifiant figé est alors utilisé automatiquement, sans saisie supplémentaire.
 
 ## Inviter quelqu’un
 
@@ -84,6 +84,8 @@ Envoie-le uniquement à des personnes de confiance.
 **Le masquage n’est pas un chiffrement** : traite le fichier comme sensible.
 
 Le secret de communauté est renouvelé tout seul tous les 32 jours, lorsque le modérateur est connecté. L’ancien secret reste accepté jusqu’au renouvellement suivant, pour qu’un membre absent puisse revenir. Un membre trop longtemps absent demande une nouvelle invitation.
+
+Tant que le client est connecté et conserve un secret encore accepté, il récupère automatiquement le nouveau secret à son prochain heartbeart grâce au blob de re-key, sans réinvitation. Le modérateur peut ensuite se déconnecter : le serveur conserve le blob et l’ancienne clé pendant la période de grâce. La mise à jour automatique est journalisée avec les générations, jamais avec le secret ni le blob.
 
 ## Langue et apparence
 
@@ -153,11 +155,11 @@ Les commandes du bot `/peers`, `/status` et `/diag` affichent les pairs en ligne
 
 ### Pseudonyme et participants
 
-Dans **Paramètres**, tu peux choisir un pseudonyme de 32 caractères au plus. Il est signé et partagé avec les autres membres ; un champ vide affiche ton identifiant court. Le mur garde ce nom dans le message chiffré : les autres le voient même si tu n'es plus en ligne. Une image de profil JPEG ou PNG est réduite (96 pixels, 32 Ko au plus) puis envoyée aux membres connectés, en direct ou par le relais chiffré. Tant qu'ils ne l'ont pas reçue, ils voient des initiales. Un clic sur un participant ouvre son chat privé.
+Dans **Paramètres > Avatar**, tu peux choisir un pseudonyme de 16 caractères au plus. Il est assaini, signé et partagé avec les autres membres ; un champ vide affiche ton identifiant court. Le mur garde ce nom dans le message chiffré : les autres le voient même si tu n'es plus en ligne. Une image de profil JPEG ou PNG est réduite (96 pixels, 32 Ko au plus) puis envoyée aux membres connectés, en direct ou par le relais chiffré. Tant qu'ils ne l'ont pas reçue, ils voient des initiales. Un clic sur un participant ouvre son chat privé.
 
 Dans **Paramètres > Avatar**, des portraits fournis avec le client sont proposés par thèmes, avant le formulaire d’ajout. Un clic en choisit un. Le survol montre l’image à sa taille réelle. Tu peux toujours ajouter la tienne en JPEG ou PNG. Les avatars des auteurs sont aussi affichés dans les sondages et la boîte à idées, comme sur le Wall. Pour éviter les rafales, un changement d’avatar n’est transmis aux pairs qu’après **30 secondes sans nouveau changement** ; le dernier avatar est alors envoyé.
 
-Le champ **Description** dans **Paramètres > Avatar** accepte 512 caractères au plus. Il est enregistré localement et inclus dans le profil partagé avec les autres membres, puis affiché dans leurs cartes de participant. Les anciens profils sans ce champ conservent leur description existante lors d’une mise à jour.
+Le champ **Description** dans **Paramètres > Avatar** accepte deux lignes et 32 caractères au total, saut de ligne compris. Il est assaini, enregistré localement et inclus dans le profil partagé avec les autres membres, puis affiché dans leurs cartes de participant. Les anciens profils sans ce champ conservent leur description existante lors d’une mise à jour. À la réception, chaque client contrôle aussi ces textes : s’ils ne respectent pas ces limites, l’affichage est assaini et tronqué et la pastille **Potentiellement hostile** apparaît, sans empêcher les autres informations du profil d’être utilisées.
 
 ### Chat room
 
@@ -197,6 +199,8 @@ Le texte saisi n’est pas conservé par le navigateur. Les messages du salon et
 
 Le mur est chiffré sur le serveur et conservé localement dans `walls/`. Chaque publication est ajoutée au fil ; l’auteur ou le modérateur peut retirer un enregistrement. Le mur d’une communauté n’affiche que les publications de cette communauté. Le mur survit au redémarrage du serveur et du client.
 
+Les zones **Publier sur le mur**, **Publier un nouveau sondage** et **Publier une nouvelle idée** sont repliées par défaut. Les formulaires ne sont pas retardés par le planificateur de requêtes de fond, et le bouton de validation est désactivé jusqu’à la réponse du serveur ou la mise à jour de l’affichage. Pour le mur, la revue LLM éventuelle reste une étape distincte avec son indicateur d’attente. Un rafraîchissement de l’interface conserve la communauté qui était active.
+
 Le client affiche les cinq publications les plus récentes, de la plus récente à la plus ancienne. **Charger les messages plus anciens** ajoute cinq publications à la suite. Une pastille indique l’état de synchronisation avec le serveur : à jour, en cours, en échec ou pas encore vérifié.
 
 #### Signaler une publication
@@ -210,12 +214,12 @@ Le modérateur a aussi **Signalements**, à gauche de **Conditions**. Ce bouton 
 Dans **Signalements** :
 
 - La croix en haut ferme la fenêtre. La liste défile en dessous.
-- Le mur et les thèmes sont séparés.
-- Une ligne repliée nomme la publication et son auteur, ou le thème et l’utilisateur qui l’a envoyé, puis la personne qui l’a signalée et la date.
-- L’ouvrir montre cette personne, puis le message, ou le nom du thème avec l’aperçu préparé par le serveur.
+- Le mur, les sondages, les idées et les thèmes sont séparés.
+- Une ligne repliée nomme la publication, le sondage ou l'idée, puis la personne qui l'a signalée et la date. Pour un thème, elle nomme l'utilisateur qui l'a envoyé.
+- L'ouvrir montre cette personne, puis le message, le contenu du sondage ou de l'idée, ou le nom du thème avec l'aperçu préparé par le serveur. Une idée anonyme ne révèle pas son auteur.
 - Les huit plus récents de chaque catégorie sont affichés. Un bouton révèle les plus anciens, huit par huit.
-- **Ignorer** retire le signalement et laisse le message. Un nouveau signalement réaffiche une publication ignorée.
-- **Censurer** retire le message pour tout le monde, après confirmation.
+- **Ignorer** retire le signalement et laisse le message, le sondage ou l'idée. Un nouveau signalement réaffiche un élément ignoré.
+- **Censurer** retire un message ou un thème pour tout le monde, après confirmation.
 
 Le détail est dans le [Guide du modérateur](../moderateurs/MODERATOR-GUIDE.md).
 

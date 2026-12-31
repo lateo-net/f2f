@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,6 +108,10 @@ func communityItemListRequest(t *testing.T, cid string, id *protocol.PeerIdentit
 
 func TestCommunityItemCreateListAndAnonymousView(t *testing.T) {
 	s, cid, member, _, _ := newCommunityItemFixture(t)
+	var logs bytes.Buffer
+	previousLogOutput := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previousLogOutput) })
 	raw := []byte("encrypted-idea-body")
 	body := communityItemCreateBody(t, cid, member, protocol.CommunityItemIdea, true, raw)
 	req := httptest.NewRequest(http.MethodPost, "/v1/community/idea", bytes.NewReader(body))
@@ -114,6 +120,12 @@ func TestCommunityItemCreateListAndAnonymousView(t *testing.T) {
 	s.handleCreateCommunityItem(rec, req, protocol.CommunityItemIdea)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create idea: %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(logs.String(), "community item created kind=idea") {
+		t.Fatalf("missing create log: %s", logs.String())
+	}
+	if strings.Contains(logs.String(), "encrypted-idea-body") || strings.Contains(logs.String(), base64.StdEncoding.EncodeToString(raw)) {
+		t.Fatal("create log exposed the item body")
 	}
 	var created protocol.CommunityItemView
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
@@ -128,6 +140,9 @@ func TestCommunityItemCreateListAndAnonymousView(t *testing.T) {
 	s.handleListCommunityItems(listRec, listReq, protocol.CommunityItemIdea, false)
 	if listRec.Code != http.StatusOK {
 		t.Fatalf("list ideas: %d %s", listRec.Code, listRec.Body.String())
+	}
+	if strings.Contains(logs.String(), "community item listed kind=idea") {
+		t.Fatalf("routine list read must not spam the server log: %s", logs.String())
 	}
 	var listed struct {
 		Items []protocol.CommunityItemView `json:"items"`

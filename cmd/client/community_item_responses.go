@@ -159,33 +159,29 @@ func (c *Client) voteCommunityItem(comm CommunityConfig, server string, generati
 	if !protocol.ValidCommunityItemID(pollID) || vote < -1 || vote >= protocol.MaxCommunityItemPollOptions {
 		return errors.New("invalid poll vote")
 	}
-	c.communityItemEditMu.Lock()
-	defer c.communityItemEditMu.Unlock()
-	c.mu.RLock()
-	current := c.communityRequestCurrentLocked(comm, server, generation)
-	c.mu.RUnlock()
-	if !current {
-		return errCommunityItemConfigChanged
-	}
-	blob, err := index.EncryptWall(comm.Secret, communityItemVotePlain{Vote: vote})
-	if err != nil {
-		return err
-	}
-	kind := protocol.CommunityItemPoll
-	response := protocol.CommunityItemVote
-	payload := protocol.CommunityItemResponsePayload(kind, pollID, response)
-	status, responseBody, err := c.communityItemRequest(comm, server, http.MethodPost, "/v1/community/poll/vote", payload,
-		map[string]any{"id": pollID, "body": base64.StdEncoding.EncodeToString(blob)})
-	if err != nil {
-		return err
-	}
-	if status != http.StatusNoContent {
-		return communityItemStatusError(status, responseBody)
-	}
-	if err := c.refreshCommunityItems(comm, server, generation, kind); err != nil && !errors.Is(err, errCommunityItemConfigChanged) {
-		debugHTTPf("community item vote refresh: %v", err)
-	}
-	return nil
+	return c.withCommunityItemMutation(comm, server, generation, func() error {
+		blob, err := index.EncryptWall(comm.Secret, communityItemVotePlain{Vote: vote})
+		if err != nil {
+			return err
+		}
+		kind := protocol.CommunityItemPoll
+		response := protocol.CommunityItemVote
+		payload := protocol.CommunityItemResponsePayload(kind, pollID, response)
+		status, responseBody, err := c.communityItemRequest(comm, server, http.MethodPost, "/v1/community/poll/vote", payload,
+			map[string]any{"id": pollID, "body": base64.StdEncoding.EncodeToString(blob)})
+		if err != nil {
+			return err
+		}
+		if status != http.StatusNoContent {
+			return communityItemStatusError(status, responseBody)
+		}
+		return nil
+	}, func() error {
+		if err := c.refreshCommunityItems(comm, server, generation, protocol.CommunityItemPoll); err != nil && !errors.Is(err, errCommunityItemConfigChanged) {
+			debugHTTPf("community item vote refresh: %v", err)
+		}
+		return nil
+	})
 }
 
 // reactCommunityItem encrypts and sends one idea reaction. On false withdraws
@@ -194,31 +190,27 @@ func (c *Client) reactCommunityItem(comm CommunityConfig, server string, generat
 	if !protocol.ValidCommunityItemID(ideaID) || !wallEmojiOK(emoji) {
 		return errors.New("invalid idea reaction")
 	}
-	c.communityItemEditMu.Lock()
-	defer c.communityItemEditMu.Unlock()
-	c.mu.RLock()
-	current := c.communityRequestCurrentLocked(comm, server, generation)
-	c.mu.RUnlock()
-	if !current {
-		return errCommunityItemConfigChanged
-	}
-	blob, err := index.EncryptWall(comm.Secret, communityItemReactionPlain{Emoji: emoji, On: on})
-	if err != nil {
-		return err
-	}
-	kind := protocol.CommunityItemIdea
-	response := protocol.CommunityItemReaction
-	payload := protocol.CommunityItemResponsePayload(kind, ideaID, response)
-	status, responseBody, err := c.communityItemRequest(comm, server, http.MethodPost, "/v1/community/idea/react", payload,
-		map[string]any{"id": ideaID, "body": base64.StdEncoding.EncodeToString(blob)})
-	if err != nil {
-		return err
-	}
-	if status != http.StatusNoContent {
-		return communityItemStatusError(status, responseBody)
-	}
-	if err := c.refreshCommunityItems(comm, server, generation, kind); err != nil && !errors.Is(err, errCommunityItemConfigChanged) {
-		debugHTTPf("community item reaction refresh: %v", err)
-	}
-	return nil
+	return c.withCommunityItemMutation(comm, server, generation, func() error {
+		blob, err := index.EncryptWall(comm.Secret, communityItemReactionPlain{Emoji: emoji, On: on})
+		if err != nil {
+			return err
+		}
+		kind := protocol.CommunityItemIdea
+		response := protocol.CommunityItemReaction
+		payload := protocol.CommunityItemResponsePayload(kind, ideaID, response)
+		status, responseBody, err := c.communityItemRequest(comm, server, http.MethodPost, "/v1/community/idea/react", payload,
+			map[string]any{"id": ideaID, "body": base64.StdEncoding.EncodeToString(blob)})
+		if err != nil {
+			return err
+		}
+		if status != http.StatusNoContent {
+			return communityItemStatusError(status, responseBody)
+		}
+		return nil
+	}, func() error {
+		if err := c.refreshCommunityItems(comm, server, generation, protocol.CommunityItemIdea); err != nil && !errors.Is(err, errCommunityItemConfigChanged) {
+			debugHTTPf("community item reaction refresh: %v", err)
+		}
+		return nil
+	})
 }

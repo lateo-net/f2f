@@ -1,8 +1,6 @@
 /f2f.db*
 f2f-config.json
 f2f-index.json
-/f2f-client
-/f2f-server
 *.part
 *.exe
 *.json.admin
@@ -10,10 +8,8 @@ f2f-index.json
 .grok/
 .claude/
 .codex/
-.artifacts/
 *.tar.gz
-/walls/
-/downloads/
 /builds/
 **/pid
 **/__pycache__/**
+ANALYSE-RISQUE.md

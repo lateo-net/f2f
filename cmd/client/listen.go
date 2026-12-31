@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"time"
 
 	"f2f/internal/client"
 	"f2f/internal/protocol"
@@ -606,26 +607,33 @@ func (c *Client) handleIncoming(conn net.Conn) {
 	// list at both the initial check and the final installation; an
 	// already installed session continues through directMessageCurrentLocked.
 	fresh := c.peerListOK[communityID]
-	admitted := fresh && c.peerAdmittedLocked(peerID, communityID)
+	fallback := c.directoryFallbackLocked(communityID, time.Now())
+	admitted := c.newSessionAllowedLocked(peerID, communityID)
 	c.mu.RUnlock()
-	if !admitted {
+	if !admitted && !fallback {
 		// The dialer may already be a member while this client still holds
 		// the list from before that join. Reload once before refusing.
 		c.refreshIncomingAdmission(comm, server, generation)
 		c.mu.RLock()
 		fresh = c.peerListOK[communityID]
-		admitted = fresh && c.peerAdmittedLocked(peerID, communityID)
+		admitted = c.newSessionAllowedLocked(peerID, communityID)
 		_, alreadyConnected = c.conns[peerID]
 		c.mu.RUnlock()
 	}
 	if !admitted {
-		if !fresh {
+		if !fresh && !fallback {
 			log.Printf("rejected peer %s: peer list for %s is not fresh", shortID(peerID), shortID(communityID))
 		} else {
 			log.Printf("rejected peer %s: not a current member of %s", shortID(peerID), shortID(communityID))
 		}
 		return
 	}
+	c.mu.Lock()
+	c.noteKnownMemberLocked(communityID, peerID, time.Now())
+	if fallback {
+		c.ensureDirectoryPeerVisibleLocked(communityID, peerID, "", "")
+	}
+	c.mu.Unlock()
 	if alreadyConnected {
 		log.Printf("rejected duplicate peer connection %s in community %s", shortID(peerID), shortID(communityID))
 		return

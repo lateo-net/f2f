@@ -21,6 +21,9 @@ type communityPolicy struct {
 // refreshModPolicies reloads the text rule of every community this peer moderates.
 // A failure leaves the previous copy in place. The prompt is not logged.
 func (c *Client) refreshModPolicies() {
+	if !c.serverWorkAllowed() {
+		return
+	}
 	c.mu.RLock()
 	var communities []CommunityConfig
 	for _, comm := range c.config.Communities {

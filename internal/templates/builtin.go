@@ -75,6 +75,11 @@ section.card, .dropdown, .chat, .thread, .composer, .preview { background: #262a
 input, select, textarea, .fake-field { background: #1c1e22; color: #e8eaed; border: 1px solid #3a404a; }
 .fake-field { color: #9aa0a6; }
 button.ghost, a.ghost, button.pick, .person { background: #2a2e35; color: #e8eaed; border-color: #4a5260; }
+/* Shared action button variants. */
+.action-button.action-secondary { background: #2a2e35; color: #e8eaed; border-color: #4a5260; }
+.action-button.action-primary { background: #0b57d0; color: #fff; border-color: #0b57d0; }
+.action-button.action-danger { background: #b91c1c; color: #fff; border-color: #b91c1c; }
+.action-button.action-report { background: #c2410c; color: #fff; border-color: #c2410c; }
 .reacts button { color: #e8eaed; background: #2a2e35; border-color: #4a5260; }
 .reacts button.mine { color: #e8eaed; background: #1e3a5f; border-color: #8ab4f8; }
 button.avatar-pick.mine { border-color: #8ab4f8; }

@@ -71,8 +71,7 @@ h2 { margin: 0 0 .4rem; font-size: 1.15rem; }
 .status-row > .banner, .status-row > #ctx-bar { flex: 1 1 0; min-width: min(100%, 14rem); height: 2.6rem; margin: 0; box-sizing: border-box; }
 .status-row > .banner { display: flex; align-items: center; gap: .35rem; padding: .45rem .7rem; }
 .status-row .banner strong, #index-status-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#index-pause, .status-row .info { flex: none; margin-top: 0; margin-bottom: 0; }
-#index-pause { padding: .15rem .55rem; }
+.status-row .info, .status-row .action-button { flex: none; margin-top: 0; margin-bottom: 0; }
 #ctx-bar { display: flex; align-items: center; padding: .45rem .7rem; border: 1px solid #e1e4ea; border-radius: 8px; background: #fff; }
 #ctx-bar label { display: flex; align-items: center; gap: .45rem; margin: 0; min-width: 0; width: 100%; }
 #ctx-bar label > span { flex: none; }
@@ -99,6 +98,30 @@ input, select, button { padding: .4rem .6rem; margin: .15rem .15rem .15rem 0; fo
 .fake-field { display: inline-block; box-sizing: border-box; max-width: 100%; padding: .4rem .6rem; margin: .15rem .15rem .15rem 0; border: 1px solid #c5cad3; border-radius: 6px; background: #fff; color: #6b7280; vertical-align: middle; }
 button.primary, form button, .browser button { background: #0b57d0; color: white; border: 1px solid #0b57d0; border-radius: 6px; cursor: pointer; }
 button.ghost, a.ghost { background: white; color: #1c1c1c; border: 1px solid #c5cad3; border-radius: 6px; cursor: pointer; text-decoration: none; display: inline-block; padding: .4rem .6rem; margin: .15rem .15rem .15rem 0; font: inherit; }
+/* Shared action buttons use semantic variants instead of location-specific styles. */
+.action-button {
+  display: inline-block;
+  box-sizing: border-box;
+  margin: 0;
+  padding: .35rem .65rem;
+  font: inherit;
+  font-weight: 650;
+  line-height: 1.25;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  text-decoration: none;
+  box-shadow: 0 1px 2px rgba(0,0,0,.08);
+}
+.action-button.action-secondary { background: #fff; color: #1c1c1c; border-color: #c5cad3; }
+.action-button.action-primary { background: #0b57d0; color: #fff; border-color: #0b57d0; }
+.action-button.action-danger { background: #b91c1c; color: #fff; border-color: #b91c1c; }
+.action-button.action-report { background: #c2410c; color: #fff; border-color: #c2410c; }
+.action-button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
+.action-button:disabled { opacity: .5; cursor: not-allowed; }
+/* Reusable border-color-only hover treatment; it never changes layout or backgrounds. */
+.hover-border:hover,
+.hover-border:focus-visible { border-color: currentColor; }
 /* button.ghost and .msg-img set display, which would ignore the hidden attribute. */
 [hidden] { display: none !important; }
 .browser { background: #f7f8fa; border: 1px solid #e1e4ea; border-radius: 8px; padding: .6rem .8rem; margin-bottom: .6rem; }
@@ -168,10 +191,10 @@ button.person { display: flex; align-items: center; gap: .55rem; }
 .llm.on i { background: #1b8a3e; }
 .incompat { display: inline-flex; align-items: center; gap: .28rem; margin-left: .35rem; font-style: normal; font-size: .68rem; font-weight: 700; letter-spacing: .03em; color: #9a3412; vertical-align: middle; }
 .incompat i { width: .55rem; height: .55rem; border-radius: 50%; background: #c2410c; display: inline-block; }
-.wall-sync, .delivery-status { width: .7rem; height: .7rem; border-radius: 50%; display: inline-block; vertical-align: middle; flex: none; margin: 0 .15rem; background: #9aa0a6; }
-.wall-sync.ok, .delivery-status.ok { background: #1b8a3e; }
-.wall-sync.wait, .delivery-status.wait { background: #e6a100; }
-.wall-sync.off, .delivery-status.off { background: #c5221f; }
+.wall-sync, .delivery-status, .sync-dot { width: .7rem; height: .7rem; border-radius: 50%; display: inline-block; vertical-align: middle; flex: none; margin: 0 .15rem; background: #9aa0a6; }
+.wall-sync.ok, .delivery-status.ok, .sync-dot.ok { background: #1b8a3e; }
+.wall-sync.wait, .delivery-status.wait, .sync-dot.wait { background: #e6a100; }
+.wall-sync.off, .delivery-status.off, .sync-dot.off { background: #c5221f; }
 .bot-wait { flex: 1 0 100%; display: flex; align-items: center; gap: .45rem; margin: .15rem 0 0; color: #3c4450; font-size: .9rem; }
 .spin { width: .85rem; height: .85rem; box-sizing: border-box; border: 2px solid #c5cad3; border-top-color: #0b57d0; border-radius: 50%; animation: botspin .8s linear infinite; }
 @keyframes botspin { to { transform: rotate(360deg); } }
@@ -201,7 +224,8 @@ button.copy-code { position: absolute; top: .3rem; right: .3rem; }
 .rich th.c, .rich td.c { text-align: center; }
 .rich th.r, .rich td.r { text-align: right; }
 .msg-img { display: block; max-width: min(100%, 28rem); max-height: 20rem; width: auto; height: auto; object-fit: contain; margin: .35rem 0; border-radius: 8px; background: #eef0f3; }
-#emoji-pop { position: fixed; z-index: 70; box-sizing: border-box; width: 16.5rem; padding: .35rem; background: #fff; border: 1px solid #c5ceda; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.12); }
+/* Keep the reaction picker above tooltips and avatar previews, below dialogs. */
+#emoji-pop { position: fixed; z-index: 88; box-sizing: border-box; width: 16.5rem; padding: .35rem; background: #fff; border: 1px solid #c5ceda; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.12); }
 #emoji-pop button { font-size: 1.25rem; line-height: 1; padding: .2rem .28rem; margin: 0; border: 0; background: transparent; cursor: pointer; }
 #cmd-pop { position: fixed; z-index: 70; box-sizing: border-box; min-width: 16rem; max-width: 28rem; padding: .25rem; background: #fff; border: 1px solid #c5ceda; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.12); }
 #cmd-pop button { display: block; width: 100%; text-align: left; margin: 0; padding: .35rem .5rem; background: transparent; color: inherit; border: 0; border-radius: 6px; cursor: pointer; }
@@ -212,6 +236,9 @@ button.copy-code { position: absolute; top: .3rem; right: .3rem; }
 .spoiler { background: #202225; color: transparent; border-radius: 3px; cursor: pointer; user-select: none; }
 .spoiler.open { color: inherit; background: #eceff3; user-select: text; }
 .msg-actions { margin-top: .25rem; }
+/* Action rows share alignment and spacing across the Wall and community items. */
+.action-row { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .4rem; margin-top: .55rem; }
+.action-row button { margin: 0; }
 .reacts { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .4rem; align-items: center; }
 .reacts button { font-size: .95rem; padding: .12rem .45rem; }
 .reacts button.mine { border-color: #0b57d0; background: #e7f0fb; }
@@ -330,21 +357,20 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
 <div class="topbar">
 <h1 class="brand"><img class="mark" src="/f2f_alt.png" alt="" width="53" height="53">f2f</h1>
 <div class="topbar-actions">
-<div class="topbar-admin">
-<button type="button" class="ghost" id="reports-open" hidden data-t="reports_open" data-tip-key="reports_help"></button>
-</div>
+<div class="topbar-admin"></div>
 <div class="topbar-voice">
 <a class="ghost" id="voice-link" href="/voice" data-t="voice_title"></a>
 </div>
 <div class="topbar-user">
-<button type="button" class="ghost" id="docs-link" data-t="tab_docs"></button>
-<button type="button" class="ghost" id="terms-open" hidden data-t="terms_open" data-tip-key="terms_help"></button>
+<button type="button" class="action-button action-secondary" id="reports-open" hidden data-t="reports_open" data-tip-key="reports_help"></button>
+<button type="button" class="action-button action-secondary" id="docs-link" data-t="tab_docs"></button>
+<button type="button" class="action-button action-secondary" id="terms-open" hidden data-t="terms_open" data-tip-key="terms_help"></button>
 </div>
 </div>
 </div>
 <div class="status-row">
   <p id="banner" class="banner wait"></p>
-  <p id="index-status" class="banner wait" hidden><span id="index-status-text"></span> <button type="button" class="ghost" id="index-pause"></button></p>
+  <p id="index-status" class="banner wait" hidden><span id="index-status-text"></span> <button type="button" class="action-button action-secondary" id="index-pause"></button></p>
   <div id="ctx-bar" hidden>
     <label><span data-t="communities"></span>
       <select id="ctx-community"></select>
@@ -356,8 +382,8 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
     <h2 id="terms-title" data-t="terms_title"></h2>
     <div id="terms-text"></div>
     <p class="row">
-      <button type="button" class="primary" id="terms-accept" data-t="terms_accept"></button>
-      <button type="button" class="ghost" id="terms-close" data-t="terms_close"></button>
+      <button type="button" class="action-button action-primary" id="terms-accept" data-t="terms_accept"></button>
+      <button type="button" class="action-button action-secondary" id="terms-close" data-t="terms_close"></button>
     </p>
   </div>
 </div>
@@ -397,7 +423,7 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
       <form id="form-server">
         <label><span data-t="server_address"></span> <button type="button" class="info" data-tip-key="server_field_help">i</button></label>
         <input id="server-url" name="url" style="width:min(100%,420px)">
-        <button data-t="update_server"></button>
+        <button class="action-button action-primary" data-t="update_server"></button>
       </form>
       <p><strong data-t="listen"></strong> <span id="listen-addr"></span> <button type="button" class="info" data-tip-key="listen_help">i</button></p>
     </div>
@@ -424,16 +450,17 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
           </select>
         </label>
         <span id="template-history" tabindex="0" data-t="template_history" data-tip="" hidden></span>
-        <button type="button" class="ghost" id="template-report" hidden data-t="template_report" data-tip-key="template_report_help"></button>
-        <button type="button" class="ghost" id="template-remove" hidden data-t="template_remove" data-tip-key="template_remove_help"></button>
+        <button type="button" class="action-button action-report" id="template-report" hidden data-t="template_report" data-tip-key="template_report_help"></button>
+        <button type="button" class="action-button action-danger" id="template-remove" hidden data-t="template_remove" data-tip-key="template_remove_help"></button>
       </div>
       <p id="template-status" class="meta"></p>
       <form id="form-archive">
         <input name="tname" data-ph="name" required>
         <input type="file" name="archive" accept=".zip" required>
-        <button data-t="template_upload"></button>
+        <button class="action-button action-primary" data-t="template_upload"></button>
         <button type="button" class="info" data-tip-key="template_archive_help">i</button>
       </form>
+      <p class="bot-wait" id="template-upload-wait" hidden><span class="spin"></span><span data-t="template_upload_waiting"></span></p>
     </div>
   </details>
   <details class="dropdown" data-section="communities">
@@ -445,8 +472,7 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
       <form id="form-community">
         <input name="name" data-ph="name" required>
         <input name="secret" data-ph="secret" required style="width:min(100%,320px)">
-        <input name="id" data-ph="community_id" style="width:min(100%,320px)">
-        <button data-t="add"></button>
+        <button class="action-button action-primary" data-t="add"></button>
         <span id="powstatus" class="meta"></span>
       </form>
       <h3><span data-t="import_invite"></span> <button type="button" class="info" data-tip-key="import_hint">i</button></h3>
@@ -470,7 +496,7 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
           </select></label></p>
         <p><label><span data-t="mod_prompt"></span> <button type="button" class="info" data-tip-key="mod_prompt_help">i</button><br>
           <textarea id="mod-prompt" rows="6" data-ph="mod_prompt_ph"></textarea></label></p>
-        <button data-t="save"></button>
+        <button class="action-button action-primary" data-t="save"></button>
       </form>
     </div>
   </details>
@@ -479,19 +505,19 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
     <div class="dropdown-body">
       <div class="browser">
         <p><span data-t="browse_current"></span> <strong id="browse-path"></strong></p>
-        <button type="button" class="ghost" id="browse-up" data-t="browse_up"></button>
+        <button type="button" class="action-button action-secondary" id="browse-up" data-t="browse_up"></button>
         <ul id="browse-list"></ul>
       </div>
       <div class="row">
         <label><span data-t="community_optional"></span> <button type="button" class="info" data-tip-key="share_scope_help">i</button>
           <select id="share-community"></select>
         </label>
-        <button type="button" id="browse-share" data-t="browse_share"></button>
+        <button type="button" class="action-button action-primary" id="browse-share" data-t="browse_share"></button>
         <button type="button" class="info" data-tip-key="share_folder_help">i</button>
       </div>
       <p id="share-status" class="help"></p>
       <div class="row">
-        <button type="button" class="ghost" id="reindex-all" data-t="reindex_all"></button>
+        <button type="button" class="action-button action-secondary" id="reindex-all" data-t="reindex_all"></button>
         <button type="button" class="info" data-tip-key="reindex_help">i</button>
       </div>
       <p id="reindex-status" class="help"></p>
@@ -504,10 +530,10 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
       <p><span data-t="download_current"></span> <button type="button" class="info" data-tip-key="download_folder_help">i</button> <strong id="dl-current"></strong></p>
       <div class="browser">
         <p><span data-t="browse_current"></span> <strong id="dl-path"></strong></p>
-        <button type="button" class="ghost" id="dl-up" data-t="browse_up"></button>
+        <button type="button" class="action-button action-secondary" id="dl-up" data-t="browse_up"></button>
         <ul id="dl-list"></ul>
       </div>
-      <button type="button" id="dl-use" data-t="download_use"></button>
+      <button type="button" class="action-button action-primary" id="dl-use" data-t="download_use"></button>
       <button type="button" class="info" data-tip-key="download_use_help">i</button>
       <label><input type="checkbox" id="dl-share"> <span data-t="download_share"></span> <button type="button" class="info" data-tip-key="download_share_help">i</button></label>
       <label><span data-t="max_downloads"></span> <button type="button" class="info" data-tip-key="max_downloads_help">i</button> <input id="max-downloads" type="number" min="1" max="32" step="1" style="width:70px"></label>
@@ -521,13 +547,13 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
     <div class="dropdown-body">
       <form id="form-nick" class="row">
         <label><span data-t="nickname"></span> <button type="button" class="info" data-tip-key="nickname_help">i</button></label>
-        <input id="nick" name="nick" maxlength="32" data-ph="nickname_placeholder" style="width:min(100%,240px)">
-        <button data-t="save"></button>
+        <input id="nick" name="nick" maxlength="16" data-ph="nickname_placeholder" style="width:min(100%,240px)">
+        <button class="action-button action-primary" data-t="save"></button>
       </form>
       <form id="form-description" class="row">
         <label><span data-t="description"></span> <button type="button" class="info" data-tip-key="description_help">i</button></label>
-        <textarea id="description" name="description" rows="3" maxlength="512" data-ph="description_placeholder"></textarea>
-        <button data-t="save"></button>
+        <textarea id="description" name="description" rows="2" maxlength="32" data-ph="description_placeholder"></textarea>
+        <button class="action-button action-primary" data-t="save"></button>
       </form>
       <p class="row"><span data-t="avatar_pick"></span> <button type="button" class="info" data-tip-key="avatar_pick_help">i</button></p>
       <div id="avatar-picks" class="avatar-picks" hidden></div>
@@ -535,9 +561,10 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
         <img id="avatar-preview" class="avatar" alt="" hidden>
         <span data-t="avatar_upload_own"></span>
         <input type="file" name="file" accept="image/*">
-        <button data-t="upload_avatar"></button>
+        <button class="action-button action-primary" data-t="upload_avatar"></button>
         <button type="button" class="info" data-tip-key="avatar_file_help">i</button>
       </form>
+      <p class="bot-wait" id="avatar-wait" hidden><span class="spin"></span><span data-t="avatar_updating"></span></p>
       <label><input id="persist-chat-outbox" type="checkbox"> <span data-t="persist_chat_outbox"></span> <button type="button" class="info" data-tip-key="persist_chat_outbox_help">i</button></label>
     </div>
   </details>
@@ -548,12 +575,12 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
         <form>
           <input data-ph="name" disabled>
           <input type="number" data-ph="quota" disabled style="width:100px">
-          <button disabled data-t="offer_space"></button>
+          <button disabled class="action-button action-primary" data-t="offer_space"></button>
         </form>
         <form autocomplete="off">
           <span class="fake-field" data-t="backup_path"></span>
           <input data-ph="name" disabled>
-          <button disabled data-t="request_backup"></button>
+          <button disabled class="action-button action-primary" data-t="request_backup"></button>
         </form>
       </fieldset>
     </div>
@@ -584,15 +611,15 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
         <form class="composer" id="form-pm" autocomplete="off">
           <input class="composer-text" autocomplete="off" data-ph="message_placeholder">
           <button type="button" class="ghost emoji-open" data-emoji-for="pm" data-tip-key="emoji_help">☺</button>
-          <button type="button" class="ghost" id="pm-image" data-t="add_image"></button>
+          <button type="button" class="action-button action-secondary" id="pm-image" data-t="add_image"></button>
           <button type="button" class="info" data-tip-key="image_help">i</button>
-          <button data-t="send"></button>
+          <button class="action-button action-primary" data-t="send"></button>
           <p class="bot-wait" hidden><span class="spin"></span><span data-t="bot_thinking"></span></p>
         </form>
         <div class="attach">
           <img id="pm-image-preview" class="msg-img" alt="" hidden>
           <span id="pm-image-note" class="meta"></span>
-          <button type="button" class="ghost" id="pm-image-clear" data-t="remove_image" hidden></button>
+          <button type="button" class="action-button action-secondary" id="pm-image-clear" data-t="remove_image" hidden></button>
         </div>
         <input type="file" id="pm-file" accept="image/jpeg,image/png" hidden>
       </div>
@@ -611,15 +638,15 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
         <form class="composer" id="form-room" autocomplete="off">
           <input class="composer-text" autocomplete="off" data-ph="message_placeholder">
           <button type="button" class="ghost emoji-open" data-emoji-for="room" data-tip-key="emoji_help">☺</button>
-          <button type="button" class="ghost" id="room-image" data-t="add_image"></button>
+          <button type="button" class="action-button action-secondary" id="room-image" data-t="add_image"></button>
           <button type="button" class="info" data-tip-key="image_help">i</button>
-          <button data-t="send"></button>
+          <button class="action-button action-primary" data-t="send"></button>
           <p class="bot-wait" hidden><span class="spin"></span><span data-t="bot_thinking"></span></p>
         </form>
         <div class="attach">
           <img id="room-image-preview" class="msg-img" alt="" hidden>
           <span id="room-image-note" class="meta"></span>
-          <button type="button" class="ghost" id="room-image-clear" data-t="remove_image" hidden></button>
+          <button type="button" class="action-button action-secondary" id="room-image-clear" data-t="remove_image" hidden></button>
         </div>
         <input type="file" id="room-file" accept="image/jpeg,image/png" hidden>
       </div>
@@ -629,29 +656,29 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
 
 <section id="panel-wall" class="panel" hidden>
   <section class="card wall-content">
-    <h2><span data-t="tab_wall"></span> <span id="wall-sync" class="wall-sync" role="img" hidden></span> <button type="button" class="info" data-tip-key="wall_help">i</button></h2>
+    <h2><span data-t="tab_wall"></span> <span id="wall-sync" class="wall-sync sync-dot" role="img" hidden></span> <button type="button" class="info" data-tip-key="wall_help">i</button></h2>
     <p id="wall-empty" class="help" hidden></p>
     <p id="wall-locked" class="help" hidden></p>
     <p id="wall-loading" class="banner wait" hidden></p>
     <div class="msgs" id="wall-messages"></div>
-    <button type="button" class="ghost" id="wall-older" data-t="older" hidden></button>
+    <button type="button" class="action-button action-secondary" id="wall-older" data-t="older" hidden></button>
   </section>
-  <details id="wall-composer-section" class="dropdown community-composer" open>
+  <details id="wall-composer-section" class="dropdown community-composer">
     <summary data-t="wall_composer_title"></summary>
     <div class="dropdown-body">
       <form class="composer wall-composer" id="form-wall" autocomplete="off">
         <div class="fmtbar" id="wall-fmt">
-          <button type="button" class="ghost" data-fmt="bold" data-tip-key="fmt_bold"><strong>B</strong></button>
-          <button type="button" class="ghost" data-fmt="italic" data-tip-key="fmt_italic"><em>I</em></button>
-          <button type="button" class="ghost" data-fmt="underline" data-tip-key="fmt_underline"><u>U</u></button>
-          <button type="button" class="ghost" data-fmt="strike" data-tip-key="fmt_strike"><s>S</s></button>
-          <button type="button" class="ghost" data-fmt="code" data-tip-key="fmt_code">&lt;&gt;</button>
-          <button type="button" class="ghost" data-fmt="codeblock" data-tip-key="fmt_codeblock">{ }</button>
-          <button type="button" class="ghost" data-fmt="quote" data-tip-key="fmt_quote">«»</button>
-          <button type="button" class="ghost" data-fmt="list" data-tip-key="fmt_list">•</button>
-          <button type="button" class="ghost" data-fmt="table" data-tip-key="fmt_table">▦</button>
-          <button type="button" class="ghost" data-fmt="link" data-tip-key="fmt_link">URL</button>
-          <button type="button" class="ghost" data-fmt="spoiler" data-tip-key="fmt_spoiler">██</button>
+          <button type="button" class="action-button action-secondary" data-fmt="bold" data-tip-key="fmt_bold"><strong>B</strong></button>
+          <button type="button" class="action-button action-secondary" data-fmt="italic" data-tip-key="fmt_italic"><em>I</em></button>
+          <button type="button" class="action-button action-secondary" data-fmt="underline" data-tip-key="fmt_underline"><u>U</u></button>
+          <button type="button" class="action-button action-secondary" data-fmt="strike" data-tip-key="fmt_strike"><s>S</s></button>
+          <button type="button" class="action-button action-secondary" data-fmt="code" data-tip-key="fmt_code">&lt;&gt;</button>
+          <button type="button" class="action-button action-secondary" data-fmt="codeblock" data-tip-key="fmt_codeblock">{ }</button>
+          <button type="button" class="action-button action-secondary" data-fmt="quote" data-tip-key="fmt_quote">«»</button>
+          <button type="button" class="action-button action-secondary" data-fmt="list" data-tip-key="fmt_list">•</button>
+          <button type="button" class="action-button action-secondary" data-fmt="table" data-tip-key="fmt_table">▦</button>
+          <button type="button" class="action-button action-secondary" data-fmt="link" data-tip-key="fmt_link">URL</button>
+          <button type="button" class="action-button action-secondary" data-fmt="spoiler" data-tip-key="fmt_spoiler">██</button>
           <button type="button" class="ghost emoji-open" data-emoji-for="wall" data-tip-key="emoji_help">☺</button>
         </div>
         <textarea class="composer-text" rows="5" autocomplete="off" data-ph="message_placeholder"></textarea>
@@ -659,13 +686,13 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
         <div class="attach">
           <img id="wall-image-preview" class="msg-img" alt="" hidden>
           <span id="wall-image-note" class="meta"></span>
-          <button type="button" class="ghost" id="wall-image-clear" data-t="remove_image" hidden></button>
+          <button type="button" class="action-button action-secondary" id="wall-image-clear" data-t="remove_image" hidden></button>
         </div>
         <div class="row">
-          <button type="button" class="ghost" id="wall-image" data-t="add_image"></button>
+          <button type="button" class="action-button action-secondary" id="wall-image" data-t="add_image"></button>
           <button type="button" class="info" id="wall-compose-help" data-tip-key="wall_compose_help">i</button>
           <button type="button" class="info" data-tip-key="image_help">i</button>
-          <button data-t="send"></button>
+          <button class="action-button action-primary" data-t="send"></button>
           <span class="meta" data-t="wall_enter_hint"></span>
         </div>
         <p class="bot-wait" id="wall-wait" hidden><span class="spin"></span><span data-t="wall_reviewing"></span></p>
@@ -677,36 +704,32 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
 
 <section id="panel-polls" class="panel" hidden>
   <section class="card community-items-display">
-    <h2><span data-t="tab_polls"></span> <button type="button" class="info" data-tip-key="polls_help">i</button></h2>
+    <h2><span data-t="tab_polls"></span> <span id="polls-sync" class="sync-dot" role="img" hidden></span> <button type="button" class="info" data-tip-key="polls_help">i</button></h2>
     <p id="polls-empty" class="help" hidden></p>
     <div id="polls-list" class="community-items"></div>
   </section>
-  <details id="polls-composer" class="dropdown community-composer" open>
+  <details id="polls-composer" class="dropdown community-composer">
     <summary data-t="poll_composer_title"></summary>
     <div class="dropdown-body">
       <form id="form-poll" class="composer wall-composer" autocomplete="off">
         <textarea class="composer-text" rows="3" data-ph="poll_placeholder"></textarea>
         <textarea name="options" class="poll-options" rows="3" data-ph="poll_options_placeholder"></textarea>
         <div class="row">
-          <button data-t="poll_create"></button>
-          <button type="button" class="ghost" data-community-archives="poll" data-t="archives"></button>
+          <button class="action-button action-primary" data-t="poll_create"></button>
+          <button type="button" class="action-button action-secondary" data-community-archives="poll" data-t="archives"></button>
         </div>
       </form>
     </div>
-  </details>
-  <details id="polls-reports" class="dropdown" hidden>
-    <summary data-t="reports"></summary>
-    <div id="polls-reports-list" class="dropdown-body"></div>
   </details>
 </section>
 
 <section id="panel-ideas" class="panel" hidden>
   <section class="card community-items-display">
-    <h2><span data-t="tab_ideas"></span> <button type="button" class="info" data-tip-key="ideas_help">i</button></h2>
+    <h2><span data-t="tab_ideas"></span> <span id="ideas-sync" class="sync-dot" role="img" hidden></span> <button type="button" class="info" data-tip-key="ideas_help">i</button></h2>
     <p id="ideas-empty" class="help" hidden></p>
     <div id="ideas-list" class="community-items"></div>
   </section>
-  <details id="ideas-composer" class="dropdown community-composer" open>
+  <details id="ideas-composer" class="dropdown community-composer">
     <summary data-t="idea_composer_title"></summary>
     <div class="dropdown-body">
       <form id="form-idea" class="composer wall-composer" autocomplete="off">
@@ -716,15 +739,11 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
         <textarea class="composer-text" rows="3" data-ph="idea_placeholder"></textarea>
         <label><input type="checkbox" name="anonymous"> <span data-t="idea_anonymous"></span></label>
         <div class="row">
-          <button data-t="idea_create"></button>
-          <button type="button" class="ghost" data-community-archives="idea" data-t="archives"></button>
+          <button class="action-button action-primary" data-t="idea_create"></button>
+          <button type="button" class="action-button action-secondary" data-community-archives="idea" data-t="archives"></button>
         </div>
       </form>
     </div>
-  </details>
-  <details id="ideas-reports" class="dropdown" hidden>
-    <summary data-t="reports"></summary>
-    <div id="ideas-reports-list" class="dropdown-body"></div>
   </details>
 </section>
 
@@ -734,8 +753,9 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
     <form id="form-search" class="row">
       <input name="q" data-ph="search" style="width:min(100%,320px)">
       <select id="search-kind" name="kind"></select>
-      <button data-t="search_button"></button>
+      <button class="action-button action-primary" data-t="search_button"></button>
     </form>
+    <p class="bot-wait" id="search-wait" hidden><span class="spin"></span><span data-t="search_waiting"></span></p>
     <div id="search-results">
       <p id="search-status" class="help" hidden></p>
       <div id="search-local"></div>
@@ -795,6 +815,7 @@ let browseParent = '';
 const tabs = ['wall','pm','room','polls','ideas','transfers','settings'];
 var communityItemArchiveVisible = {poll: false, idea: false};
 var communityItemBusy = {};
+var communityItemSync = {poll: {}, idea: {}};
 var communityItemArchiveCommunity = '';
 
 function esc(s) {
@@ -1012,6 +1033,62 @@ function chooseHome() {
   if (explicitTab === 'docs' || tabs.indexOf(explicitTab) >= 0) showTab(explicitTab);
   else showTab(state.communities && state.communities.length ? 'wall' : 'settings');
 }
+// lockFormButtons disables submit controls without taking ownership of buttons
+// that were already disabled by the application.
+function lockFormButtons(form) {
+  form.querySelectorAll('button[type="submit"], button:not([type]), input[type="submit"]').forEach(function (button) {
+    if (!button.disabled && !button.dataset.formPending) {
+      button.dataset.formPending = '1';
+      button.disabled = true;
+    }
+  });
+}
+// setFormBusy reference-counts overlapping requests so one completion cannot
+// re-enable a button while another request for the same form is still running.
+function setFormBusy(form, busy) {
+  if (!form) return;
+  var count = Number(form.dataset.pendingCount || 0);
+  if (busy) {
+    form.dataset.pendingCount = String(count + 1);
+    form.dataset.pending = '1';
+    lockFormButtons(form);
+    return;
+  }
+  if (count <= 0) return;
+  if (count > 1) {
+    form.dataset.pendingCount = String(count - 1);
+    return;
+  }
+  form.removeAttribute('data-pending');
+  form.removeAttribute('data-pending-count');
+  form.querySelectorAll('[data-form-pending]').forEach(function (button) {
+    delete button.dataset.formPending;
+    button.disabled = false;
+  });
+}
+function setWaitRow(row, on) {
+  if (row) row.hidden = !on;
+}
+function withFormPending(form, promise, waitRow) {
+  setFormBusy(form, true);
+  setWaitRow(waitRow, true);
+  return Promise.resolve(promise).finally(function () {
+    setFormBusy(form, false);
+    setWaitRow(waitRow, false);
+  });
+}
+function postFormJSON(form, url, body, waitRow) {
+  return withFormPending(form, postJSON(url, body), waitRow);
+}
+function syncFormPending() {
+  document.querySelectorAll('form[data-pending="1"]').forEach(lockFormButtons);
+}
+document.addEventListener('submit', function (ev) {
+  if (ev.target.dataset.pending === '1') {
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+  }
+}, true);
 async function postJSON(url, body) {
   var r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
   var t = await r.text();
@@ -1048,10 +1125,28 @@ async function postBotStream(body, onText) {
   if (!finished) throw new Error('bot stream ended before completion');
   return finalText;
 }
+const activeCommunityKey = 'f2f-active-community';
+function readActiveCommunity() {
+  try { return sessionStorage.getItem(activeCommunityKey) || ''; } catch (e) { return ''; }
+}
+function writeActiveCommunity(cid) {
+  try {
+    if (cid) sessionStorage.setItem(activeCommunityKey, cid);
+    else sessionStorage.removeItem(activeCommunityKey);
+  } catch (e) {}
+}
 function syncSelect(sel, items, withAll) {
   var sig = JSON.stringify(items) + (withAll ? ':all' : '');
   if (sel.dataset.sig === sig) return;
+  var hadOptions = sel.options.length > 0;
   var prev = sel.value;
+  // On the first paint after a reload, restore the community instead of
+  // letting the browser choose the first option. Later paints keep the
+  // current selection and only fall back when it is no longer available.
+  if (sel.id === 'ctx-community' && !sel.dataset.sig) {
+    var remembered = readActiveCommunity();
+    if (remembered) prev = remembered;
+  }
   sel.innerHTML = '';
   if (withAll) {
     var empty = document.createElement('option');
@@ -1067,6 +1162,7 @@ function syncSelect(sel, items, withAll) {
   });
   var values = Array.prototype.map.call(sel.options, function (o) { return o.value; });
   if (values.indexOf(prev) >= 0) sel.value = prev;
+  if (sel.id === 'ctx-community' && (items.length > 0 || hadOptions)) writeActiveCommunity(sel.value);
   sel.dataset.sig = sig;
 }
 function paintBanner() {
@@ -1899,7 +1995,7 @@ function fillMessages(el, msgs, emptyText) {
     }
     var body = '<div class="text rich">' + renderChatBody(m.text) + '</div>';
     var community = m.community_id || currentCommunity();
-    return '<div class="msg' + (m.streaming ? ' bot-streaming' : '') + '">' + avatarMarkup(m.from, '', community) + '<div class="body"><div class="msg-head"><div class="who"><span>' + esc(authorName(m.from, '', community)) + '</span>' + stamp + '</div>' + delivery + copy + '</div>' + body + '</div></div>';
+    return '<div class="msg' + (m.streaming ? ' bot-streaming' : '') + '">' + avatarMarkup(m.from, '', community) + '<div class="body"><div class="msg-head"><div class="who"><span>' + esc(authorName(m.from, '', community)) + '</span>' + hostileMark(null, m.from, community) + stamp + '</div>' + delivery + copy + '</div>' + body + '</div></div>';
   }).join('');
   if (near) el.scrollTop = el.scrollHeight;
 }
@@ -1971,7 +2067,28 @@ function paintWallSync(cid) {
   else if (st === 'off') key = 'wall_sync_off';
   var tip = T[key] || '';
   dot.hidden = false;
-  dot.className = 'wall-sync' + (st === 'idle' ? '' : ' ' + st);
+  dot.className = 'wall-sync sync-dot' + (st === 'idle' ? '' : ' ' + st);
+  dot.setAttribute('data-tip', tip);
+  dot.setAttribute('aria-label', tip);
+}
+function paintCommunityItemSync(kind) {
+  var dot = document.getElementById(kind + 's-sync');
+  if (!dot) return;
+  var cid = currentCommunity();
+  if (!cid) { dot.hidden = true; return; }
+  var info = communityItemSync[kind];
+  if (!info.community) {
+    info.community = cid;
+    info.status = 'idle';
+  } else if (info.community !== cid && !communityItemBusy[kind]) {
+    info.community = cid;
+    info.status = 'idle';
+  }
+  if (info.community !== cid) { dot.hidden = true; return; }
+  var st = communityItemBusy[kind] ? 'wait' : (info.status || 'idle');
+  var tip = T['community_item_sync_' + st] || '';
+  dot.hidden = false;
+  dot.className = 'sync-dot' + (st === 'idle' ? '' : ' ' + st);
   dot.setAttribute('data-tip', tip);
   dot.setAttribute('aria-label', tip);
 }
@@ -1993,6 +2110,16 @@ function incompatMark(p) {
   }
   return '<span class="incompat" data-tip="' + esc(tip) + '" role="img" aria-label="' + esc(tip) + '"><i></i>' + esc(T.peer_incompatible_badge || '') + '</span>';
 }
+// hostileMark signals profile text that needed reception sanitization. The
+// server and PROFILE paths carry the flag locally; it is never trusted as a
+// reason to skip sanitizing the text itself.
+function hostileMark(p, id, community, storedHostile) {
+  var prof = profileOf(id, community);
+  if (!storedHostile && !(p && p.hostile) && !(prof && prof.hostile)) return '';
+  var tip = T.peer_hostile || 'Potentiellement hostile';
+  var badge = T.peer_hostile_badge || 'Potentiellement hostile';
+  return '<span class="incompat hostile" data-tip="' + esc(tip) + '" role="img" aria-label="' + esc(tip) + '"><i></i>' + esc(badge) + '</span>';
+}
 function peopleHTML(list, selected, showModelToggle) {
   var h = '<h3>' + esc(T.participants) + '</h3>';
   var profileName = botProfile === 'expert' ? T.bot_model_expert : T.bot_model_default;
@@ -2008,16 +2135,16 @@ function peopleHTML(list, selected, showModelToggle) {
   if (!online.length) h += '<p class="help" style="padding:0 .8rem">' + esc(T.no_peers) + '</p>';
   online.forEach(function (p) {
     var id = esc(p.peer_id);
-    var label = p.name || short(p.peer_id);
+    var label = authorName(p.peer_id, '', currentCommunity());
     var description = profileDescription(p.peer_id, currentCommunity());
-    h += '<div class="person' + (selected === p.peer_id ? ' active' : '') + '" data-peer="' + id + '"><button type="button" class="pick" data-peer="' + id + '">' + avatarMarkup(p.peer_id) + '<span><strong>' + esc(label) + '</strong>' + incompatMark(p) + '<small>' + esc(p.endpoint || '') + (p.relay ? ' · ' + esc(T.relay_badge) : '') + '</small>' + (description ? '<small class="profile-description">' + esc(description) + '</small>' : '') + '</span></button></div>';
+    h += '<div class="person' + (selected === p.peer_id ? ' active' : '') + '" data-peer="' + id + '"><button type="button" class="pick" data-peer="' + id + '">' + avatarMarkup(p.peer_id) + '<span><strong>' + esc(label) + '</strong>' + incompatMark(p) + hostileMark(p, p.peer_id, currentCommunity()) + '<small>' + esc(p.endpoint || '') + (p.relay ? ' · ' + esc(T.relay_badge) : '') + '</small>' + (description ? '<small class="profile-description">' + esc(description) + '</small>' : '') + '</span></button></div>';
   });
   if (offline.length) {
     h += '<h3>' + esc(T.known_peers) + '</h3>';
     offline.forEach(function (p) {
-      var offLabel = p.name || short(p.peer_id);
+      var offLabel = authorName(p.peer_id, '', currentCommunity());
       var description = profileDescription(p.peer_id, currentCommunity());
-      h += '<div class="person known">' + avatarMarkup(p.peer_id) + '<strong>' + esc(offLabel) + '</strong>' + incompatMark(p) + '<small>' + esc(p.endpoint || '') + '</small>' + (description ? '<small class="profile-description">' + esc(description) + '</small>' : '') + (p.incompatible ? '' : '<button type="button" class="ghost" data-act="connect" data-peer="' + esc(p.peer_id) + '">' + esc(T.connect_peer) + '</button>') + '</div>';
+      h += '<div class="person known">' + avatarMarkup(p.peer_id) + '<strong>' + esc(offLabel) + '</strong>' + incompatMark(p) + hostileMark(p, p.peer_id, currentCommunity()) + '<small>' + esc(p.endpoint || '') + '</small>' + (description ? '<small class="profile-description">' + esc(description) + '</small>' : '') + (p.incompatible ? '' : '<button type="button" class="action-button action-secondary" data-act="connect" data-peer="' + esc(p.peer_id) + '">' + esc(T.connect_peer) + '</button>') + '</div>';
     });
   }
   return h;
@@ -2100,9 +2227,9 @@ function paintChats() {
       box.innerHTML = wall.slice().reverse().map(function (m) {
         var when = m.ts ? new Date(m.ts * 1000).toLocaleString() : '';
         var stamp = when ? '<time>' + esc(when) + '</time>' : '';
-        var reportBtn = (state && m.from === state.self) ? '' : '<button type="button" class="ghost" data-wall="report" data-ts="' + m.ts + '">' + esc(T.report) + '</button> ';
-        var deleteBtn = (wallModerator || (state && m.from === state.self)) ? '<button type="button" class="ghost" data-wall="delete" data-ts="' + m.ts + '">' + esc(T.delete_msg) + '</button>' : '';
-        return '<article class="post">' + avatarMarkup(m.from, m.name) + '<div class="post-body"><div class="who"><span>' + esc(authorName(m.from, m.name)) + '</span>' + stamp + '</div><div class="text rich">' + renderWallBody(m.text) + '</div>' + reactionBar(m) + '<div class="msg-actions">' + reportBtn + deleteBtn + '</div></div></article>';
+        var reportBtn = (state && m.from === state.self) ? '' : '<button type="button" class="action-button action-report" data-wall="report" data-ts="' + m.ts + '">' + esc(T.report) + '</button> ';
+        var deleteBtn = (wallModerator || (state && m.from === state.self)) ? '<button type="button" class="action-button action-danger" data-wall="delete" data-ts="' + m.ts + '">' + esc(T.delete_msg) + '</button>' : '';
+        return '<article class="post">' + avatarMarkup(m.from, m.name) + '<div class="post-body"><div class="who"><span>' + esc(authorName(m.from, m.name)) + '</span>' + hostileMark(null, m.from, cid, m.name_hostile) + stamp + '</div><div class="text rich">' + renderWallBody(m.text) + '</div>' + reactionBar(m) + '<div class="msg-actions action-row">' + reportBtn + deleteBtn + '</div></div></article>';
       }).join('');
     }
     box.scrollTop = near ? 0 : prev + box.scrollHeight - prevHeight;
@@ -2145,12 +2272,12 @@ function transferItem(d, incoming) {
   }
   var canOpenDownload = incoming && d.status === 'done' && !hasPathSeparator(d.name);
   var name = canOpenDownload
-    ? '<button type="button" class="ghost" data-open-download="' + esc(d.name) + '" title="' + esc(T.open_download_folder || '') + '">' + esc(d.name) + '</button>'
+    ? '<button type="button" class="action-button action-secondary" data-open-download="' + esc(d.name) + '" title="' + esc(T.open_download_folder || '') + '">' + esc(d.name) + '</button>'
     : '<strong>' + esc(d.name) + '</strong>';
   var controls = '';
   if (incoming && d.peer_id && d.name) {
     var btn = function (action, label) {
-      return ' <button type="button" class="ghost" data-transfer="' + action + '" data-peer="' + esc(d.peer_id) + '" data-name="' + esc(d.name) + '" data-hash="' + esc(d.hash || '') + '">' + esc(label) + '</button>';
+      return ' <button type="button" class="action-button ' + (action === 'delete' ? 'action-danger' : 'action-secondary') + '" data-transfer="' + action + '" data-peer="' + esc(d.peer_id) + '" data-name="' + esc(d.name) + '" data-hash="' + esc(d.hash || '') + '">' + esc(label) + '</button>';
     };
     if (d.status === 'active' || d.status === 'queued') controls += btn('pause', T.transfer_pause || '');
     if (d.status === 'paused') controls += btn('resume', T.transfer_resume || '');
@@ -2218,7 +2345,7 @@ function paintSearch() {
   var recent = hits.filter(function (h) { return h.seen && !h.local; });
   var remote = hits.filter(function (h) { return !h.local && !h.seen; });
   var localRows = local.map(function (h) {
-    var open = h.path ? ' <button type="button" class="ghost" data-open="' + esc(h.path) + '">' + esc(T.open_location) + '</button>' : '';
+    var open = h.path ? ' <button type="button" class="action-button action-secondary" data-open="' + esc(h.path) + '">' + esc(T.open_location) + '</button>' : '';
     return '<li>' + esc(h.name) + ' <span class="meta">(' + fmtBytes(h.size) + ')</span>' + open + '</li>';
   }).join('');
   var groups = Object.create(null);
@@ -2237,7 +2364,7 @@ function paintSearch() {
     // a direct session in this community. Do not put stale or relay-only
     // offers in the request just because they appear in the search result.
     var live = group.peers.filter(function (id) { return online[h.community_id] && online[h.community_id][id]; });
-    var button = live.length ? ' <button type="button" class="ghost" data-dl-peers="' + esc(JSON.stringify(live)) + '" data-community="' + esc(h.community_id || '') + '" data-name="' + esc(h.name) + '" data-hash="' + esc(h.hash || '') + '" data-size="' + Number(h.size || 0) + '">' + esc(T.download) + '</button>' : '';
+    var button = live.length ? ' <button type="button" class="action-button action-secondary" data-dl-peers="' + esc(JSON.stringify(live)) + '" data-community="' + esc(h.community_id || '') + '" data-name="' + esc(h.name) + '" data-hash="' + esc(h.hash || '') + '" data-size="' + Number(h.size || 0) + '">' + esc(T.download) + '</button>' : '';
     return '<li>' + esc(h.name) + ' <span class="meta">(' + fmtBytes(h.size) + ' · ' + count + ' ' + esc(sourceLabel) + ')</span>' + button + '</li>';
   }).join('');
   var recentGroups = Object.create(null);
@@ -2253,7 +2380,7 @@ function paintSearch() {
     var count = group.peers.length;
     var who = count === 1 ? T.search_seen_member : T.search_seen_members;
     var live = group.peers.filter(function (id) { return online[h.community_id] && online[h.community_id][id]; });
-    var button = live.length ? ' <button type="button" class="ghost" data-dl-peers="' + esc(JSON.stringify(live)) + '" data-community="' + esc(h.community_id || '') + '" data-name="' + esc(h.name) + '" data-hash="' + esc(h.hash || '') + '" data-size="' + Number(h.size || 0) + '">' + esc(T.download) + '</button>' : '';
+    var button = live.length ? ' <button type="button" class="action-button action-secondary" data-dl-peers="' + esc(JSON.stringify(live)) + '" data-community="' + esc(h.community_id || '') + '" data-name="' + esc(h.name) + '" data-hash="' + esc(h.hash || '') + '" data-size="' + Number(h.size || 0) + '">' + esc(T.download) + '</button>' : '';
     // One peer is enough for the queue. Use a connected member for an
     // immediate start, or an admitted member that can wait for reconnecting.
     // A stale result naming an absent or relay-only peer gets no queue button.
@@ -2263,11 +2390,11 @@ function paintSearch() {
       if (eligible[group.peers[i]]) { waitingPeer = group.peers[i]; break; }
     }
     var queuePeer = live.length ? live[0] : waitingPeer;
-    var queue = queuePeer ? ' <button type="button" class="ghost" data-dl-queue="' + esc(queuePeer) + '" data-community="' + esc(h.community_id || '') + '" data-name="' + esc(h.name) + '" data-hash="' + esc(h.hash || '') + '" data-size="' + Number(h.size || 0) + '">' + esc(T.queue_download || '') + '</button>' : '';
+    var queue = queuePeer ? ' <button type="button" class="action-button action-secondary" data-dl-queue="' + esc(queuePeer) + '" data-community="' + esc(h.community_id || '') + '" data-name="' + esc(h.name) + '" data-hash="' + esc(h.hash || '') + '" data-size="' + Number(h.size || 0) + '">' + esc(T.queue_download || '') + '</button>' : '';
     return '<li>' + esc(h.name) + ' <span class="meta">(' + fmtBytes(h.size) + ' · ' + count + ' ' + esc(who) + ')</span>' + button + queue + '</li>';
   }).join('');
   if (recentRows) {
-    recentRows = '<li><button type="button" class="ghost" data-queue-recent="1">' + esc(T.queue_download_all || '') + '</button></li>' + recentRows;
+    recentRows = '<li><button type="button" class="action-button action-secondary" data-queue-recent="1">' + esc(T.queue_download_all || '') + '</button></li>' + recentRows;
   }
   document.getElementById('search-local').innerHTML = local.length ? searchDropdown('search-local-drop', T.search_local_heading + ' (' + local.length + ')', localOpen, localRows) : '';
   document.getElementById('search-peers').innerHTML = remote.length ? searchDropdown('search-peer-drop', T.search_peer_heading + ' (' + remote.length + ')', peerOpen, peerRows) : '';
@@ -2435,13 +2562,13 @@ function hookLine(c) {
   var bits = '<span class="hook"><button type="button" class="info" data-tip="' + esc(T.hook_help || '') + '">i</button> ';
   if (h.url) {
     bits += '<code class="hook-url">' + esc(h.url) + '</code> ';
-    bits += '<button type="button" class="ghost" data-hook="rotate" data-id="' + esc(c.id) + '">' + esc(T.hook_rotate) + '</button> ';
-    bits += '<button type="button" class="ghost" data-hook="off" data-id="' + esc(c.id) + '">' + esc(T.hook_off) + '</button>';
+    bits += '<button type="button" class="action-button action-secondary" data-hook="rotate" data-id="' + esc(c.id) + '">' + esc(T.hook_rotate) + '</button> ';
+    bits += '<button type="button" class="action-button action-secondary" data-hook="off" data-id="' + esc(c.id) + '">' + esc(T.hook_off) + '</button>';
   } else if (h.enabled) {
     bits += '<span class="meta">' + esc(T.hook_missing) + '</span> ';
-    bits += '<button type="button" class="ghost" data-hook="rotate" data-id="' + esc(c.id) + '">' + esc(T.hook_rotate) + '</button>';
+    bits += '<button type="button" class="action-button action-secondary" data-hook="rotate" data-id="' + esc(c.id) + '">' + esc(T.hook_rotate) + '</button>';
   } else {
-    bits += '<button type="button" class="ghost" data-hook="on" data-id="' + esc(c.id) + '">' + esc(T.hook_on) + '</button>';
+    bits += '<button type="button" class="action-button action-secondary" data-hook="on" data-id="' + esc(c.id) + '">' + esc(T.hook_on) + '</button>';
   }
   return bits + '</span>';
 }
@@ -2450,7 +2577,7 @@ function wallLine(c) {
   var on = !!(state.wall_mod_only && state.wall_mod_only[c.id]);
   var h = '<span class="hook"><button type="button" class="info" data-tip="' + esc(T.wall_mod_only_help || '') + '">i</button> <label><input type="checkbox" data-wall-lock="' + esc(c.id) + '"' + (on ? ' checked' : '') + '> ' + esc(T.wall_mod_only || '') + '</label>';
   var peers = (state.wall_banned_peers && state.wall_banned_peers[c.id]) || [];
-  peers.forEach(function (peer) { h += '<br><small>' + esc(T.wall_banned_member || '') + ' ' + esc(short(peer)) + '</small> <button type="button" class="ghost" data-wall-restore="' + esc(c.id) + '" data-peer="' + esc(peer) + '">' + esc(T.wall_restore || '') + '</button>'; });
+  peers.forEach(function (peer) { h += '<br><small>' + esc(T.wall_banned_member || '') + ' ' + esc(short(peer)) + '</small> <button type="button" class="action-button action-secondary" data-wall-restore="' + esc(c.id) + '" data-peer="' + esc(peer) + '">' + esc(T.wall_restore || '') + '</button>'; });
   return h + '</span>';
 }
 function wordFilterLine(c) {
@@ -2555,12 +2682,12 @@ function paintSettings() {
   syncSelect(document.getElementById('ctx-community'), items, false);
   syncSelect(document.getElementById('share-community'), items, true);
   document.getElementById('community-list').innerHTML = (state.communities || []).map(function (c) {
-    return '<li><strong>' + esc(c.name) + '</strong> <span class="meta">' + esc(short(c.id)) + '</span> <a class="ghost" data-invite="' + esc(c.id) + '" href="/invite-file?id=' + encodeURIComponent(c.id) + '" download="' + esc(c.name) + '.f2finvite">' + esc(T.invite) + '</a> <button type="button" class="ghost" data-leave="' + esc(c.id) + '" data-name="' + esc(c.name) + '" data-creator="' + (c.creator ? '1' : '0') + '">' + esc(T.leave) + '</button>' + wallLine(c) + wordFilterLine(c) + hookLine(c) + '</li>';
+    return '<li><strong>' + esc(c.name) + '</strong> <span class="meta">' + esc(short(c.id)) + '</span> <a class="ghost" data-invite="' + esc(c.id) + '" href="/invite-file?id=' + encodeURIComponent(c.id) + '" download="' + esc(c.name) + '.f2finvite">' + esc(T.invite) + '</a> <button type="button" class="action-button action-secondary" data-leave="' + esc(c.id) + '" data-name="' + esc(c.name) + '" data-creator="' + (c.creator ? '1' : '0') + '">' + esc(T.leave) + '</button>' + wallLine(c) + wordFilterLine(c) + hookLine(c) + '</li>';
   }).join('') || '<li class="help">' + esc(T.no_community) + '</li>';
   paintModPolicy();
   document.getElementById('shared-list').innerHTML = (state.shared_dirs || []).map(function (d) {
     var scope = d.community ? d.community : T.all_communities;
-    return '<li><code>' + esc(d.path) + '</code> <span class="meta">— ' + esc(scope) + '</span> <button type="button" class="ghost" data-unshare="' + esc(d.path) + '" data-unshare-community="' + esc(d.community || '') + '">' + esc(T.unshare) + '</button></li>';
+    return '<li><code>' + esc(d.path) + '</code> <span class="meta">— ' + esc(scope) + '</span> <button type="button" class="action-button action-secondary" data-unshare="' + esc(d.path) + '" data-unshare-community="' + esc(d.community || '') + '">' + esc(T.unshare) + '</button></li>';
   }).join('');
 }
 function paintModPolicy() {
@@ -2685,13 +2812,13 @@ function paintTerms() {
 // reportsPageSize is how many reports one section shows before the rest
 // stay behind the older-reports button. Each row starts folded.
 var reportsPageSize = 8;
-var reportsShown = { wall: reportsPageSize, theme: reportsPageSize };
+var reportsShown = { wall: reportsPageSize, theme: reportsPageSize, poll: reportsPageSize, idea: reportsPageSize };
 var reportsUnfolded = {};
 var templateSwatch = {};
 // resetReportWindow folds the list back to the first page.
 // Closing the dialog calls it, so the next open does not paint every report.
 function resetReportWindow() {
-  reportsShown = { wall: reportsPageSize, theme: reportsPageSize };
+  reportsShown = { wall: reportsPageSize, theme: reportsPageSize, poll: reportsPageSize, idea: reportsPageSize };
   reportsUnfolded = {};
 }
 // reportWho is the nickname and the short id of one person.
@@ -2790,12 +2917,108 @@ function skinPreview(name, id) {
   var ratio = (w >= 1 && h >= 1 && w <= 4096 && h <= 4096) ? ' style="aspect-ratio:' + w + ' / ' + h + '"' : '';
   return '<div class="skin-swatch"' + attr + '><img alt="" src="' + esc(img) + '"' + ratio + '><span>' + esc(name) + '</span></div>';
 }
+// communityItemReportRows flattens the moderator-only metadata already held in
+// the local state. Only communities this peer runs are included; archived item
+// bodies are never requested just to decorate a report.
+function communityItemReportRows(kind) {
+  var rows = [];
+  var communities = {};
+  ((state && state.communities) || []).forEach(function (c) {
+    if (c && c.creator && c.id) communities[c.id] = c.name || c.id;
+  });
+  var all = (state && state.community_items) || {};
+  Object.keys(all).forEach(function (cid) {
+    if (!communities[cid]) return;
+    var data = all[cid] || {};
+    (data[kind + '_reports'] || []).forEach(function (row) {
+      if (!row || !row.item_id || !row.peer_id || (row.kind && row.kind !== kind)) return;
+      rows.push({
+        community_id: cid,
+        community: communities[cid],
+        kind: kind,
+        item_id: row.item_id,
+        peer_id: row.peer_id,
+        at: row.at
+      });
+    });
+  });
+  // Keep each community's reports newest first, as the Wall report list does.
+  rows.sort(function (a, b) {
+    if (a.community_id !== b.community_id) return a.community_id < b.community_id ? -1 : 1;
+    return Number(b.at || 0) - Number(a.at || 0);
+  });
+  return rows;
+}
+// communityItemReportItem finds the active, already decrypted item. If it is
+// absent, the report remains actionable but its body is not fabricated.
+function communityItemReportItem(row) {
+  var all = (state && state.community_items) || {};
+  var data = all[row.community_id] || {};
+  var items = data[row.kind] || [];
+  for (var i = 0; i < items.length; i++) {
+    if (items[i] && items[i].id === row.item_id) return items[i];
+  }
+  return null;
+}
+// communityItemReportBody renders only content the local client has already
+// decrypted. Poll options are read-only here; voting stays in the item tab.
+function communityItemReportBody(item, kind) {
+  if (kind === 'poll') {
+    var poll = '<h3 class="poll-title">' + esc(item.body || '') + '</h3>';
+    if (item.options && item.options.length) {
+      poll += '<ul class="poll-options-list">';
+      item.options.forEach(function (option) {
+        poll += '<li class="poll-option">' + esc(option) + '</li>';
+      });
+      poll += '</ul>';
+    }
+    return poll;
+  }
+  var title = item.title || item.body || '';
+  var idea = '<h3 class="poll-title">' + esc(title) + '</h3>';
+  if (item.title && item.body) {
+    idea += '<div class="text rich">' + renderWallBody(String(item.body)) + '</div>';
+  }
+  return idea;
+}
+// communityItemReportCard is the community-item counterpart of reportCard.
+// Anonymous ideas use the generic avatar and never reveal their creator.
+function communityItemReportCard(row, withActions) {
+  var kind = row.kind === 'idea' ? 'idea' : 'poll';
+  var community = row.community_id || '';
+  var item = communityItemReportItem(row);
+  var key = 'item|' + community + '|' + kind + '|' + row.item_id + '|' + row.peer_id + '|' + String(row.at || 0);
+  var opened = reportsUnfolded[key] ? ' open' : '';
+  var sentenceKey = kind === 'poll' ? 'reports_line_poll' : 'reports_line_idea';
+  var title = item ? (kind === 'poll' ? item.body : (item.title || item.body)) : '';
+  title = String(title || short(row.item_id)).replace(/\s+/g, ' ').trim();
+  if (title.length > 80) title = title.slice(0, 79) + '…';
+  var sentence = String(T[sentenceKey] || '').replace('{title}', title).replace('{who}', reportWho(row.peer_id, '', community)).replace('{when}', templateWhen(row.at));
+  var poster = '';
+  var body = '<p>' + esc(T.reports_item_missing || T.reports_missing || '') + '</p>';
+  if (item) {
+    if (item.anonymous) {
+      poster = '<div class="poster">' + communityItemAvatar(item, community) + '<span>' + esc(T.anonymous_idea || '') + '</span></div>';
+    } else if (item.creator) {
+      poster = '<div class="poster">' + communityItemAvatar(item, community) + '<span>' + esc(communityItemAuthor(item, community)) + '</span></div>';
+    } else {
+      poster = '<p class="poster unknown">' + esc(T.reports_author_unknown || '') + '</p>';
+    }
+    body = communityItemReportBody(item, kind);
+  }
+  var actions = '';
+  if (withActions) {
+    actions = '<div class="msg-actions"><button type="button" class="action-button action-secondary" data-report="ignore" data-item-kind="' + esc(kind) + '" data-item-id="' + esc(row.item_id) + '" data-community="' + esc(community) + '">' + esc(T.report_ignore || '') + '</button></div>';
+  }
+  return '<details data-key="' + esc(key) + '"' + opened + '><summary><span class="report-head">'
+    + avatarMarkup(row.peer_id, '', community) + '<span>' + esc(sentence) + '</span></span></summary>'
+    + '<div class="report-body">' + poster + body + actions + '</div></details>';
+}
 // paintReports shows the moderator's report list beside the terms button.
-// Wall reports and theme reports are two sections. Each row is folded:
-// the summary names the kind, the post author or the uploading user, the reporter,
-// and the date. The reported element is inside, under that person's avatar. Only the newest
-// page of each section is painted.
-// The first opened row of a post or a theme has Ignore and Censor.
+// Wall, community-item and theme reports are separate sections. Each row is
+// folded: the summary names the kind, the reporter and the date. The reported
+// element is inside, under that person's avatar. Only the newest page of each
+// section is painted. The first opened row has the actions allowed for its kind.
 function paintReports() {
   var open = document.getElementById('reports-open');
   var box = document.getElementById('reports-box');
@@ -2812,26 +3035,54 @@ function paintReports() {
   });
   var rows = (state && state.reports) || [];
   var themes = (themeMod && templateThemeReports) || [];
-  if (!rows.length && !themes.length) {
+  var polls = communityItemReportRows('poll');
+  var ideas = communityItemReportRows('idea');
+  if (!rows.length && !themes.length && !polls.length && !ideas.length) {
     list.textContent = T.reports_empty || '';
     return;
   }
   function reportActions(attrs) {
-    return '<div class="msg-actions"><button type="button" class="ghost" data-report="ignore" ' + attrs + '>' + esc(T.report_ignore || '') + '</button> '
-      + '<button type="button" class="ghost" data-report="censor" ' + attrs + '>' + esc(T.report_censor || '') + '</button></div>';
+    return '<div class="msg-actions"><button type="button" class="action-button action-secondary" data-report="ignore" ' + attrs + '>' + esc(T.report_ignore || '') + '</button> '
+      + '<button type="button" class="action-button action-danger" data-report="censor" ' + attrs + '>' + esc(T.report_censor || '') + '</button></div>';
   }
   // reportCard is one folded report. The summary stays visible.
-  function reportCard(key, skin, peer, person, stored, when, body, actions, community) {
+  function reportCard(key, skin, peer, person, stored, when, body, actions, community, hostile) {
     var kind = skin ? 'skin' : 'post';
     var opened = reportsUnfolded[key] ? ' open' : '';
     var skinAttr = skin ? ' data-skin="' + esc(skin) + '"' : '';
     return '<details data-key="' + esc(key) + '"' + skinAttr + opened + '><summary><span class="report-head">'
-      + avatarMarkup(peer, '', community) + '<span>' + esc(reportSentence(kind, peer, person, stored, when, community)) + '</span></span></summary>'
+      + avatarMarkup(peer, '', community) + '<span>' + esc(reportSentence(kind, peer, person, stored, when, community)) + '</span>' + hostileMark(null, person, community, hostile) + '</span></summary>'
       + '<div class="report-body">' + posterChip(kind, person, stored, community) + body + (actions || '') + '</div></details>';
   }
   function moreButton(which, rest) {
     var n = Math.min(reportsPageSize, rest);
-    return '<p><button type="button" class="ghost" data-reports-more="' + which + '">' + esc(String(T.reports_more || '').replace('{n}', String(n))) + '</button></p>';
+    return '<p><button type="button" class="action-button action-secondary" data-reports-more="' + which + '">' + esc(String(T.reports_more || '').replace('{n}', String(n))) + '</button></p>';
+  }
+  // itemSection paints one community-item kind with the same folded cards and
+  // eight-row pagination as the Wall and theme sections.
+  function itemSection(kind, reports) {
+    var shown = reportsShown[kind] || reportsPageSize;
+    var visible = reports.slice(0, shown);
+    var label = kind === 'poll' ? T.reports_polls : T.reports_ideas;
+    var html = '<h3>' + esc(label || '') + '</h3>';
+    var seen = {};
+    visible.forEach(function (r) { if (r && r.community_id) seen[r.community_id] = true; });
+    var many = Object.keys(seen).length > 1;
+    var last = '';
+    var acted = {};
+    visible.forEach(function (r) {
+      if (!r) return;
+      if (many && r.community_id !== last) {
+        html += '<h4>' + esc(r.community || r.community_id || '') + '</h4>';
+        last = r.community_id;
+      }
+      var target = r.community_id + '|' + r.kind + '|' + r.item_id;
+      var withActions = !acted[target];
+      if (withActions) acted[target] = true;
+      html += communityItemReportCard(r, withActions);
+    });
+    if (reports.length > visible.length) html += moreButton(kind, reports.length - visible.length);
+    return html;
   }
   var html = '';
   if (rows.length) {
@@ -2857,10 +3108,12 @@ function paintReports() {
         acted[target] = true;
         actions = reportActions('data-community="' + esc(r.id) + '" data-ts="' + esc(String(r.ts)) + '"');
       }
-      html += reportCard('wall|' + target + '|' + String(r.peer || ''), '', r.peer, r.author, r.name, when, body, actions, r.id);
+      html += reportCard('wall|' + target + '|' + String(r.peer || ''), '', r.peer, r.author, r.name, when, body, actions, r.id, r.name_hostile);
     });
     if (rows.length > visible.length) html += moreButton('wall', rows.length - visible.length);
   }
+  if (polls.length) html += itemSection('poll', polls);
+  if (ideas.length) html += itemSection('idea', ideas);
   if (themes.length) {
     html += '<h3>' + esc(T.reports_themes || '') + '</h3>';
     var shownThemes = reportsShown.theme || reportsPageSize;
@@ -2874,7 +3127,7 @@ function paintReports() {
         actions = reportActions('data-theme="' + esc(r.id) + '"');
       }
       var name = String(r.name || r.id);
-      html += reportCard('skin|' + r.id + '|' + String(r.peer || ''), r.id, r.peer, themeUploader(r.id, r), '', templateWhen(r.at), skinPreview(name, r.id), actions, '');
+      html += reportCard('skin|' + r.id + '|' + String(r.peer || ''), r.id, r.peer, themeUploader(r.id, r), '', templateWhen(r.at), skinPreview(name, r.id), actions, '', false);
     });
     if (themes.length > visibleThemes.length) html += moreButton('theme', themes.length - visibleThemes.length);
   }
@@ -2896,21 +3149,22 @@ function communityItemAvatar(item, community) {
 function communityItemActions(item, kind, archived, moderator) {
   var actions = '';
   if (!archived && !item.mine) {
-    actions += '<button type="button" class="ghost" data-item-report="1" data-kind="' + kind + '" data-id="' + esc(item.id) + '">' + esc(T.report_item || '') + '</button> ';
+    actions += '<button type="button" class="action-button action-report" data-item-report="1" data-kind="' + kind + '" data-id="' + esc(item.id) + '">' + esc(T.report_item || '') + '</button> ';
   }
   if (item.mine || moderator) {
     if (!archived) {
-      actions += '<button type="button" class="ghost" data-item-action="archive" data-kind="' + kind + '" data-id="' + esc(item.id) + '">' + esc(T.item_archive || '') + '</button> ';
+      actions += '<button type="button" class="action-button action-primary" data-item-action="archive" data-kind="' + kind + '" data-id="' + esc(item.id) + '">' + esc(T.item_archive || '') + '</button> ';
     }
-    actions += '<button type="button" class="ghost" data-item-action="delete" data-kind="' + kind + '" data-id="' + esc(item.id) + '">' + esc(T.item_delete || '') + '</button>';
+    actions += '<button type="button" class="action-button action-danger" data-item-action="delete" data-kind="' + kind + '" data-id="' + esc(item.id) + '">' + esc(T.item_delete || '') + '</button>';
   }
   return actions;
 }
-// communityItemPollResults counts one current vote per member and offers the
-// active voting controls. Archived polls show results without buttons.
+// communityItemPollResults counts one current vote per member and returns the
+// option list separately from the withdrawal control, so the caller can keep
+// withdrawal beside the other action buttons. Archived polls show no controls.
 function communityItemPollResults(item, responses, archived) {
   var options = item.options || [];
-  if (!options.length) return '';
+  if (!options.length) return {html: '', withdraw: ''};
   var counts = options.map(function () { return 0; });
   var mine = null;
   var seen = {};
@@ -2931,15 +3185,16 @@ function communityItemPollResults(item, responses, archived) {
     if (archived) {
       html += label;
     } else {
-      html += '<button type="button" class="ghost poll-option' + (mine === i ? ' mine' : '') + '" data-poll-vote="' + i + '" data-kind="poll" data-id="' + esc(item.id) + '">' + label + '</button>';
+      html += '<button type="button" class="ghost poll-option hover-border' + (mine === i ? ' mine' : '') + '" data-poll-vote="' + i + '" data-kind="poll" data-id="' + esc(item.id) + '">' + label + '</button>';
     }
     html += '</li>';
   });
   html += '</ul>';
+  var withdraw = '';
   if (!archived && mine !== null) {
-    html += '<button type="button" class="ghost" data-poll-vote="-1" data-kind="poll" data-id="' + esc(item.id) + '">' + esc(T.vote_clear || '') + '</button>';
+    withdraw = '<button type="button" class="action-button action-secondary poll-withdraw" data-poll-vote="-1" data-kind="poll" data-id="' + esc(item.id) + '">' + esc(T.vote_clear || '') + '</button>';
   }
-  return html;
+  return {html: html, withdraw: withdraw};
 }
 // communityItemReactionResults shows one current emoji reaction per member.
 // The picker is available only for active ideas; archives show counts only.
@@ -2960,9 +3215,15 @@ function communityItemHTML(item, kind, archived, moderator, community, responses
   var when = item.created_at ? new Date(item.created_at * 1000).toLocaleString() : '';
   var stamp = when ? '<time>' + esc(when) + '</time>' : '';
   var reports = item.report_count ? '<span class="meta">' + esc(T.reports || '') + ' (' + esc(item.report_count) + ')</span>' : '';
-  var results = kind === 'poll'
-    ? communityItemPollResults(item, responses, archived)
-    : communityItemReactionResults(item, responses, archived, community);
+  var results = '';
+  var withdraw = '';
+  if (kind === 'poll') {
+    var pollResults = communityItemPollResults(item, responses, archived);
+    results = pollResults.html;
+    withdraw = pollResults.withdraw;
+  } else {
+    results = communityItemReactionResults(item, responses, archived, community);
+  }
   var body = '';
   if (kind === 'poll') {
     body = '<h3 class="poll-title">' + esc(item.body || '') + '</h3>';
@@ -2979,17 +3240,7 @@ function communityItemHTML(item, kind, archived, moderator, community, responses
   var avatar = communityItemAvatar(item, community);
   return '<article class="post community-item">' + avatar + '<div class="post-body"><div class="msg-head"><span class="who">' + esc(communityItemAuthor(item, community)) + '</span>' + stamp + '</div>'
     + body + results + reports
-    + '<div class="msg-actions">' + communityItemActions(item, kind, archived, moderator) + '</div></div></article>';
-}
-// communityItemReportsHTML contains metadata only. It never includes an item
-// body or a report explanation.
-function communityItemReportsHTML(rows, kind) {
-  return (rows || []).map(function (row) {
-    var when = row.at ? new Date(row.at * 1000).toLocaleString() : '';
-    return '<div class="post"><div class="post-body"><div class="msg-head"><span class="who">' + esc(short(row.peer_id)) + '</span>'
-      + (when ? '<time>' + esc(when) + '</time>' : '') + '</div><p class="meta">' + esc(short(row.item_id)) + '</p>'
-      + '<button type="button" class="ghost" data-item-ignore="1" data-kind="' + kind + '" data-id="' + esc(row.item_id) + '">' + esc(T.report_ignore || '') + '</button></div></div>';
-  }).join('');
+    + '<div class="msg-actions action-row">' + withdraw + communityItemActions(item, kind, archived, moderator) + '</div></div></article>';
 }
 // paintCommunityItems paints active counts in the tabs and keeps archive views
 // separate. A normal state refresh never changes the archive visibility flag.
@@ -3033,16 +3284,20 @@ function paintCommunityItems() {
       html = '<p class="help">' + esc(T[emptyKey] || '') + '</p>';
     }
     var list = document.getElementById(panel + '-list');
-    if (list.innerHTML !== html) list.innerHTML = html;
+    var listCommunity = list.dataset.community || '';
+    var pendingHere = communityItemBusy[kind] > 0 && communityItemSync[kind].community === cid;
+    if (!pendingHere || listCommunity !== cid) {
+      if (list.innerHTML !== html) list.innerHTML = html;
+      list.dataset.community = cid;
+    }
+    if (pendingHere && listCommunity !== cid) {
+      list.querySelectorAll('[data-poll-vote], [data-item-action], [data-item-report], [data-reaction]').forEach(function (control) {
+        control.disabled = true;
+      });
+    }
     var archiveButton = document.querySelector('[data-community-archives="' + kind + '"]');
     archiveButton.hidden = none;
     archiveButton.textContent = showArchives ? (T.items_active || '') : (T.archives || '');
-    var reports = data[kind + '_reports'] || [];
-    var reportsBox = document.getElementById(panel + '-reports');
-    reportsBox.hidden = none || !moderator || !reports.length;
-    var reportsList = document.getElementById(panel + '-reports-list');
-    var reportsHTML = communityItemReportsHTML(reports, kind);
-    if (reportsList.innerHTML !== reportsHTML) reportsList.innerHTML = reportsHTML;
   });
 }
 function paint() {
@@ -3057,6 +3312,9 @@ function paint() {
   paintSettings();
   paintChats();
   paintCommunityItems();
+  paintCommunityItemSync('poll');
+  paintCommunityItemSync('idea');
+  syncFormPending();
   paintTransfers();
 }
 var stateGen = 0;
@@ -3251,7 +3509,7 @@ document.getElementById('docs-body').addEventListener('click', function (ev) {
 });
 document.getElementById('form-server').addEventListener('submit', function (ev) {
   ev.preventDefault();
-  postJSON('/set-server', {url: document.getElementById('server-url').value}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { notice(e.message); });
+  postFormJSON(ev.target, '/set-server', {url: document.getElementById('server-url').value}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { notice(e.message); });
 });
 document.getElementById('git-auto').addEventListener('change', function () {
   var box = this;
@@ -3327,7 +3585,8 @@ document.getElementById('reports-box').addEventListener('toggle', function (ev) 
 document.getElementById('reports-box').addEventListener('click', function (ev) {
   var more = ev.target.closest && ev.target.closest('[data-reports-more]');
   if (more) {
-    var which = more.getAttribute('data-reports-more') === 'theme' ? 'theme' : 'wall';
+    var which = more.getAttribute('data-reports-more') || 'wall';
+    if (['wall', 'theme', 'poll', 'idea'].indexOf(which) < 0) which = 'wall';
     reportsShown[which] = (reportsShown[which] || reportsPageSize) + reportsPageSize;
     paintReports();
     return;
@@ -3342,6 +3601,16 @@ document.getElementById('reports-box').addEventListener('click', function (ev) {
     return;
   }
   var community = btn.getAttribute('data-community') || '';
+  var itemKind = btn.getAttribute('data-item-kind') || '';
+  var itemID = btn.getAttribute('data-item-id') || '';
+  if (itemKind || itemID) {
+    if (action === 'ignore' && community && itemID && (itemKind === 'poll' || itemKind === 'idea')) {
+      communityItemPost(itemKind, '/community-items-ignore', {
+        community: community, kind: itemKind, id: itemID
+      }, function () { notice(T.report_ignored || '', 'ok'); }, btn);
+    }
+    return;
+  }
   var ts = Number(btn.getAttribute('data-ts') || '0');
   if (!community || !ts) return;
   if (action === 'censor') {
@@ -3380,14 +3649,14 @@ document.getElementById('form-archive').addEventListener('submit', function (ev)
   var fd = new FormData();
   fd.append('archive', form.archive.files[0]);
   fd.append('name', form.tname.value);
-  fetch('/upload-template', {method:'POST', body: fd}).then(function (r) {
+  withFormPending(form, fetch('/upload-template', {method:'POST', body: fd}).then(function (r) {
     return r.text().then(function (t) {
       if (!r.ok) throw new Error(t);
       form.reset();
       notice(t || T.saved, 'ok');
-      loadTemplates(true);
+      return loadTemplates(true);
     });
-  }).catch(function (e) { notice(e.message); });
+  }).catch(function (e) { notice(e.message); }), document.getElementById('template-upload-wait'));
 });
 document.getElementById('mod-community').addEventListener('change', fillModPolicy);
 document.getElementById('community-list').addEventListener('change', function (ev) {
@@ -3416,7 +3685,7 @@ document.getElementById('form-mod-policy').addEventListener('submit', function (
   var id = document.getElementById('mod-community').value;
   var level = document.getElementById('mod-level').value;
   var prompt = document.getElementById('mod-prompt').value;
-  postJSON('/mod-policy', {id: id, level: level, prompt: prompt}).then(function () {
+  postFormJSON(ev.target, '/mod-policy', {id: id, level: level, prompt: prompt}).then(function () {
     if (!state.mod_policies) state.mod_policies = {};
     state.mod_policies[id] = {level: level, prompt: prompt};
     notice(T.saved, 'ok');
@@ -3425,22 +3694,23 @@ document.getElementById('form-mod-policy').addEventListener('submit', function (
 });
 document.getElementById('form-community').addEventListener('submit', function (ev) {
   ev.preventDefault();
+  var form = ev.target;
   var status = document.getElementById('powstatus');
-  var btn = ev.target.querySelector('button');
-  btn.disabled = true;
-  status.textContent = T.pow_working || '…';
-  fetch('/server-info').then(function (r) { return r.json(); }).then(function (info) {
-    if (!info.allow_create) { status.textContent = T.create_disabled; btn.disabled = false; return null; }
+  withFormPending(form, (async function () {
+    status.textContent = T.pow_working || '…';
+    var response = await fetch('/server-info');
+    var info = await response.json();
+    if (!info.allow_create) {
+      status.textContent = T.create_disabled;
+      return;
+    }
     status.textContent = T.pow_working;
-    return postJSON('/add-community', {name: field(ev.target, 'name'), secret: field(ev.target, 'secret'), id: field(ev.target, 'id')});
-  }).then(function (res) {
-    if (res == null) return;
-    ev.target.reset();
+    await postJSON('/add-community', {name: field(form, 'name'), secret: field(form, 'secret')});
+    form.reset();
     status.textContent = T.created;
-    btn.disabled = false;
     showTab('wall');
-    tick();
-  }).catch(function (e) { status.textContent = e.message; btn.disabled = false; });
+    await tick();
+  })().catch(function (e) { status.textContent = e.message; }));
 });
 document.getElementById('invite-file').addEventListener('change', function () {
   var f = this.files[0];
@@ -3468,7 +3738,11 @@ document.getElementById('community-list').addEventListener('click', function (ev
     var q = leave.dataset.creator === '1' ? T.leave_creator_confirm : T.leave_confirm;
     q = (q || '').replace('{name}', leave.dataset.name || '');
     if (!confirm(q)) return;
-    postJSON('/leave', {id: leave.dataset.leave}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { notice(e.message); });
+    postJSON('/leave', {id: leave.dataset.leave}).then(function () {
+      if (readActiveCommunity() === leave.dataset.leave) writeActiveCommunity('');
+      notice(T.saved, 'ok');
+      tick();
+    }).catch(function (e) { notice(e.message); });
     return;
   }
   var link = ev.target.closest && ev.target.closest('[data-invite]');
@@ -3608,16 +3882,42 @@ function shareBrowse(confirmed) {
 }
 document.getElementById('form-avatar').addEventListener('submit', function (ev) {
   ev.preventDefault();
-  var f = ev.target.file.files[0];
+  var form = ev.target;
+  var f = form.file.files[0];
   if (!f) return;
-  var reader = new FileReader();
-  reader.onload = function () {
-    postJSON('/avatar', {data: reader.result}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { notice(e.message); });
-  };
-  reader.readAsDataURL(f);
+  var waitRow = document.getElementById('avatar-wait');
+  var pending = new Promise(function (resolve, reject) {
+    var reader = new FileReader();
+    reader.onload = function () { resolve(reader.result); };
+    reader.onerror = function () { reject(reader.error || new Error('avatar read failed')); };
+    reader.onabort = reader.onerror;
+    reader.readAsDataURL(f);
+  }).then(function (data) {
+    return postJSON('/avatar', {data: data}).then(function () {
+      notice(T.saved, 'ok');
+      return tick();
+    });
+  }).catch(function (e) { notice(e.message); });
+  withFormPending(form, pending, waitRow);
 });
+const avatarCacheRefresh = __AVATAR_CACHE_REFRESH__;
 var avatarCatalogReady = false;
 var avatarCatalogLoading = false;
+// refreshAvatarFace reloads a portrait from the origin and displays the fresh
+// bytes. A reload updates the browser cache, unlike a no-store request, so the
+// next launch without debug does not resurrect the older portrait.
+function refreshAvatarFace(img) {
+  var url = img.dataset.avatarUrl;
+  fetch(url, {cache: 'reload'}).then(function (r) {
+    if (!r.ok) throw new Error('avatar');
+    return r.blob();
+  }).then(function (blob) {
+    // Object URLs are released automatically when this page is unloaded.
+    img.src = URL.createObjectURL(blob);
+  }).catch(function () {
+    // Do not fall back to an image that could come from the stale cache.
+  });
+}
 // loadAvatarCatalog fills the provided portraits once the Avatar section is open.
 // Faces are local images, not data URLs, so the 2-second /state poll stays small.
 function loadAvatarCatalog() {
@@ -3625,7 +3925,10 @@ function loadAvatarCatalog() {
   var panel = document.querySelector('details[data-section="avatar"]');
   if (!box || !panel || !panel.open || avatarCatalogReady || avatarCatalogLoading) return;
   avatarCatalogLoading = true;
-  fetch('/avatar-catalog').then(function (r) {
+  var catalogURL = '/avatar-catalog';
+  // Keep the canonical URL: reload replaces its cached entry, while a nonce
+  // would only create a separate entry and leave the old one untouched.
+  fetch(catalogURL, {cache: avatarCacheRefresh ? 'reload' : 'default'}).then(function (r) {
     if (!r.ok) throw new Error('avatars');
     return r.json();
   }).then(function (data) {
@@ -3636,10 +3939,17 @@ function loadAvatarCatalog() {
       var nFaces = sheet.faces || 16;
       for (var n = 0; n < nFaces; n++) {
         var pick = String(sheet.id || '') + '/' + n;
-        cells += '<button type="button" class="avatar-pick" data-avatar-pick="' + esc(pick) + '" aria-label="' + esc(title + ' ' + (n + 1)) + '"><img alt="" src="/avatar-face?sheet=' + encodeURIComponent(sheet.id || '') + '&n=' + n + '"></button>';
+        var faceURL = '/avatar-face?sheet=' + encodeURIComponent(sheet.id || '') + '&n=' + n;
+        var image = avatarCacheRefresh ?
+          '<img alt="" data-avatar-url="' + esc(faceURL) + '">' :
+          '<img alt="" src="' + esc(faceURL) + '">';
+        cells += '<button type="button" class="avatar-pick" data-avatar-pick="' + esc(pick) + '" aria-label="' + esc(title + ' ' + (n + 1)) + '">' + image + '</button>';
       }
       return '<div class="avatar-sheet"><h3>' + esc(title) + '</h3><div class="avatar-grid">' + cells + '</div></div>';
     }).join('');
+    if (avatarCacheRefresh) {
+      box.querySelectorAll('img[data-avatar-url]').forEach(refreshAvatarFace);
+    }
     box.hidden = sheets.length === 0;
     avatarCatalogReady = true;
     paintAvatarPicks();
@@ -3714,13 +4024,13 @@ document.querySelector('details[data-section="avatar"]').addEventListener('toggl
 });
 document.getElementById('form-nick').addEventListener('submit', function (ev) {
   ev.preventDefault();
-  postJSON('/nickname', {name: field(ev.target, 'nick')}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { notice(e.message); });
+  postFormJSON(ev.target, '/nickname', {name: field(ev.target, 'nick')}).then(function () { notice(T.saved, 'ok'); tick(); }).catch(function (e) { notice(e.message); });
 });
 document.getElementById('form-description').addEventListener('submit', function (ev) {
   ev.preventDefault();
   var area = ev.target.elements.namedItem('description');
   area.dataset.hold = '1';
-  postJSON('/description', {description: area.value}).then(function () {
+  postFormJSON(ev.target, '/description', {description: area.value}).then(function () {
     area.dataset.hold = '';
     notice(T.saved, 'ok');
     tick();
@@ -3940,7 +4250,7 @@ function sendChat(which, form) {
   var body = which === 'pm'
     ? {to: selectedPM, text: text, community: currentCommunity()}
     : {community: currentCommunity(), text: text};
-  postJSON('/send', body).then(done).catch(function (e) { notice(e.message); });
+  postFormJSON(form, '/send', body).then(done).catch(function (e) { notice(e.message); });
   keepComposerFocus(field);
 }
 var cmdPop = document.getElementById('cmd-pop');
@@ -4056,7 +4366,7 @@ document.getElementById('form-wall').addEventListener('submit', function (ev) {
   var submit = form.querySelector('button[data-t="send"]');
   wallBusy = true;
   if (submit) submit.disabled = true;
-  if (state && state.ollama_up) showWallWait(true);
+  if (state && state.ollama) showWallWait(true);
   if (state) {
     if (!state.wall_sync) state.wall_sync = {};
     state.wall_sync[currentCommunity()] = 'wait';
@@ -4094,7 +4404,7 @@ document.getElementById('wall-messages').addEventListener('click', function (ev)
 document.getElementById('form-search').addEventListener('submit', function (ev) {
   ev.preventDefault();
   var kindEl = document.getElementById('search-kind');
-  postJSON('/search', {query: ev.target.q.value, kind: kindEl ? kindEl.value : ''}).then(function () { tick(); setTimeout(tick, 900); }).catch(function (e) { notice(e.message); });
+  postFormJSON(ev.target, '/search', {query: ev.target.q.value, kind: kindEl ? kindEl.value : ''}, document.getElementById('search-wait')).then(function () { tick(); setTimeout(tick, 900); }).catch(function (e) { notice(e.message); });
 });
 document.getElementById('search-results').addEventListener('click', function (ev) {
   var openBtn = ev.target.closest && ev.target.closest('[data-open]');
@@ -4128,7 +4438,10 @@ document.getElementById('search-results').addEventListener('click', function (ev
   try { peers = JSON.parse(btn.dataset.dlPeers || '[]'); } catch (e) {}
   postJSON('/download', {community: btn.dataset.community, peers: peers, name: btn.dataset.name, hash: btn.dataset.hash || '', size: Number(btn.dataset.size)}).then(function () { tick(); }).catch(function (e) { notice(e.message); });
 });
-document.getElementById('ctx-community').addEventListener('change', function () { paintChats(); });
+document.getElementById('ctx-community').addEventListener('change', function () {
+  writeActiveCommunity(this.value);
+  paintChats();
+});
 applyTexts();
 paintCommunityItems();
 bindImage('pm');
@@ -4191,7 +4504,7 @@ document.addEventListener('click', function (ev) {
     var target = reactionTarget;
     reactionTarget = null;
     emojiPop.hidden = true;
-    selectReaction(target, picked.dataset.name);
+    selectReaction(target, picked.dataset.name, picked);
     return;
   }
   if (picked && emojiTarget) { insertText(emojiTarget, picked.dataset.emoji); return; }
@@ -4202,7 +4515,7 @@ document.addEventListener('click', function (ev) {
 });
 // selectReaction applies one emoji choice to either a Wall post or an idea.
 // Both tabs use this same function after the shared popup has opened.
-function selectReaction(target, name) {
+function selectReaction(target, name, button) {
   if (target.scope === 'wall') {
     postJSON('/wall-react', {community: target.community, ts: Number(target.id), name: name}).then(function () { tick(); }).catch(function (e) { notice(e.message); });
     return;
@@ -4217,7 +4530,7 @@ function selectReaction(target, name) {
   });
   communityItemPost('idea', '/community-items-react', {
     community: cid, kind: 'idea', id: target.id, emoji: name, on: !currently
-  });
+  }, null, button);
 }
 // reactionButtons is the single entry point for both Wall and idea reaction
 // buttons. The target captures the community and item at click time.
@@ -4237,18 +4550,39 @@ document.addEventListener('click', function (ev) {
     openEmojiPopup(button);
     return;
   }
-  selectReaction(target, button.dataset.reactionName);
+  selectReaction(target, button.dataset.reactionName, button);
 });
-// communityItemPost serializes actions for one kind so a double click cannot
-// create duplicate items or reports.
-function communityItemPost(kind, path, body, done) {
-  if (communityItemBusy[kind]) return;
-  communityItemBusy[kind] = true;
-  postJSON(path, body).then(function () {
+// communityItemPost tracks concurrent actions without blocking unrelated
+// controls. The clicked control is disabled, and the list stays stable until
+// the last action for this kind has finished so painting cannot resurrect it.
+function communityItemPost(kind, path, body, done, button) {
+  if (button && button.disabled) return;
+  if (button) {
+    button.dataset.actionPending = '1';
+    button.disabled = true;
+  }
+  communityItemBusy[kind] = (communityItemBusy[kind] || 0) + 1;
+  communityItemSync[kind] = {community: body.community, status: 'wait'};
+  paintCommunityItemSync(kind);
+  var form = document.getElementById('form-' + kind);
+  var succeeded = false;
+  withFormPending(form, postJSON(path, body).then(function () {
+    succeeded = true;
     if (done) done();
-    tick();
-  }).catch(function (e) { notice(e.message); }).then(function () {
-    communityItemBusy[kind] = false;
+  }).catch(function (e) {
+    communityItemSync[kind].status = 'off';
+    notice(e.message);
+  })).then(function () {
+    if (button && button.dataset.actionPending) {
+      delete button.dataset.actionPending;
+      button.disabled = false;
+    }
+    communityItemBusy[kind] = Math.max(0, communityItemBusy[kind] - 1);
+    if (communityItemBusy[kind] === 0 && succeeded && communityItemSync[kind].status !== 'off') {
+      communityItemSync[kind].status = 'ok';
+    }
+    paintCommunityItemSync(kind);
+    if (communityItemBusy[kind] === 0) return tick();
   });
 }
 ['poll', 'idea'].forEach(function (kind) {
@@ -4292,25 +4626,25 @@ document.addEventListener('click', function (ev) {
     }
     communityItemPost(kind, '/community-items-archives', body, function () {
       communityItemArchiveVisible[kind] = true;
-    });
+    }, button);
     return;
   }
   if (typeof button.dataset.pollVote !== 'undefined') {
     body.vote = Number(button.dataset.pollVote);
-    communityItemPost('poll', '/community-items-vote', body);
+    communityItemPost('poll', '/community-items-vote', body, null, button);
     return;
   }
   if (button.dataset.itemAction) {
     body.action = button.dataset.itemAction;
-    communityItemPost(kind, '/community-items-action', body);
+    communityItemPost(kind, '/community-items-action', body, null, button);
     return;
   }
   if (button.dataset.itemReport) {
-    communityItemPost(kind, '/community-items-report', body);
+    communityItemPost(kind, '/community-items-report', body, null, button);
     return;
   }
   if (button.dataset.itemIgnore) {
-    communityItemPost(kind, '/community-items-ignore', body);
+    communityItemPost(kind, '/community-items-ignore', body, null, button);
   }
 });
 tick();

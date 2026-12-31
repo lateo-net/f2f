@@ -84,6 +84,7 @@ func rejoinHTTPClient(timeout time.Duration) *http.Client {
 
 // RoundTrip sends req and, on 403 "not a member", rejoins once and retries.
 func (t *rejoinRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	logMutationRequest(req)
 	base := t.base
 	if base == nil {
 		base = http.DefaultTransport

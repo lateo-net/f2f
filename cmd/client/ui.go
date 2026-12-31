@@ -37,6 +37,8 @@ func (c *Client) probeServer() {
 	httpStatus := 0
 	review := false
 	var latency time.Duration
+	var themeRev, termsHash string
+	var probeExtras bool
 	started := time.Now()
 	infoResult, err := c.getServerInfo(raw, configGeneration, themeGeneration)
 	if err != nil {
@@ -86,15 +88,16 @@ func (c *Client) probeServer() {
 			// A body that did not decode leaves the previous port ranges in place.
 			if decodeErr == nil {
 				c.noteClientPorts(info.ClientPorts)
-				c.noteThemeRevForConfig(info.ThemesRev, raw, themeGeneration)
 				c.notePeerEventsHold(info.PeerEventsHold)
 				c.noteUpdatePolicy(raw, info.ClientUpdates)
 				c.setVoiceMetadata(info.VoiceRoomMetadata)
 				c.noteServerLimits(info.serverSizeInfo)
 				c.noteServerClaim(info.Version, info.Compat)
+				themeRev = info.ThemesRev
 			}
 			latency = time.Since(started)
-			c.noteTerms(raw, info.TermsSHA256)
+			termsHash = info.TermsSHA256
+			probeExtras = true
 		} else {
 			detail = infoResult.status
 			latency = time.Since(started)
@@ -108,15 +111,25 @@ func (c *Client) probeServer() {
 	c.serverOK = ok
 	c.serverHTTPStatus = httpStatus
 	c.serverDetail = detail
-	c.serverChecked = time.Now()
+	now := time.Now()
+	c.serverChecked = now
 	c.serverLatency = latency
 	c.reviewReported = review
 	c.serverLink = raw
 	if !ok {
-		// A failed probe invalidates new automatic dials, but does not close
-		// already established direct sessions.
-		for communityID := range c.peerListOK {
-			c.peerListOK[communityID] = false
+		// A short silence does not drop the last server list and does not
+		// open the peer directory. Open sessions stay up either way.
+		if c.serverSeenAt.IsZero() && c.serverOutageSince.IsZero() {
+			c.serverOutageSince = now
+		}
+		c.expireServerAdmissionLocked(now)
+		c.clearServerReturnLocked()
+	} else {
+		c.serverSeenAt = now
+		c.serverOutageSince = time.Time{}
+		c.serverSight = make(map[string]map[string]time.Time)
+		if wasChecked && !wasOK {
+			c.noteServerReturnLocked(now)
 		}
 	}
 	c.mu.Unlock()
@@ -131,7 +144,15 @@ func (c *Client) probeServer() {
 		}
 	}
 	if ok && wasChecked && !wasOK {
-		go c.rejoinAfterServerReturn()
+		go c.resumeServerWork()
+	}
+	// Theme and terms are extra server reads. They wait until this peer may
+	// contact the server again, so a return does not fetch them all at once.
+	if probeExtras && c.serverWorkAllowed() {
+		if themeRev != "" {
+			c.noteThemeRevForConfig(themeRev, raw, themeGeneration)
+		}
+		c.noteTerms(raw, termsHash)
 	}
 	if !ok {
 		c.mu.Lock()
@@ -192,6 +213,9 @@ func linkServer(raw string) string {
 // detailed value comes from a separately signed info request, never from the
 // public startup probe.
 func (c *Client) refreshModerator() {
+	if !c.serverWorkAllowed() {
+		return
+	}
 	c.mu.RLock()
 	comms := append([]CommunityConfig(nil), c.config.Communities...)
 	server := c.config.ServerURL
@@ -249,6 +273,11 @@ func (c *Client) renderHome(w http.ResponseWriter) {
 		return
 	}
 	page := strings.ReplaceAll(homePage, "__TEXTS__", string(texts))
+	avatarRefresh := "false"
+	if debugLogging {
+		avatarRefresh = "true"
+	}
+	page = strings.ReplaceAll(page, "__AVATAR_CACHE_REFRESH__", avatarRefresh)
 	css := c.templateCSS(server, tplID)
 	c.noteTemplateStamp(tplID, css)
 	page = strings.ReplaceAll(page, "__EXTRA_CSS__", css)
@@ -459,6 +488,7 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 				"connected":       direct,
 				"relay":           c.relayModeFor(p.PeerID, cid) && !direct,
 				"name":            p.Name,
+				"hostile":         p.NameHostile,
 				"version":         p.Version,
 				"incompatible":    c.peerIncompatibleLocked(p.PeerID, cid),
 			})

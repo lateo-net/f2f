@@ -79,7 +79,7 @@ func TestBotWaitLocksTheComposer(t *testing.T) {
 	if strings.Count(homePage, `class="bot-wait" hidden`) != 2 {
 		t.Fatal("want a wait line on private chat and the room")
 	}
-	if !strings.Contains(homePage, `id="wall-wait"`) || !strings.Contains(homePage, "if (state && state.ollama_up) showWallWait(true)") {
+	if !strings.Contains(homePage, `id="wall-wait"`) || !strings.Contains(homePage, "if (state && state.ollama) showWallWait(true)") {
 		t.Fatal("the wall wait line should show only when the model will review the post")
 	}
 	if !strings.Contains(homePage, "#form-pm .bot-wait, #form-room .bot-wait") {
@@ -91,8 +91,8 @@ func TestBotWaitLocksTheComposer(t *testing.T) {
 	if !strings.Contains(homePage, "function showBotWait") || !strings.Contains(homePage, "!state.ollama") {
 		t.Fatal("the wait line should show only while Ollama is configured")
 	}
-	if !strings.Contains(homePage, "postJSON('/send'") {
-		t.Fatal("ordinary messages must still use /send")
+	if !strings.Contains(homePage, "postFormJSON(form, '/send'") {
+		t.Fatal("ordinary messages must still use /send through the pending-form helper")
 	}
 	if !strings.Contains(homePage, "function releaseBot") {
 		t.Fatal("the lock must be released when the request ends")

@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"log"
 	"net/http"
 	"strconv"
 	"time"
@@ -71,6 +72,7 @@ func (s *Server) handleCommunityItemReport(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
+	log.Printf("community item report received kind=%s id=%s community=%s peer=%s", kind, shortID(req.ID), shortID(req.CommunityID), shortID(req.PeerID))
 	err := s.store.ReportCommunityItem(req.CommunityID, kind, req.ID, req.PeerID, time.Now().Unix())
 	c.mu.Unlock()
 	if err != nil {
@@ -108,6 +110,7 @@ func (s *Server) handleCommunityItemIgnore(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "not moderator", http.StatusForbidden)
 		return
 	}
+	log.Printf("community item report ignore received kind=%s id=%s community=%s peer=%s", kind, shortID(req.ID), shortID(req.CommunityID), shortID(req.PeerID))
 	err := s.store.ClearCommunityItemReports(req.CommunityID, kind, req.ID, req.PeerID)
 	c.mu.Unlock()
 	if err != nil {

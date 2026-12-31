@@ -25,6 +25,27 @@ func TestCommunitySchedulerWaitsForASecondCommunity(t *testing.T) {
 	}
 }
 
+// TestCommunityItemRequestsBypassScheduler checks that interactive poll and
+// idea routes do not inherit background heartbeat delays.
+func TestCommunityItemRequestsBypassScheduler(t *testing.T) {
+	for _, path := range []string{
+		"/v1/community/poll",
+		"/v1/community/idea",
+		"/v1/community/polls",
+		"/v1/community/ideas",
+		"/v1/community/polls/votes",
+		"/v1/community/ideas/reactions",
+		"/v1/wall",
+	} {
+		if !communityItemRequestPath(path) {
+			t.Errorf("interactive path %s was scheduled", path)
+		}
+	}
+	if communityItemRequestPath("/v1/community/mod") {
+		t.Fatal("moderation path must keep its scheduler behavior")
+	}
+}
+
 // TestCommunityRequestIDReadsQueryAndReplayableBody checks both ways a
 // community-scoped request carries its identifiers.
 func TestCommunityRequestIDReadsQueryAndReplayableBody(t *testing.T) {
@@ -47,7 +68,7 @@ func TestCommunityRequestIDReadsQueryAndReplayableBody(t *testing.T) {
 	if communityRequestPath("/v1/peers") || communityRequestPath("/v1/peer-events") || communityRequestPath("/v1/info") {
 		t.Fatal("peer lists and /v1/info must bypass the scheduler")
 	}
-	if !communityRequestPath("/v1/presence") || !communityRequestPath("/v1/wall") || !communityRequestPath("/v1/community/mod") {
-		t.Fatal("heartbeat and wall refresh paths should be scheduled")
+	if !communityRequestPath("/v1/presence") || !communityRequestPath("/v1/community/mod") || communityRequestPath("/v1/wall") {
+		t.Fatal("heartbeat paths should be scheduled, while interactive wall reads bypass them")
 	}
 }

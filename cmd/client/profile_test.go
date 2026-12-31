@@ -12,7 +12,7 @@ import (
 )
 
 // TestWallWireMessageKeepsACleanNickname checks that a wall post carries the
-// name used at that moment, and drops a name that contains a control character.
+// name used at that moment, and sanitizes a historical name with a warning.
 func TestWallWireMessageKeepsACleanNickname(t *testing.T) {
 	msg := wallWireMessage("peer", "salut", " Ada ", 10)
 	if msg.Name != "Ada" || msg.Text != "salut" || msg.TS != 10 {
@@ -20,8 +20,8 @@ func TestWallWireMessageKeepsACleanNickname(t *testing.T) {
 	}
 	dirty := []ChatMsg{{Name: "ligne\ndeux", Text: "x"}}
 	cleanWallMessages(dirty)
-	if dirty[0].Name != "" {
-		t.Fatalf("control name kept %q", dirty[0].Name)
+	if dirty[0].Name != "lignedeux" || !dirty[0].NameHostile {
+		t.Fatalf("sanitized name or warning missing: %+v", dirty[0])
 	}
 }
 

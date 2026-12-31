@@ -36,15 +36,14 @@ func wallEmojiOK(name string) bool {
 }
 
 // cleanWallMessages drops reaction keys and peer ids the wall does not accept.
-// A nickname that is too long or contains a control character is cleared.
+// Historical nicknames are sanitized and truncated at reception; NameHostile
+// keeps the warning when the same messages are cleaned again.
 func cleanWallMessages(msgs []ChatMsg) {
 	for i := range msgs {
 		msgs[i].Reactions = cleanReactions(msgs[i].Reactions)
-		name, ok := protocol.CleanNickname(msgs[i].Name)
-		if !ok {
-			name = ""
-		}
+		name, conforming := protocol.SanitizeNickname(msgs[i].Name)
 		msgs[i].Name = name
+		msgs[i].NameHostile = msgs[i].NameHostile || !conforming
 	}
 }
 
