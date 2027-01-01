@@ -10,9 +10,9 @@ type Upload struct {
 }
 
 // ValidTemplateID reports whether id can be stored as a theme id.
-// light and dark are included with the client and are not uploads.
+// Shipped appearances are included with the client and are not uploads.
 func ValidTemplateID(id string) bool {
-	if id == "" || id == "light" || id == "dark" || len(id) > 64 {
+	if id == "" || IsBuiltin(id) || len(id) > 64 {
 		return false
 	}
 	for i := 0; i < len(id); i++ {

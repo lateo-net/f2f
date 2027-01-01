@@ -34,11 +34,13 @@ go run ./cmd/client -daemon
 
 The core (presence, chat, wall, files, moderation, blocklist, i18n) is considered **ready for a first lab deployment**.
 
-The **distributed backup** feature is **experimental**: it can declare offers and requests, but does not yet replicate data.
+The integration with an **Ollama-compatible endpoint** (bot, local or remote) is still considered **experimental**. It is and will remain optional.
 
-Client **updates** follow the policy set by the server administrator. The automatic check and automatic install boxes stay off by default, unless the administrator sets them.
+Client **updates** follow the policy set by the server administrator. The automatic check and automatic install boxes stay off by default, unless the administrator sets them. The mechanism remains **experimental** at this stage.
 
-The integration with a **local or remote Ollama-compatible endpoint** (bot) is **experimental** and optional. UI templates are optional.
+**Voice** is **experimental**.
+
+The **distributed backup** feature is not yet available: declaring offers and requests is implemented, but data replication is not.
 
 Before real production use:
 

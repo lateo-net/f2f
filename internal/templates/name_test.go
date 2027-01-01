@@ -44,6 +44,26 @@ func TestCollapseKeepsTheNewestCopy(t *testing.T) {
 	}
 }
 
+// TestCollapseMapsAReservedNameToTheBuiltin checks that an uploaded Waste
+// is hidden and that its id is retargeted to the shipped appearance.
+func TestCollapseMapsAReservedNameToTheBuiltin(t *testing.T) {
+	rows := []map[string]string{
+		{"id": "waste", "name": "waste", "created_at": "1"},
+		{"id": "aabbccddeeff0011", "name": "WASTE", "created_at": "50"},
+		{"id": "1122334455667788", "name": "Army", "created_at": "40"},
+	}
+	shown, replace := Collapse(rows)
+	if len(shown) != 1 || shown[0]["id"] != "1122334455667788" || shown[0]["name"] != "Army" {
+		t.Fatalf("shown = %#v", shown)
+	}
+	if replace["aabbccddeeff0011"] != "waste" {
+		t.Fatalf("replace = %#v", replace)
+	}
+	if _, dropWaste := replace["waste"]; dropWaste {
+		t.Fatal("built-in waste must stay")
+	}
+}
+
 // TestCollapsePrefersTheCapitalizedSpelling checks that two copies saved at
 // the same time keep the one whose name is already capitalized.
 func TestCollapsePrefersTheCapitalizedSpelling(t *testing.T) {

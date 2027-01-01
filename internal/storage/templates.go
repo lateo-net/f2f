@@ -5,11 +5,23 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"f2f/internal/protocol"
 	"f2f/internal/templates"
 )
+
+// builtinTemplateSQL is the quoted id list of shipped appearances.
+// Those rows are rewritten at startup and are not uploads.
+func builtinTemplateSQL() string {
+	ids := templates.Builtins()
+	parts := make([]string, 0, len(ids))
+	for _, b := range ids {
+		parts = append(parts, "'"+b.ID+"'")
+	}
+	return strings.Join(parts, ", ")
+}
 
 // SaveTemplate inserts one theme or replaces its page.
 // The author label is kept once it is set. A later save fills it only when
@@ -344,11 +356,11 @@ func (s *Store) ListTemplateHistory() (map[string][]templates.Upload, error) {
 }
 
 // addCurrentTemplates appends one add line for each stored theme whose name
-// has no history rows at all. light and dark are skipped. The name check is
+// has no history rows at all. Shipped appearances are skipped. The name check is
 // important: an old upload trimmed by the history cap must not be resurrected
 // as a new current-theme line merely because its row was removed.
 func (s *Store) addCurrentTemplates(out map[string][]templates.Upload, seen map[string]bool, historyNames map[string]bool) error {
-	rows, err := s.db.Query(`SELECT id, name, created_at FROM templates WHERE id NOT IN ('light', 'dark')`)
+	rows, err := s.db.Query(`SELECT id, name, created_at FROM templates WHERE id NOT IN (` + builtinTemplateSQL() + `)`)
 	if err != nil {
 		return err
 	}
@@ -370,10 +382,10 @@ func (s *Store) addCurrentTemplates(out map[string][]templates.Upload, seen map[
 }
 
 // seedTemplateHistory copies the current save time of each uploaded theme.
-// light and dark are rewritten at every server start, so they are not uploads.
+// Shipped appearances are rewritten at every server start, so they are not uploads.
 // Names are capitalized so "asimov" and "Asimov" share one history.
 func seedTemplateHistory(m *migrationRunner) error {
-	rows, err := m.db.Query(`SELECT name, created_at FROM templates WHERE id NOT IN ('light', 'dark')`)
+	rows, err := m.db.Query(`SELECT name, created_at FROM templates WHERE id NOT IN (` + builtinTemplateSQL() + `)`)
 	if err != nil {
 		return err
 	}
@@ -451,7 +463,7 @@ func backfillTemplateHistory(m *migrationRunner) error {
 		name string
 		at   int64
 	}
-	rows, err := m.db.Query(`SELECT id, name, created_at FROM templates WHERE id NOT IN ('light', 'dark')`)
+	rows, err := m.db.Query(`SELECT id, name, created_at FROM templates WHERE id NOT IN (` + builtinTemplateSQL() + `)`)
 	if err != nil {
 		return err
 	}

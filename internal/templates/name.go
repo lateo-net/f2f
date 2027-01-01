@@ -28,8 +28,10 @@ func CapitalizeName(name string) string {
 // Collapse keeps the newest template for each capitalized name.
 // shown uses that capitalized label. replace maps an older id to the id that
 // stays, so a client can ask the server to delete the older copy.
-// Builtin ids are left out: light and dark are added by Merge and are never
-// candidates for deletion.
+// Builtin ids are left out: they are added by Merge and are never
+// candidates for deletion. An uploaded row whose name is reserved for a
+// shipped appearance is hidden, and replace maps that uploaded id to the
+// builtin id.
 func Collapse(rows []map[string]string) (shown []map[string]string, replace map[string]string) {
 	type item struct {
 		row     map[string]string
@@ -38,6 +40,7 @@ func Collapse(rows []map[string]string) (shown []map[string]string, replace map[
 	}
 	best := map[string]item{}
 	var labels []string
+	replace = map[string]string{}
 	for i, row := range rows {
 		id := row["id"]
 		if id == "" {
@@ -48,6 +51,10 @@ func Collapse(rows []map[string]string) (shown []map[string]string, replace map[
 		}
 		label := CapitalizeName(row["name"])
 		if label == "" {
+			continue
+		}
+		if builtinID, reserved := BuiltinIDForName(label); reserved {
+			replace[id] = builtinID
 			continue
 		}
 		// A missing stamp still follows the list order. The server sends
@@ -67,13 +74,15 @@ func Collapse(rows []map[string]string) (shown []map[string]string, replace map[
 			best[label] = next
 		}
 	}
-	replace = map[string]string{}
 	for _, row := range rows {
 		id := row["id"]
 		if id == "" {
 			continue
 		}
 		if _, builtin := Lookup(id); builtin {
+			continue
+		}
+		if _, mapped := replace[id]; mapped {
 			continue
 		}
 		label := CapitalizeName(row["name"])

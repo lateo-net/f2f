@@ -34,7 +34,7 @@ func (s *Server) previewLoop() {
 }
 
 // ensureMissingPreviews builds a swatch for each uploaded theme that has none.
-// light and dark are not included. A failure is logged with the short id only.
+// Shipped appearances are not included. A failure is logged with the short id only.
 func (s *Server) ensureMissingPreviews() {
 	if s == nil || s.store == nil {
 		return
@@ -58,10 +58,10 @@ func (s *Server) ensureMissingPreviews() {
 }
 
 // buildTemplatePreview reads one theme and stores its swatch.
-// The stylesheet is not logged. light and dark are refused. A missing theme
+// The stylesheet is not logged. Shipped appearances are refused. A missing theme
 // returns sql.ErrNoRows and stores nothing.
 func (s *Server) buildTemplatePreview(id string) error {
-	if id == "light" || id == "dark" || !templates.ValidTemplateID(id) {
+	if templates.IsBuiltin(id) || !templates.ValidTemplateID(id) {
 		return sql.ErrNoRows
 	}
 	css, version, err := s.store.GetTemplatePreviewSource(id)
@@ -94,7 +94,7 @@ func (s *Server) allowTemplatePreview(ip string) bool {
 }
 
 // handleTemplatePreview returns the stored swatch of one uploaded theme.
-// A missing swatch is built on this request. light and dark are refused.
+// A missing swatch is built on this request. Shipped appearances are refused.
 // The answer is the colors, the JPEG, and its pixel size. The stylesheet is not sent.
 func (s *Server) handleTemplatePreview(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {

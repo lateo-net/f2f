@@ -170,6 +170,9 @@ func TestExampleArchivesPassIngestion(t *testing.T) {
 	if _, ok := Lookup("dark"); !ok {
 		t.Fatal("built-in dark theme missing")
 	}
+	if _, ok := Lookup("waste"); !ok {
+		t.Fatal("built-in waste theme missing")
+	}
 }
 
 // pngWithDimensions changes only the PNG header so a test can exercise the

@@ -81,10 +81,10 @@ func (s *Store) PeerIsCreator(peerID string) (bool, error) {
 }
 
 // ListReportedTemplateIDs returns themes that have at least one report.
-// light and dark are never included. The list is capped so a flood stays small.
+// Shipped appearances are never included. The list is capped so a flood stays small.
 func (s *Store) ListReportedTemplateIDs() ([]string, error) {
 	rows, err := s.db.Query(`SELECT DISTINCT template_id FROM template_reports
-		WHERE template_id NOT IN ('light', 'dark')
+		WHERE template_id NOT IN (` + builtinTemplateSQL() + `)
 		ORDER BY template_id LIMIT 256`)
 	if err != nil {
 		return nil, err
@@ -108,7 +108,7 @@ func (s *Store) ListTemplateReports() ([]TemplateReport, error) {
 	rows, err := s.db.Query(`SELECT r.template_id, t.name, r.peer_id, t.uploader, r.created_at
 		FROM template_reports r
 		JOIN templates t ON t.id = r.template_id
-		WHERE t.id NOT IN ('light', 'dark')
+		WHERE t.id NOT IN (`+builtinTemplateSQL()+`)
 		ORDER BY r.created_at DESC, r.template_id
 		LIMIT ?`, TemplateReportListCap)
 	if err != nil {
@@ -128,7 +128,7 @@ func (s *Store) ListTemplateReports() ([]TemplateReport, error) {
 
 // ClearTemplateReports drops every stored report of one theme and keeps the theme.
 // A theme that is not stored is sql.ErrNoRows. Zero reports is still a success,
-// so a second ignore does not fail. light and dark are refused by the caller.
+// so a second ignore does not fail. Shipped appearances are refused by the caller.
 func (s *Store) ClearTemplateReports(id string) error {
 	tx, err := s.db.Begin()
 	if err != nil {

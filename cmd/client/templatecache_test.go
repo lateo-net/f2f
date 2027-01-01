@@ -518,6 +518,47 @@ func TestActiveThemeFollowsANewerCopyOfTheSameName(t *testing.T) {
 	}
 }
 
+// TestActiveThemeFollowsUploadedWasteToTheBuiltin checks that a previously
+// uploaded Waste is retargeted to the shipped appearance.
+func TestActiveThemeFollowsUploadedWasteToTheBuiltin(t *testing.T) {
+	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
+	oldID := "aabbccddeeff0011"
+	if err := storeCachedTemplate(oldID, "Waste", "body { color: #ece8dd; }", "3"); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/templates":
+			json.NewEncoder(w).Encode(map[string]any{
+				"templates": []map[string]string{
+					{"id": "light", "name": "light"},
+					{"id": "dark", "name": "dark"},
+					{"id": "waste", "name": "waste"},
+					{"id": oldID, "name": "Waste", "created_at": "3"},
+				},
+			})
+		case "/v1/templates/drop":
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := &Client{config: Config{ServerURL: srv.URL, TemplateID: oldID}, serverOK: true}
+	c.refreshActiveTemplate()
+	if c.config.TemplateID != "waste" {
+		t.Fatalf("selection %q", c.config.TemplateID)
+	}
+	if _, ok := loadCachedTemplate(oldID); ok {
+		t.Fatal("uploaded Waste copy should be dropped")
+	}
+	css := c.templateCSS(srv.URL, "waste")
+	if !strings.Contains(css, `url("data:image/jpeg;base64,`) {
+		t.Fatal("shipped Waste stylesheet missing")
+	}
+}
+
 // TestCachedThemeRefusesADangerousStylesheet checks a local file cannot
 // inject a stylesheet the sanitizer would reject.
 func TestCachedThemeRefusesADangerousStylesheet(t *testing.T) {

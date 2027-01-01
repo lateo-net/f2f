@@ -493,6 +493,7 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
           <select id="template-id">
             <option value="light">light</option>
             <option value="dark">dark</option>
+            <option value="waste">waste</option>
           </select>
         </label>
         <span id="template-history" tabindex="0" data-t="template_history" data-tip="" hidden></span>
@@ -2530,15 +2531,19 @@ function templateHistoryLine(row) {
   if (!id || !when || !op) return '';
   return id + ' ' + when + ' ' + op;
 }
+// builtinTheme reports a shipped appearance. Those ids stay with the client.
+function builtinTheme(id) {
+  return id === 'light' || id === 'dark' || id === 'waste';
+}
 // refreshTemplateHistory fills the tooltip beside the theme list.
-// The word is shown for an uploaded theme. light and dark are included
+// The word is shown for an uploaded theme. Shipped appearances are included
 // with the client, so the control stays hidden. At most 25 lines, newest first.
 function refreshTemplateHistory() {
   var el = document.getElementById('template-history');
   if (!el) return;
   var sel = document.getElementById('template-id');
   var id = sel ? sel.value : '';
-  el.hidden = id === 'light' || id === 'dark' || !id;
+  el.hidden = builtinTheme(id) || !id;
   if (el.hidden) {
     el.dataset.tip = '';
     if (tipAnchor === el) hideTipNow();
@@ -2564,13 +2569,13 @@ function refreshTemplateHistory() {
 }
 // refreshTemplateReports shows Signaler on an uploaded theme, and Supprimer
 // only for a theme moderator when that theme has already been reported.
-// light and dark stay. The server repeats both checks.
+// Shipped appearances stay. The server repeats both checks.
 function refreshTemplateReports() {
   var report = document.getElementById('template-report');
   var remove = document.getElementById('template-remove');
   var sel = document.getElementById('template-id');
   var id = sel ? sel.value : '';
-  var uploaded = !!id && id !== 'light' && id !== 'dark';
+  var uploaded = !!id && !builtinTheme(id);
   if (report) report.hidden = !uploaded;
   if (remove) remove.hidden = !(uploaded && state && state.theme_moderator && !!templateReported[id]);
 }
@@ -2581,14 +2586,14 @@ function templateFault(text) {
   return msg;
 }
 function reportTemplate(id) {
-  if (!id || id === 'light' || id === 'dark') return;
+  if (!id || builtinTheme(id)) return;
   postJSON('/template-report', {id: id}).then(function () {
     notice(T.template_reported || '', 'ok');
     loadTemplates(true);
   }).catch(function (e) { notice(templateFault(e.message)); });
 }
 function removeTemplate(id) {
-  if (!id || id === 'light' || id === 'dark') return;
+  if (!id || builtinTheme(id)) return;
   if (!window.confirm(T.template_remove_confirm || '')) return;
   postJSON('/template-remove', {id: id}).then(function () {
     notice(T.template_removed || '', 'ok');
@@ -2597,7 +2602,7 @@ function removeTemplate(id) {
   }).catch(function (e) { notice(templateFault(e.message)); });
 }
 function ignoreTemplate(id) {
-  if (!id || id === 'light' || id === 'dark') return;
+  if (!id || builtinTheme(id)) return;
   postJSON('/template-ignore', {id: id}).then(function () {
     notice(T.report_ignored || '', 'ok');
     loadTemplates(true);
@@ -2607,7 +2612,7 @@ function paintTemplateSelect() {
   var sel = document.getElementById('template-id');
   if (!sel || sel.dataset.hold === '1' || document.activeElement === sel) return;
   var items = (templateList || []).map(function (t) { return {value: t.id, label: t.name || t.id}; });
-  if (!items.length) items = [{value: 'light', label: 'Light'}, {value: 'dark', label: 'Dark'}];
+  if (!items.length) items = [{value: 'light', label: 'Light'}, {value: 'dark', label: 'Dark'}, {value: 'waste', label: 'Waste'}];
   syncSelect(sel, items, false);
   var want = (state && state.template_id) || 'light';
   if (templateReplace[want]) want = templateReplace[want];

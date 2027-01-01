@@ -14,7 +14,7 @@ f2f signifie friend to friend. C’est une application pour échanger avec des p
 
 1. Ouvre l’URL enregistrée dans `f2f-ui.url`, dans le dossier de configuration. Le journal affiche seulement `http://127.0.0.1:1337/`. Ce fichier contient le jeton d’accès : ne le partage pas. La page retire ensuite le jeton de la barre d’adresse.
 2. N’utilise pas le port pair-à-pair pour ouvrir l’interface. Il est distinct du port web.
-3. Les onglets sont **Mur**, **Chat privé**, **Chat room**, **Transferts**, **Paramètres** et **Documentation**. La langue se choisit dans **Paramètres**. **Light**, **Dark** et les thèmes envoyés s’appliquent aussi à la page `/voice`.
+3. Les onglets sont **Mur**, **Chat privé**, **Chat room**, **Transferts**, **Paramètres** et **Documentation**. La langue se choisit dans **Paramètres**. **Light**, **Dark**, **Waste** et les thèmes envoyés s’appliquent aussi à la page `/voice`.
 
 Le bandeau indique si le serveur répond. S’il répond avec un autre numéro de compatibilité, il affiche **Connecté au serveur incompatible**. Sans serveur, la création de communautés et le mur sont indisponibles. Une coupure de quelques secondes n’ouvre pas le mode secours : le client attend 64 secondes. Ensuite, pendant au plus 48 heures, les membres déjà connus peuvent encore se retrouver pour le chat direct.
 

@@ -287,7 +287,7 @@ func TestAppearanceSavesOnChange(t *testing.T) {
 		`id="template-remove"`,
 		`remove.hidden = !(uploaded && state && state.theme_moderator && !!templateReported[id])`,
 		`data-t="template_history"`,
-		`el.hidden = id === 'light' || id === 'dark' || !id`,
+		`el.hidden = builtinTheme(id) || !id`,
 		`function refreshTemplateHistory`,
 		`if (templatesLoading)`,
 		`templatesLoading = true`,

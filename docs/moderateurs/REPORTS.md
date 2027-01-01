@@ -29,7 +29,7 @@ Les thèmes sont globaux. Ignorer ou retirer un thème signalé est réservé au
 
 Dans **Paramètres**, **Apparence** :
 
-- **Signaler** concerne un thème envoyé. **Light** et **Dark** n’ont pas ce bouton.
+- **Signaler** concerne un thème envoyé. **Light**, **Dark** et **Waste** n’ont pas ce bouton.
 - **Supprimer** n’apparaît que si ton identifiant est dans `theme_moderators`, et seulement si ce thème a déjà été signalé.
 
 Le dépôt est signé. Un thème stocké avant cette exigence reste « utilisateur inconnu » jusqu’à un nouvel envoi signé. L’aperçu est préparé par le serveur. **Ignorer** garde le thème. **Censurer** le retire.

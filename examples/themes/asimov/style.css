@@ -71,3 +71,32 @@ button.ghost, a.ghost, button.pick, .person { background: #152038; color: #f3efe
 .spoiler.open { background: #152038; color: #f3efe2; }
 fieldset.soon { border-color: #3d4e72; }
 ::selection { background: #3d4e72; color: #f3efe2; }
+
+/* Voice page, notices, and controls that Dark already recolors. */
+#notice:not([hidden]) { background: #2a2414 !important; border-color: #8a7040 !important; color: #f3efe2 !important; }
+#notice.notice-ok:not([hidden]) { background: #14261c !important; border-color: #3d6b4e !important; color: #f3efe2 !important; }
+#notice.notice-info:not([hidden]) { background: #10182a !important; border-color: #e4c56a !important; color: #f3efe2 !important; }
+button.avatar-pick.mine { border-color: #e4c56a; }
+button.avatar-pick img { background: #10182a; }
+#avatar-hover { border-color: #2a3654; background: #10182a; }
+.incompat { color: #e4c07a; }
+.incompat i { background: #e4c56a; }
+.incompat.dirty { color: #b7c0d4; }
+.incompat.dirty i { background: #6a7896; }
+.wall-sync, .delivery-status, .sync-dot { background: #6a7896; }
+.wall-sync.ok, .delivery-status.ok, .sync-dot.ok { background: #8fbf8a; }
+.wall-sync.wait, .delivery-status.wait, .sync-dot.wait { background: #e4c56a; }
+.wall-sync.off, .delivery-status.off, .sync-dot.off { background: #e07a86; }
+#terms-box, #reports-box, #exposure-box { background: rgba(4, 6, 14, .7); }
+#exposure-list li.high { border-left-color: #e07a86; }
+#exposure-list li.moderate { border-left-color: #e4c56a; }
+#exposure-list li.low { border-left-color: #6a7896; }
+.status { background: #24345c; color: #f3efe2; }
+.incoming { background: #2a2414 !important; border-color: #8a7040 !important; color: #f3efe2 !important; }
+#room-members li, #speaking-list li { background: #070b18; }
+.speaking { background: #24345c; color: #e4c56a; }
+.link, .muted { color: #b7c0d4; }
+button.secondary { background: #152038; color: #f3efe2; border-color: #2a3654; }
+.chat-log { background: #070b18; }
+#chat-text { background: #070b18; color: #f3efe2; border: 1px solid #2a3654; }
+.share-stage, .voice-dock { background: transparent; }

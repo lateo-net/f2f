@@ -137,7 +137,7 @@ func loadCachedTemplate(id string) (cachedTemplate, bool) {
 }
 
 // listCachedTemplates returns the uploaded themes kept on this client.
-// light and dark are added later by the appearance list.
+// Shipped appearances are added later by the appearance list.
 func listCachedTemplates() []map[string]string {
 	entries, err := os.ReadDir(cachedTemplateDir())
 	if err != nil {
@@ -426,7 +426,7 @@ func (c *Client) fetchTemplateCatalog(server string) ([]map[string]string, bool)
 }
 
 // refreshActiveTemplate looks for a newer save of the theme currently selected.
-// light and dark do not change on the server. A newer date downloads the
+// Shipped appearances do not change on the server. A newer date downloads the
 // stylesheet; the page reloads only when that stylesheet or the theme id changed.
 // A theme the server no longer lists returns the page to light.
 // The result is false when the server list could not be read, so the caller
@@ -461,7 +461,7 @@ func (c *Client) refreshActiveTemplateForConfig(server string, generation uint64
 	if id == "" {
 		id = "light"
 	}
-	if id == "light" || id == "dark" || !templates.ValidTemplateID(id) {
+	if templates.IsBuiltin(id) || !templates.ValidTemplateID(id) {
 		return true
 	}
 	remote, ok := c.fetchTemplateCatalog(server)
@@ -472,6 +472,16 @@ func (c *Client) refreshActiveTemplateForConfig(server string, generation uint64
 	want := id
 	if keep := replace[id]; keep != "" {
 		want = keep
+	}
+	// An uploaded copy of a shipped name is retargeted to that appearance.
+	// Collapse does not list builtins, so the catalog row is not required.
+	if b, builtin := templates.Lookup(want); builtin {
+		if want != id {
+			dropCachedTemplate(id)
+			c.askTemplateDrops(server, replace)
+		}
+		css := escapeTemplateCSS(b.CSS)
+		return c.adoptActiveTemplateForConfig(want, css, templateStampOf(want, css), server, generation)
 	}
 	var row map[string]string
 	for _, item := range shown {
@@ -550,10 +560,10 @@ func (c *Client) adoptActiveTemplateForConfig(id, css, stamp, server string, gen
 }
 
 // ensureTemplateAvailable reports whether this appearance can be applied now.
-// light and dark are always available. An uploaded theme must already be on
+// Shipped appearances are always available. An uploaded theme must already be on
 // this client, or the server must still answer with its stylesheet.
 func (c *Client) ensureTemplateAvailable(id string) bool {
-	if id == "" || id == "light" || id == "dark" {
+	if id == "" || templates.IsBuiltin(id) {
 		return true
 	}
 	if !templates.ValidTemplateID(id) {
@@ -577,7 +587,7 @@ func (c *Client) ensureTemplateAvailable(id string) bool {
 }
 
 // templateCSS returns the extra stylesheet for the selected appearance.
-// light is the page itself. dark is the built-in skin. An uploaded theme
+// light is the page itself. dark and waste are the built-in skins. An uploaded theme
 // already retrieved is applied from the local copy, so choosing it does not
 // download the stylesheet again. The server is asked only when that copy is
 // missing. The download is then stored. A theme the server says is gone is
@@ -616,7 +626,7 @@ func (c *Client) templateCSS(server, id string) string {
 }
 
 // handleTemplateList returns the appearances the server offers.
-// light and dark are always included. When the server cannot be reached,
+// Shipped appearances are always included. When the server cannot be reached,
 // themes this client already retrieved stay in the list.
 // A second caller waits for the read already running, so a slow host is not
 // asked again for the same list and the same theme reports.
@@ -907,7 +917,7 @@ func (c *Client) handleSetTemplate(w http.ResponseWriter, r *http.Request) {
 	if id == "" {
 		id = "light"
 	}
-	if id != "light" && id != "dark" && !templates.ValidTemplateID(id) {
+	if !templates.IsBuiltin(id) && !templates.ValidTemplateID(id) {
 		http.Error(w, "identifiant invalide", http.StatusBadRequest)
 		return
 	}
@@ -953,6 +963,10 @@ func (c *Client) handleUploadTemplate(w http.ResponseWriter, r *http.Request) {
 	name := templates.CapitalizeName(r.FormValue("name"))
 	if name == "" {
 		name = "Custom"
+	}
+	if templates.ReservedName(name) {
+		http.Error(w, "nom réservé", http.StatusBadRequest)
+		return
 	}
 	// forward to server (server will extract + sanitize)
 	data, err := io.ReadAll(io.LimitReader(file, int64(templates.MaxZipSize)+1))

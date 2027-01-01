@@ -157,7 +157,7 @@ func (s *Server) peerModerates(peerID string) bool {
 }
 
 // themeCatalogHasRoom refuses a new uploaded theme when the catalog is full.
-// A re-upload of an id already stored is allowed. Built-in light and dark
+// A re-upload of an id already stored is allowed. Built-in appearances
 // do not count. The caller has already sanitized the upload.
 func (s *Server) themeCatalogHasRoom(w http.ResponseWriter, id string) bool {
 	if s.store == nil {
@@ -179,7 +179,7 @@ func (s *Server) themeCatalogHasRoom(w http.ResponseWriter, id string) bool {
 	}
 	n := 0
 	for _, row := range list {
-		if row["id"] == "light" || row["id"] == "dark" {
+		if templates.IsBuiltin(row["id"]) {
 			continue
 		}
 		n++
@@ -192,7 +192,7 @@ func (s *Server) themeCatalogHasRoom(w http.ResponseWriter, id string) bool {
 }
 
 // handleTemplateReport stores one member's report of an uploaded theme.
-// light and dark are refused. An unknown id is refused. Nothing is deleted:
+// Shipped appearances are refused. An unknown id is refused. Nothing is deleted:
 // deletion is a separate moderator request, and only after a report exists.
 func (s *Server) handleTemplateReport(w http.ResponseWriter, r *http.Request) {
 	raw, ok := s.readThemeBody(w, r)
@@ -274,7 +274,7 @@ func (s *Server) handleTemplateReports(w http.ResponseWriter, r *http.Request) {
 
 // handleTemplateIgnore drops the reports of one uploaded theme.
 // The theme and its history stay. A moderator may ask again after a new report.
-// light and dark are refused. An unknown id is a missing theme.
+// Shipped appearances are refused. An unknown id is a missing theme.
 func (s *Server) handleTemplateIgnore(w http.ResponseWriter, r *http.Request) {
 	raw, ok := s.readThemeBody(w, r)
 	if !ok {
@@ -307,7 +307,7 @@ func (s *Server) handleTemplateIgnore(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleTemplateRemove deletes one uploaded theme when a moderator asks
-// and that theme has been reported. light, dark, and a theme with no report stay.
+// and that theme has been reported. Shipped appearances and a theme with no report stay.
 func (s *Server) handleTemplateRemove(w http.ResponseWriter, r *http.Request) {
 	raw, ok := s.readThemeBody(w, r)
 	if !ok {

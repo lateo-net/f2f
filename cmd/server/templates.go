@@ -27,8 +27,8 @@ const (
 	// templateWriteBurst covers the five pictures and one archive in a normal
 	// template upload, plus a small retry margin.
 	templateWriteBurst = 8
-	// maxUploadedThemes caps the catalog of uploaded themes. Built-in light and
-	// dark are stored too and do not count against this cap. A re-upload of an
+	// maxUploadedThemes caps the catalog of uploaded themes. Built-in
+	// appearances are stored too and do not count against this cap. A re-upload of an
 	// existing id is still accepted when the catalog is full.
 	maxUploadedThemes = 256
 )
@@ -96,7 +96,7 @@ func (s *Server) handleImageCheck(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// ensureBuiltinTemplates stores light and dark so every server offers them.
+// ensureBuiltinTemplates stores the shipped appearances so every server offers them.
 func (s *Server) ensureBuiltinTemplates() {
 	for _, t := range templates.Builtins() {
 		if err := s.store.SaveTemplate(t.ID, t.Name, "", t.CSS, "f2f", ""); err != nil {
@@ -178,6 +178,10 @@ func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
+		if templates.ReservedName(req.Name) {
+			http.Error(w, "nom réservé", http.StatusBadRequest)
+			return
+		}
 		id := templates.ID(req.Name, cleanHTML)
 		// A signature names the peer who uploaded this page. An unsigned upload
 		// is refused, so a label in author cannot be stored as that user.
@@ -234,8 +238,9 @@ func templateDropID(id string) bool {
 }
 
 // handleTemplateDrop removes older copies of one capitalized theme name.
-// An id is deleted only when a newer row already has that name. light and dark
-// are never part of that set. Each kept row is stored under the capitalized label.
+// An id is deleted only when a newer row already has that name, or when that
+// name is reserved for a shipped appearance. Built-in ids are never part of
+// that set. Each kept row is stored under the capitalized label.
 func (s *Server) handleTemplateDrop(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

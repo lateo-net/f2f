@@ -26,7 +26,7 @@ type templateReportLine struct {
 }
 
 // clipReportedIDs keeps valid uploaded theme ids from the public list.
-// light and dark are not reports. The cap matches the server list.
+// Shipped appearances are not reports. The cap matches the server list.
 func clipReportedIDs(ids []string) []string {
 	out := []string{}
 	seen := map[string]bool{}
@@ -146,7 +146,7 @@ func (c *Client) fetchTemplateReports(server string, themeModerator bool) []temp
 }
 
 // handleTemplateReport forwards a theme report to the server.
-// light and dark are refused here as well as on the server.
+// Shipped appearances are refused here as well as on the server.
 func (c *Client) handleTemplateReport(w http.ResponseWriter, r *http.Request) {
 	c.forwardTemplateAction(w, r, "report")
 }

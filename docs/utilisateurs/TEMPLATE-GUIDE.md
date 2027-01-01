@@ -8,7 +8,7 @@ La langue contrôle les textes. Le template contrôle le CSS. Le choix de l’ut
 
 ## Créer une archive
 
-Des archives d’exemple sont dans `examples/themes/`. **Light** et **Dark** restent les deux apparences incluses.
+Des archives d’exemple sont dans `examples/themes/`. **Light**, **Dark** et **Waste** restent les apparences incluses. Les noms Light, Dark et Waste sont réservés : un envoi sous l’un de ces noms est refusé.
 
 1. Place `style.css`, et si besoin `index.html`, dans un dossier.
 2. Cite les images par leur seul nom de fichier, par exemple `url(fond.jpg)`.
@@ -21,9 +21,9 @@ Le nom d’image commence par une lettre ou un chiffre. L’extension est `.png`
 
 ## Choisir et envoyer
 
-La liste vient du serveur. **light** est l’apparence d’origine. **dark** est un thème sombre inclus. Le client garde une copie des thèmes déjà récupérés. Tant que la révision des thèmes ne change pas, il ne relit pas la liste.
+La liste vient du serveur. **light** est l’apparence d’origine. **dark** est un thème sombre inclus. **waste** est un thème inclus. Le client garde une copie des thèmes déjà récupérés. Tant que la révision des thèmes ne change pas, il ne relit pas la liste.
 
-Le nom est capitalisé mot par mot. Deux dépôts du même nom ne laissent que le plus récent. `light` et `dark` restent. **Historique** montre au plus 25 lignes `add` ou `update` pour un thème envoyé.
+Le nom est capitalisé mot par mot. Deux dépôts du même nom ne laissent que le plus récent. `light`, `dark` et `waste` restent. Un thème déjà envoyé sous le nom Waste est masqué, puis retiré, au profit de l’apparence incluse. **Historique** montre au plus 25 lignes `add` ou `update` pour un thème envoyé.
 
 ## Signaler
 

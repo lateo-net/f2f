@@ -5,18 +5,19 @@ import (
 	"testing"
 )
 
-// TestBuiltinsLeadTheList checks that light and dark are offered first
+// TestBuiltinsLeadTheList checks that light, dark, and waste are offered first
 // and that a server copy of the same id is not repeated.
 func TestBuiltinsLeadTheList(t *testing.T) {
 	list := Merge([]map[string]string{
 		{"id": "dark", "name": "ancien"},
+		{"id": "waste", "name": "ancien"},
 		{"id": "ocean", "name": "ocean"},
 	})
-	if len(list) != 3 || list[0]["id"] != "light" || list[1]["id"] != "dark" || list[2]["id"] != "ocean" {
+	if len(list) != 4 || list[0]["id"] != "light" || list[1]["id"] != "dark" || list[2]["id"] != "waste" || list[3]["id"] != "ocean" {
 		t.Fatalf("list = %#v", list)
 	}
-	if list[1]["name"] != "dark" {
-		t.Fatal("built-in dark must keep its name")
+	if list[1]["name"] != "dark" || list[2]["name"] != "waste" {
+		t.Fatal("built-in names must stay")
 	}
 }
 
@@ -59,5 +60,41 @@ func TestDarkCSSIsAccepted(t *testing.T) {
 	light, ok := Lookup("light")
 	if !ok || light.CSS != "" || light.Name != "light" {
 		t.Fatalf("light = %#v", light)
+	}
+}
+
+// TestWasteCSSIsAccepted checks that the shipped Waste skin inlines its
+// photograph and covers the same page and voice selectors as dark.
+func TestWasteCSSIsAccepted(t *testing.T) {
+	b, ok := Lookup("waste")
+	if !ok {
+		t.Fatal("waste missing")
+	}
+	if _, _, err := Sanitize("", b.CSS); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.CSS) > MaxTemplateSize {
+		t.Fatalf("waste css is %d bytes", len(b.CSS))
+	}
+	if !strings.Contains(b.CSS, `url("data:image/jpeg;base64,`) || strings.Contains(b.CSS, "url(waste.jpeg)") {
+		t.Fatal("waste theme should inline its photograph")
+	}
+	if !strings.Contains(b.CSS, "--bot-switch-active: #dcc9a8") {
+		t.Fatal("waste theme should keep its accent")
+	}
+	if !strings.Contains(b.CSS, ".incoming { background: #242018 !important;") || !strings.Contains(b.CSS, "#room-members li, #speaking-list li { background: #121614; }") {
+		t.Fatal("waste theme should recolor the voice page")
+	}
+	if !strings.Contains(b.CSS, ".share-stage, .voice-dock { background: transparent; }") {
+		t.Fatal("waste theme should leave the voice stage transparent")
+	}
+	if !strings.Contains(b.CSS, "#notice:not([hidden])") || !strings.Contains(b.CSS, ".sync-dot.wait") {
+		t.Fatal("waste theme should keep notices and status dots readable")
+	}
+	if ValidTemplateID("waste") || ValidTemplateID("light") || ValidTemplateID("dark") {
+		t.Fatal("built-in ids are not uploads")
+	}
+	if !ReservedName("WASTE") || !ReservedName("Light") || ReservedName("Army") {
+		t.Fatal("shipped names should be reserved")
 	}
 }

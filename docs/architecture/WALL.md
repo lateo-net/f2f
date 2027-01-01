@@ -28,6 +28,6 @@ Au niveau `warn`, un refus du modèle renvoie aussi un ticket. `POST /v1/wall/bo
 
 ## Thèmes et webhooks
 
-Un thème envoyé est global. Le dépôt exige une signature. Le catalogue garde au plus 256 thèmes. Seul un pair de `theme_moderators` peut ignorer ou retirer un thème déjà signalé.
+Un thème envoyé est global. Le dépôt exige une signature. Les noms Light, Dark et Waste sont réservés aux apparences incluses. Le catalogue garde au plus 256 thèmes. Seul un pair de `theme_moderators` peut ignorer ou retirer un thème déjà signalé.
 
 Le webhook de forge est décrit dans [Webhooks](../moderateurs/WEBHOOKS.md). Le texte d’un avis en attente reste lisible par le serveur jusqu’à sa publication sur le mur.

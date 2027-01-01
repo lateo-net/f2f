@@ -1,7 +1,27 @@
 package templates
 
+import (
+	_ "embed"
+	"encoding/base64"
+	"strings"
+)
+
+//go:embed waste.css
+var wasteCSSFile string
+
+//go:embed waste.jpeg
+var wasteJPEG []byte
+
+// wasteCSS is the shipped Waste stylesheet. The photograph is inlined as a
+// data URL because the sanitizer refuses a file name or a remote address.
+var wasteCSS string
+
+func init() {
+	wasteCSS = strings.ReplaceAll(wasteCSSFile, "url(waste.jpeg)", `url("data:image/jpeg;base64,`+base64.StdEncoding.EncodeToString(wasteJPEG)+`")`)
+}
+
 // Builtin is an appearance shipped with f2f.
-// light is the page as written in the client. dark only adds a stylesheet
+// light is the page as written in the client. dark and waste add a stylesheet
 // on top of that page.
 type Builtin struct {
 	ID   string
@@ -9,12 +29,13 @@ type Builtin struct {
 	CSS  string
 }
 
-// Builtins returns light, then dark. light has no extra CSS: it is the
-// client's own stylesheet. dark overrides the same colors.
+// Builtins returns light, then dark, then waste. light has no extra CSS: it is the
+// client's own stylesheet. dark and waste override the same colors.
 func Builtins() []Builtin {
 	return []Builtin{
 		{ID: "light", Name: "light"},
 		{ID: "dark", Name: "dark", CSS: darkCSS},
+		{ID: "waste", Name: "waste", CSS: wasteCSS},
 	}
 }
 
@@ -28,10 +49,36 @@ func Lookup(id string) (Builtin, bool) {
 	return Builtin{}, false
 }
 
+// IsBuiltin reports whether id is a shipped appearance.
+func IsBuiltin(id string) bool {
+	_, ok := Lookup(id)
+	return ok
+}
+
+// BuiltinIDForName returns the shipped id whose capitalized name matches name.
+func BuiltinIDForName(name string) (string, bool) {
+	label := CapitalizeName(name)
+	if label == "" {
+		return "", false
+	}
+	for _, b := range Builtins() {
+		if CapitalizeName(b.Name) == label {
+			return b.ID, true
+		}
+	}
+	return "", false
+}
+
+// ReservedName reports whether name is already used by a shipped appearance.
+func ReservedName(name string) bool {
+	_, ok := BuiltinIDForName(name)
+	return ok
+}
+
 // Merge puts the built-in appearances first, then the other templates
 // from the server, without duplicating an id.
 func Merge(remote []map[string]string) []map[string]string {
-	out := make([]map[string]string, 0, len(remote)+2)
+	out := make([]map[string]string, 0, len(remote)+len(Builtins()))
 	seen := map[string]bool{}
 	for _, b := range Builtins() {
 		out = append(out, map[string]string{

@@ -34,11 +34,13 @@ go run ./cmd/client -daemon
 
 Le cœur fonctionnel (présence, chat, mur, fichiers, modération, blocklist, i18n) est considéré **prêt pour un premier déploiement en laboratoire**.
 
-La fonctionnalité **backup distribué** est **expérimentale** : elle permet de déclarer des offres et des demandes, mais ne réplique pas encore les données.
+L’intégration d’un **endpoint compatible Ollama** (bot, local ou distant) est encore considérée **expérimentale**. Elle est et restera optionnelle.
 
-La **mise à jour** des clients suit la politique de l’administrateur du serveur. Les cases de vérification et d’installation automatiques restent décochées par défaut, sauf si l’administrateur les fixe.
+La **mise à jour** des clients suit la politique de l’administrateur du serveur. Les cases de vérification et d’installation automatiques restent décochées par défaut, sauf si l’administrateur les fixe. La mécanique reste **expérimentale** à ce stade.
 
-L’intégration d’un **endpoint compatible Ollama** (bot, local ou distant) est **expérimentale** et optionnelle. Les templates d’interface sont optionnels.
+Le **vocal** est **expérimental**.
+
+La fonctionnalité **backup distribué** n’est pas encore disponible : la déclaration des offres et des demandes est implémentée, mais pas la réplication des données.
 
 Avant un usage en production réelle :
 

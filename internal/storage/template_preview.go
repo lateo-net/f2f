@@ -6,7 +6,7 @@ import (
 )
 
 // templatePreviewsSchema is migration 10. One row is the small picture of one theme.
-// The stylesheet stays in templates. light and dark are not given a preview.
+// The stylesheet stays in templates. Shipped appearances are not given a preview.
 const templatePreviewsSchema = `
 CREATE TABLE IF NOT EXISTS template_previews (
 	template_id TEXT PRIMARY KEY,
@@ -110,7 +110,7 @@ func (s *Store) DeleteTemplatePreview(id string) error {
 }
 
 // TemplatesMissingPreview lists uploaded themes that have no swatch yet.
-// light and dark are skipped. limit caps one pass so a sweep cannot decode
+// Shipped appearances are skipped. limit caps one pass so a sweep cannot decode
 // every stylesheet without a bound.
 func (s *Store) TemplatesMissingPreview(limit int) ([]string, error) {
 	if limit < 1 {
@@ -118,7 +118,7 @@ func (s *Store) TemplatesMissingPreview(limit int) ([]string, error) {
 	}
 	rows, err := s.db.Query(`SELECT t.id FROM templates t
 		LEFT JOIN template_previews p ON p.template_id = t.id
-		WHERE t.id NOT IN ('light', 'dark') AND p.template_id IS NULL
+		WHERE t.id NOT IN (`+builtinTemplateSQL()+`) AND p.template_id IS NULL
 		ORDER BY t.created_at
 		LIMIT ?`, limit)
 	if err != nil {
