@@ -16,6 +16,39 @@ Le serveur publie seulement la politique. Il ne sert pas les binaires.
 
 `GET /v1/info` publie cette politique. Le client garde la dernière politique valide si le serveur ne répond plus, pour la même adresse.
 
+## Source personnalisée
+
+Une source `custom` lit un serveur de fichiers, sans forge. Recopie ces deux clés dans le JSON du serveur. Le même fragment est dans `examples/self-hosted/f2f-updates-custom.json`.
+
+```json
+{
+  "client_updates": {
+    "enabled": true,
+    "source": "custom",
+    "forge": "",
+    "url": "https://192.168.1.8/f2f",
+    "allow_http": false
+  },
+  "server_updates": {
+    "enabled": true,
+    "source": "custom",
+    "channel": "stable",
+    "forge": "",
+    "url": "https://192.168.1.8/f2f",
+    "allow_http": false
+  }
+}
+```
+
+Prérequis :
+
+- `forge` reste vide. Le canal `dev` est réservé à `forge`. Pour les clients, `stable` et `unstable` restent disponibles.
+- L’adresse est `https`, ou `http` avec `"allow_http": true`. Elle n’a ni identifiant, ni requête, ni fragment, et tient en 300 caractères.
+- L’hôte est une adresse privée, locale, ou sur un préfixe de la machine qui télécharge. Un nom doit résoudre uniquement vers de telles adresses. Une redirection suit la même règle.
+- Les clients et le serveur doivent joindre cette adresse. Le serveur de communauté ne sert pas ces fichiers.
+- Le serveur de fichiers publie `{url}/stable/` et `{url}/unstable/`. Chaque dossier contient `manifest.json`, `manifest.json.sig`, et les binaires nommés dans le manifeste, à côté du manifeste.
+- Le manifeste est celui d’une release signée. La clé publique est dans le client et le serveur. La signature, l’empreinte, et un numéro `seq` plus récent que le dernier accepté restent exigés. Un binaire peut atteindre 64 Mio.
+
 ## Serveur
 
 La politique `server_updates` est locale. Elle n’est pas publiée par `GET /v1/info`. Le canal par défaut est `stable`. `dev` est refusé. Il n’y a pas d’installation automatique.

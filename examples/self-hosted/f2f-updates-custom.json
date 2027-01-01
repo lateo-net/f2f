@@ -1,0 +1,17 @@
+{
+  "client_updates": {
+    "enabled": true,
+    "source": "custom",
+    "forge": "",
+    "url": "https://192.168.1.8/f2f",
+    "allow_http": false
+  },
+  "server_updates": {
+    "enabled": true,
+    "source": "custom",
+    "channel": "stable",
+    "forge": "",
+    "url": "https://192.168.1.8/f2f",
+    "allow_http": false
+  }
+}
