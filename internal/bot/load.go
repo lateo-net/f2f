@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -32,6 +33,7 @@ func (c *Connector) Load() error {
 	if options := c.requestOptions(nil); len(options) > 0 {
 		body["options"] = options
 	}
+	c.applyKeepAlive(body)
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("encode ollama load: %w", err)
@@ -149,6 +151,85 @@ func (c *Connector) LoadDecision() error {
 		return fmt.Errorf("decision load failed")
 	}
 	c.noteOK()
+	return nil
+}
+
+// applyKeepAlive asks Ollama to keep this model for the connector delay.
+// An empty delay leaves the endpoint default, which unloads an idle model sooner.
+func (c *Connector) applyKeepAlive(body map[string]any) {
+	if c == nil || body == nil || strings.TrimSpace(c.KeepAlive) == "" {
+		return
+	}
+	body["keep_alive"] = c.KeepAlive
+}
+
+// Unload asks Ollama to drop this model now. A model that cannot use
+// /api/generate is released on /api/chat instead. The reply is discarded.
+func (c *Connector) Unload() error {
+	if !c.Enabled() {
+		return fmt.Errorf("ollama disabled")
+	}
+	err := c.unloadGenerate()
+	if errors.Is(err, ErrGenerateUnsupported) {
+		return c.unloadChat()
+	}
+	return err
+}
+
+// unloadGenerate releases the model with the documented empty generate request.
+func (c *Connector) unloadGenerate() error {
+	return c.unloadAt("/api/generate", map[string]any{
+		"model":      c.Model,
+		"prompt":     "",
+		"stream":     false,
+		"keep_alive": 0,
+	})
+}
+
+// unloadChat releases a model that does not answer /api/generate.
+func (c *Connector) unloadChat() error {
+	return c.unloadAt("/api/chat", map[string]any{
+		"model":      c.Model,
+		"messages":   []any{},
+		"stream":     false,
+		"keep_alive": 0,
+	})
+}
+
+// unloadAt posts one unload request and treats a completed empty reply as success.
+func (c *Connector) unloadAt(path string, body map[string]any) error {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return fmt.Errorf("encode ollama unload: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 32*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL+path, bytes.NewReader(raw))
+	if err != nil {
+		return fmt.Errorf("build ollama unload: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := httpClient(32 * time.Second).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxOllamaResponse+1))
+	if err != nil {
+		return fmt.Errorf("read ollama unload: %w", err)
+	}
+	if len(respBody) > maxOllamaResponse {
+		return fmt.Errorf("ollama unload response too large")
+	}
+	if resp.StatusCode != http.StatusOK {
+		if generateUnsupported(respBody) {
+			return ErrGenerateUnsupported
+		}
+		return fmt.Errorf("ollama unload status %d", resp.StatusCode)
+	}
+	if generateUnsupported(respBody) {
+		return ErrGenerateUnsupported
+	}
 	return nil
 }
 

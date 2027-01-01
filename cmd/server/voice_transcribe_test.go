@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -131,6 +132,179 @@ func TestVoiceTranscribeReturnsModelText(t *testing.T) {
 	if unsigned.Code != http.StatusUnauthorized {
 		t.Fatalf("unsigned: %d %s", unsigned.Code, unsigned.Body.String())
 	}
+}
+
+// TestVoiceTranscribeLoadAsksTheSpeechModel checks that a present member can
+// ask the server to load the audio model, and that an unsigned request cannot.
+func TestVoiceTranscribeLoadAsksTheSpeechModel(t *testing.T) {
+	var loaded string
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ps" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"models": []any{}})
+			return
+		}
+		if r.URL.Path != "/api/generate" {
+			http.NotFound(w, r)
+			return
+		}
+		var req struct {
+			Model     string `json:"model"`
+			Prompt    string `json:"prompt"`
+			KeepAlive string `json:"keep_alive"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("json: %v", err)
+			return
+		}
+		if req.Prompt != "" {
+			t.Errorf("load prompt %q", req.Prompt)
+		}
+		if req.KeepAlive != voiceTranscribeKeepAlive {
+			t.Errorf("keep_alive %q", req.KeepAlive)
+		}
+		loaded = req.Model
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model":       req.Model,
+			"response":    "",
+			"done":        true,
+			"done_reason": "load",
+		})
+	}))
+	defer ollama.Close()
+
+	s, cid := wallChainFixture(t)
+	s.setTranscribeModel(ollama.URL, "lfm3-audio")
+	id, err := protocol.NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	announcePresence(t, s, cid, id)
+
+	rec := postVoiceTranscribeLoad(t, s, cid, id, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("load: %d %s", rec.Code, rec.Body.String())
+	}
+	if loaded != "lfm3-audio" {
+		t.Fatalf("loaded %q", loaded)
+	}
+
+	unsigned := postVoiceTranscribeLoad(t, s, cid, id, false)
+	if unsigned.Code != http.StatusUnauthorized {
+		t.Fatalf("unsigned: %d %s", unsigned.Code, unsigned.Body.String())
+	}
+}
+
+// TestVoiceTranscribeReleaseUnloadsAfterTheCall checks that the audio model is
+// released eight minutes after the member reports the end of the call.
+func TestVoiceTranscribeReleaseUnloadsAfterTheCall(t *testing.T) {
+	prev := voiceTranscribeUnloadDelay
+	voiceTranscribeUnloadDelay = 20 * time.Millisecond
+	t.Cleanup(func() { voiceTranscribeUnloadDelay = prev })
+
+	var mu sync.Mutex
+	var unloaded bool
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/generate" {
+			http.NotFound(w, r)
+			return
+		}
+		var req struct {
+			KeepAlive any `json:"keep_alive"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("json: %v", err)
+			return
+		}
+		if req.KeepAlive == float64(0) {
+			mu.Lock()
+			unloaded = true
+			mu.Unlock()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model":       "lfm3-audio",
+			"response":    "",
+			"done":        true,
+			"done_reason": "unload",
+		})
+	}))
+	defer ollama.Close()
+
+	s, cid := wallChainFixture(t)
+	s.setTranscribeModel(ollama.URL, "lfm3-audio")
+	id, err := protocol.NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	announcePresence(t, s, cid, id)
+	if rec := postVoiceTranscribeLoad(t, s, cid, id, true); rec.Code != http.StatusOK {
+		t.Fatalf("load: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := postVoiceTranscribeRelease(t, s, cid, id, true); rec.Code != http.StatusOK {
+		t.Fatalf("release: %d %s", rec.Code, rec.Body.String())
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		done := unloaded
+		mu.Unlock()
+		if done {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("audio model was not unloaded")
+}
+
+// postVoiceTranscribeRelease sends one signed or unsigned end-of-call notice.
+func postVoiceTranscribeRelease(t *testing.T, s *Server, cid string, id *protocol.PeerIdentity, signed bool) *httptest.ResponseRecorder {
+	t.Helper()
+	ts := time.Now().Unix()
+	payload := voiceTranscribeReleasePayload()
+	sig := id.Sign(cid, id.ID, ts, []byte(payload))
+	if !signed {
+		sig = id.Sign(cid, id.ID, ts, []byte("voice-transcribe-release-other"))
+	}
+	body, err := json.Marshal(map[string]any{
+		"community_id": cid,
+		"from":         id.ID,
+		"timestamp":    ts,
+		"public_key":   base64.StdEncoding.EncodeToString(id.PublicKey),
+		"signature":    base64.StdEncoding.EncodeToString(sig),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/voice/transcribe/release", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.handleVoiceTranscribeRelease(rec, req)
+	return rec
+}
+
+// postVoiceTranscribeLoad sends one signed or unsigned audio-model load.
+func postVoiceTranscribeLoad(t *testing.T, s *Server, cid string, id *protocol.PeerIdentity, signed bool) *httptest.ResponseRecorder {
+	t.Helper()
+	ts := time.Now().Unix()
+	payload := voiceTranscribeLoadPayload()
+	sig := id.Sign(cid, id.ID, ts, []byte(payload))
+	if !signed {
+		sig = id.Sign(cid, id.ID, ts, []byte("voice-transcribe-load-other"))
+	}
+	body, err := json.Marshal(map[string]any{
+		"community_id": cid,
+		"from":         id.ID,
+		"timestamp":    ts,
+		"public_key":   base64.StdEncoding.EncodeToString(id.PublicKey),
+		"signature":    base64.StdEncoding.EncodeToString(sig),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/voice/transcribe/load", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.handleVoiceTranscribeLoad(rec, req)
+	return rec
 }
 
 // TestServerInfoHidesTranscribeModel checks that /v1/info only says whether

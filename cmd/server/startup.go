@@ -296,6 +296,7 @@ func main() {
 	if s.ollamaTranscribe != nil && s.ollamaTranscribe.Enabled() {
 		s.ollamaTranscribe.Healthy()
 		go s.watchOllamaConnector(s.ollamaTranscribe, nil)
+		go s.watchTranscribeUnload(nil)
 	}
 	go s.preloadOllamaModels()
 	s.reportIndexPressure(false)
@@ -322,6 +323,8 @@ func main() {
 	mux.HandleFunc("/v1/voice/signal", s.handleVoiceSignal)
 	mux.HandleFunc("/v1/voice/room", s.handleVoiceRoom)
 	mux.HandleFunc("/v1/voice/transcribe", s.handleVoiceTranscribe)
+	mux.HandleFunc("/v1/voice/transcribe/load", s.handleVoiceTranscribeLoad)
+	mux.HandleFunc("/v1/voice/transcribe/release", s.handleVoiceTranscribeRelease)
 	mux.HandleFunc("/v1/bot", s.handleBot)
 	mux.HandleFunc("/v1/mod", s.handleMod)
 	mux.HandleFunc("/v1/role", s.handleRole)

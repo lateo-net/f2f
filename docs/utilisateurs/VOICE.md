@@ -24,7 +24,7 @@ L’indicateur de parole est calculé dans ton navigateur, à partir de l’audi
 
 La transcription est désactivée tant que l’administrateur n’a pas choisi un modèle audio, ou tant que `allow_transcribe` vaut `false`. `GET /v1/info` indique seulement si elle est proposée.
 
-Quand elle est proposée, la page enregistre l’appel dans le navigateur dès que l’appel est actif, jusqu’à 7200 secondes. Cet enregistrement mélange ton microphone et l’audio des autres participants. Il reste dans le navigateur. Rien n’est envoyé tant que tu ne cliques pas sur **Télécharger la transcription**, après avoir raccroché ou quitté l’appel. Les autres participants ne reçoivent pas d’avis de cet enregistrement.
+Quand elle est proposée, la page affiche la case **Enregistrer cet appel pour une transcription**. Tant que la case est décochée, aucun enregistrement n’est gardé. Dès que tu la coches, le client demande au serveur de charger le modèle audio. L’enregistrement commence alors si un appel est actif, et dure au plus 7200 secondes. Quand l’appel se termine, le client le signale au serveur. Le modèle audio reste chargé 8 minutes, le temps de demander la transcription, puis il est déchargé. Si la fin d’appel n’est pas signalée, ce déchargement a lieu au bout de 2 heures. Il mélange ton microphone et l’audio des autres participants. Il reste dans le navigateur. Rien n’est envoyé tant que tu ne cliques pas sur **Télécharger la transcription**, après avoir raccroché ou quitté l’appel. Les autres participants ne reçoivent pas d’avis de cet enregistrement.
 
 Le fichier envoyé est un WAV d’au plus 256 Mio et 7200 secondes. Le client local le signe, puis le transmet au serveur. Le serveur le remet au service de transcription et te renvoie le texte, que la page enregistre dans un fichier. Le serveur ne conserve ni l’enregistrement ni le texte. Son journal note l’identifiant du membre, la communauté et la taille de l’envoi.
 
@@ -68,7 +68,7 @@ Le défaut est `hybrid`. Un salon compte au plus 8 membres.
 
 ## Interface locale
 
-La page `/voice` et les routes locales `/voice/config`, `/voice/signals`, `/voice/room` et `/voice/transcribe` exigent le jeton de l’interface. Le HTML de la page ne contient ni le secret de communauté, ni la clé privée, ni les identifiants TURN. Ces identifiants restent dans la configuration locale et ne sont remis au navigateur que par `/voice/config`.
+La page `/voice` et les routes locales `/voice/config`, `/voice/signals`, `/voice/room`, `/voice/transcribe-load`, `/voice/transcribe-release` et `/voice/transcribe` exigent le jeton de l’interface. Le HTML de la page ne contient ni le secret de communauté, ni la clé privée, ni les identifiants TURN. Ces identifiants restent dans la configuration locale et ne sont remis au navigateur que par `/voice/config`.
 
 ## Modération et limites
 

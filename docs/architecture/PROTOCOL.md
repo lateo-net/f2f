@@ -25,6 +25,8 @@ Après 8 échecs de signature, l’adresse est verrouillée progressivement, de 
 | POST/GET | `/v1/voice/signal` | Signalisation vocale chiffrée et interrogation de sa file |
 | GET/POST | `/v1/voice/room` | Roster vocal optionnel selon `voice_room_metadata` |
 | POST | `/v1/voice/transcribe` | Transcription d’un enregistrement WAV envoyé volontairement en fin de session |
+| POST | `/v1/voice/transcribe/load` | Chargement du modèle audio, demandé quand un membre coche la case de transcription |
+| POST | `/v1/voice/transcribe/release` | Fin d’appel signalée par ce membre ; le modèle audio est déchargé 8 minutes plus tard s’il n’est plus retenu |
 | POST | `/v1/relay` | Relais des messages quand le P2P échoue |
 | POST | `/v1/mod` | Silence, kick, ban et unban (créateur uniquement) |
 | POST | `/v1/community/leave` | Départ d’un membre |

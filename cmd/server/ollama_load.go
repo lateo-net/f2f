@@ -60,17 +60,19 @@ func (s *Server) applyOllamaContexts(cfg Config) {
 	}
 }
 
-// preloadOllamaModels loads the models whose window f2f must control, one at a time.
-// The HTTP server is already listening: a large expert load must not delay startup.
-// A model whose window is left to the endpoint is not preloaded, so a daemon
-// default sized for one large model does not pull the others in at that size.
-// The decision model is loaded when configured: its own parameter already caps
-// the window, and the System One route cannot send num_ctx.
+// preloadOllamaModels loads the standard model, then the other models that
+// must be resident, one at a time. The HTTP server is already listening: a
+// large load must not delay startup. The standard model is loaded even when
+// its window is left to the endpoint, so the first chat or moderation call
+// does not wait for that load. The expert model stays unloaded until a member
+// asks for that profile: the first expert generation loads it, including when
+// its window is left to the endpoint. The audio model stays unloaded until a
+// participant checks the transcription box on the voice page. The decision
+// model is loaded when configured: its own parameter already caps the window,
+// and the System One route cannot send num_ctx.
 func (s *Server) preloadOllamaModels() {
-	s.preloadOne("standard", s.ollama, s.ollama != nil && s.ollama.NumCtx > 0, false)
+	s.preloadOne("standard", s.ollama, s.ollama != nil && s.ollama.Enabled(), false)
 	s.preloadOne("decision", s.ollamaDecision, s.ollamaDecision != nil && s.ollamaDecision.Enabled(), true)
-	s.preloadOne("audio", s.ollamaTranscribe, s.ollamaTranscribe != nil && s.ollamaTranscribe.NumCtx > 0, false)
-	s.preloadOne("expert", s.ollamaExpert, s.ollamaExpert != nil && s.ollamaExpert.NumCtx > 0, false)
 }
 
 // preloadOne loads one connector and logs the result. A failure stays local to that model.

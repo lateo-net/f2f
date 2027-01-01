@@ -63,12 +63,13 @@ const MinNumCtx = 256
 
 // Connector talks to an optional Ollama instance.
 type Connector struct {
-	URL      string
-	Model    string
-	NumCtx   int // 0 leaves the window to Ollama; a positive value is sent on every native call
-	failures atomic.Int64
-	lastErr  atomic.Value // string
-	up       atomic.Bool  // true only after a successful probe or generation
+	URL       string
+	Model     string
+	NumCtx    int    // 0 leaves the window to Ollama; a positive value is sent on every native call
+	KeepAlive string // empty leaves Ollama's own unload delay; the audio model sets this
+	failures  atomic.Int64
+	lastErr   atomic.Value // string
+	up        atomic.Bool  // true only after a successful probe or generation
 }
 
 // Generation is one completed model reply and the token counts Ollama reported.
@@ -266,6 +267,7 @@ func (c *Connector) generate(prompt string, options map[string]any, timeout time
 	if options = c.requestOptions(options); len(options) > 0 {
 		body["options"] = options
 	}
+	c.applyKeepAlive(body)
 	b, err := json.Marshal(body)
 	if err != nil {
 		return Generation{}, fmt.Errorf("encode ollama request: %w", err)
@@ -370,6 +372,7 @@ func (c *Connector) generateStream(parent context.Context, prompt string, option
 	if options = c.requestOptions(options); len(options) > 0 {
 		payload["options"] = options
 	}
+	c.applyKeepAlive(payload)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return Generation{}, fmt.Errorf("encode ollama request: %w", err)

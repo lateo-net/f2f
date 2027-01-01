@@ -14,6 +14,13 @@ let chatSignature = '';
 let iceServers = [];
 let metadata = 'hybrid';
 let voiceTranscribe = false;
+let transcriptWanted = false;
+let transcriptLoadSent = false;
+let transcriptHeld = false;
+let transcriptCallSeen = false;
+let transcriptLoadAt = 0;
+let transcriptEpoch = 0;
+const transcriptRefreshMs = 8 * 60 * 1000;
 let recordDest = null;
 let recordMixer = null;
 let mediaRecorder = null;
@@ -821,12 +828,21 @@ function announceRoomMembers() {
 }
 async function selectCommunity() {
   const generation = ++selection;
+  const previous = currentCommunity;
+  const held = transcriptHeld;
   currentCommunity = $('community').value || '';
+  transcriptLoadSent = false;
+  transcriptHeld = false;
+  transcriptCallSeen = false;
   cursor = 0;
   resetCalls(true);
   roomMembers = [];
   populatePeers();
   renderAll();
+  if (held && previous) {
+    postJSON('/voice/transcribe-release', {community_id: previous}).catch(function () {});
+  }
+  requestTranscriptLoad();
   if (!currentCommunity) {
     setStatus(text('voice_no_community'));
     return;
@@ -1059,7 +1075,7 @@ function ensureRecordGraph() {
 }
 // connectRecordingStream adds one call stream to the session recording.
 function connectRecordingStream(stream) {
-  if (!voiceTranscribe || !stream || !ensureRecordGraph()) return;
+  if (!voiceTranscribe || !transcriptWanted || !stream || !ensureRecordGraph()) return;
   try {
     const source = audioContext.createMediaStreamSource(stream);
     source.connect(recordMixer);
@@ -1068,12 +1084,69 @@ function connectRecordingStream(stream) {
 // syncRecording starts a local recording while a call is active and keeps it
 // in the browser when the call ends. Nothing is uploaded until the user asks.
 function syncRecording() {
-  if (!voiceTranscribe) return;
+  if (!voiceTranscribe || !transcriptWanted) {
+    stopRecording();
+    transcriptCallSeen = false;
+    requestTranscriptRelease();
+    return;
+  }
   if (callIsActive()) {
+    transcriptCallSeen = true;
+    requestTranscriptLoad();
     startRecording();
     return;
   }
   stopRecording();
+  // A checked box before the call keeps the model loaded. The release waits
+  // until a call that actually started has ended.
+  if (transcriptCallSeen) {
+    transcriptCallSeen = false;
+    requestTranscriptRelease();
+  }
+}
+// requestTranscriptLoad asks the local client to load the speech model.
+// Recording does not wait for that load. A later transcription can still load it.
+// While the call stays active, the same request is repeated every eight minutes
+// so the server hold does not expire before the call ends.
+function requestTranscriptLoad() {
+  if (!voiceTranscribe || !transcriptWanted || !currentCommunity) return;
+  if (transcriptLoadSent && Date.now() - transcriptLoadAt < transcriptRefreshMs) return;
+  transcriptLoadSent = true;
+  transcriptLoadAt = Date.now();
+  const epoch = ++transcriptEpoch;
+  postJSON('/voice/transcribe-load', {community_id: currentCommunity}).then(function () {
+    if (epoch !== transcriptEpoch) return;
+    transcriptHeld = true;
+  }).catch(function () {
+    if (epoch === transcriptEpoch) transcriptLoadSent = false;
+  });
+}
+// requestTranscriptRelease tells the server that this call no longer needs the
+// audio model. The server unloads it eight minutes later if no other call holds it.
+function requestTranscriptRelease() {
+  if ((!transcriptHeld && !transcriptLoadSent) || !currentCommunity) return;
+  transcriptEpoch++;
+  transcriptHeld = false;
+  transcriptLoadSent = false;
+  postJSON('/voice/transcribe-release', {community_id: currentCommunity}).catch(function () {});
+}
+// setTranscriptWanted follows the voice-page checkbox. Checking it starts the
+// local recording when a call is active and asks the server to load the model.
+function setTranscriptWanted(wanted) {
+  transcriptWanted = !!wanted;
+  if (!transcriptWanted) {
+    transcriptLoadSent = false;
+    stopRecording();
+    recordedBlob = null;
+    recordChunks = [];
+    recordBytes = 0;
+    transcriptCallSeen = false;
+    requestTranscriptRelease();
+  } else {
+    requestTranscriptLoad();
+  }
+  syncRecording();
+  renderTranscript();
 }
 // startRecording begins one MediaRecorder for the mixed call audio.
 function startRecording() {
@@ -1100,7 +1173,7 @@ function startRecording() {
     recordChunks.push(event.data);
   };
   recorder.onstop = function () {
-    if (recordChunks.length) recordedBlob = new Blob(recordChunks, {type: recorder.mimeType || 'audio/webm'});
+    if (transcriptWanted && recordChunks.length) recordedBlob = new Blob(recordChunks, {type: recorder.mimeType || 'audio/webm'});
     mediaRecorder = null;
     renderTranscript();
   };
@@ -1124,8 +1197,7 @@ function renderTranscript() {
   const button = $('download-transcript');
   const status = $('transcript-status');
   if (!panel || !button || !status) return;
-  const ready = voiceTranscribe && (!!recordedBlob || !!mediaRecorder || transcriptBusy);
-  panel.hidden = !ready;
+  panel.hidden = !voiceTranscribe;
   button.hidden = !recordedBlob || !!mediaRecorder || transcriptBusy;
   if (transcriptBusy) status.textContent = text('voice_transcript_working');
   else if (mediaRecorder) status.textContent = text('voice_transcript_recording');
@@ -1244,6 +1316,9 @@ async function initVoicePage() {
   $('mute-pm').addEventListener('click', function () { toggleMute('pm'); });
   $('mute-room').addEventListener('click', function () { toggleMute('room'); });
   $('download-transcript').addEventListener('click', downloadTranscript);
+  $('transcript-enable').addEventListener('change', function () {
+    setTranscriptWanted(this.checked);
+  });
   try {
     await Promise.all([loadState(), loadConfig()]);
     await selectCommunity();

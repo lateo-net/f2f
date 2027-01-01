@@ -232,6 +232,7 @@ ul { padding-left: 0; list-style: none; }
       </div>
       <div class="float-body">
         <p class="help" data-t="voice_transcript_help"></p>
+        <label><input type="checkbox" id="transcript-enable"> <span data-t="voice_transcript_enable"></span></label>
         <p id="transcript-status" class="meta"></p>
         <button type="button" id="download-transcript" class="action-button action-primary" data-t="voice_transcript_download" hidden></button>
       </div>

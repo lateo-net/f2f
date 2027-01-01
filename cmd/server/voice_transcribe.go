@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"mime"
@@ -38,6 +39,18 @@ const (
 	voiceTranscribeConcurrency = 2
 	// voiceTranscribeGapSeconds is the minimum delay between two requests from one member.
 	voiceTranscribeGapSeconds = 64
+	// voiceTranscribeLoadGapSeconds limits how often one member may ask to load the audio model.
+	voiceTranscribeLoadGapSeconds = 8
+	// maxVoiceTranscribeLoadBody bounds the signed load request.
+	maxVoiceTranscribeLoadBody int64 = 2048
+	// voiceTranscribeLoadWriteTimeout covers one audio-model load. The ordinary
+	// server write timeout is shorter than that load.
+	voiceTranscribeLoadWriteTimeout = 512 * time.Second
+	// voiceTranscribeKeepAlive keeps the audio model resident for the longest
+	// planned call. Ollama would otherwise unload an idle model after a few minutes.
+	voiceTranscribeKeepAlive = "2h"
+	// voiceTranscribeHoldMax drops a hold whose client never reported the end of the call.
+	voiceTranscribeHoldMax = 2 * time.Hour
 	// maxVoiceTranscriptBytes bounds the text returned to the participant.
 	maxVoiceTranscriptBytes = 1 << 20
 )
@@ -54,6 +67,7 @@ func (s *Server) setTranscribeModel(url, model string) {
 		return
 	}
 	s.ollamaTranscribe = bot.New(url, model)
+	s.ollamaTranscribe.KeepAlive = voiceTranscribeKeepAlive
 }
 
 // setDecisionModel prepares the decision connector when both the endpoint and
@@ -79,6 +93,268 @@ func (s *Server) voiceTranscribeEnabled() bool {
 // The digest covers the WAV bytes, so a changed file fails the signature.
 func voiceTranscribePayload(sum, language string) string {
 	return "voice-transcribe|" + sum + "|" + language
+}
+
+// voiceTranscribeLoadPayload is the signed text for one audio-model load.
+func voiceTranscribeLoadPayload() string {
+	return "voice-transcribe-load"
+}
+
+// voiceTranscribeReleasePayload is the signed text for the end of one call.
+func voiceTranscribeReleasePayload() string {
+	return "voice-transcribe-release"
+}
+
+// voiceTranscribeUnloadDelay is how long the audio model stays loaded after
+// the last participant reports that the call has ended.
+var voiceTranscribeUnloadDelay = 8 * time.Minute
+
+// voiceTranscribeWatchInterval is how often a hold older than the call cap is dropped.
+var voiceTranscribeWatchInterval = time.Minute
+
+// voiceTranscribeLoadRequest asks the server to load the speech model.
+type voiceTranscribeLoadRequest struct {
+	CommunityID string `json:"community_id"`
+	From        string `json:"from"`
+	Timestamp   int64  `json:"timestamp"`
+	Signature   string `json:"signature"`
+	PublicKey   string `json:"public_key"`
+}
+
+// handleVoiceTranscribeLoad loads the speech model after a present member
+// checks the transcription box. The recording itself is not part of this call.
+func (s *Server) handleVoiceTranscribeLoad(w http.ResponseWriter, r *http.Request) {
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Now().Add(voiceTranscribeLoadWriteTimeout))
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.voiceTranscribeEnabled() {
+		http.Error(w, "voice transcription unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !s.allowNamed(&s.transcribeLimit, "load-ip|"+clientIP(r), 1.0/8.0, 2) {
+		http.Error(w, "rate limit", http.StatusTooManyRequests)
+		return
+	}
+	var req voiceTranscribeLoadRequest
+	if err := decodeCappedJSON(r, maxVoiceTranscribeLoadBody, &req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	if !protocol.ValidCommunityID(req.CommunityID) || !protocol.ValidPeerIDHash(req.From) {
+		http.Error(w, "invalid transcription request", http.StatusBadRequest)
+		return
+	}
+	if !s.checkAuthAllowed(w, r, req.CommunityID) {
+		return
+	}
+	pub, sig, ok := parsePeerKey(req.PublicKey, req.Signature)
+	if !ok || !signedPeer(pub, req.CommunityID, req.From, req.Timestamp, []byte(voiceTranscribeLoadPayload()), sig) {
+		s.rejectSig(w, r, req.CommunityID)
+		return
+	}
+	c := s.existingCommunity(req.CommunityID)
+	if !s.admit(w, c, req.From) {
+		return
+	}
+	if !s.allowNamed(&s.transcribeLimit, "load|"+req.From+"|"+req.CommunityID, 1.0/float64(voiceTranscribeLoadGapSeconds), 2) {
+		http.Error(w, "rate limit", http.StatusTooManyRequests)
+		return
+	}
+	if err := s.loadTranscribeModel(); err != nil {
+		http.Error(w, "transcription model unavailable", http.StatusBadGateway)
+		return
+	}
+	s.holdTranscribeModel(req.From, req.CommunityID)
+	log.Printf("voice transcription model loaded for %s in %s", req.From, req.CommunityID)
+	s.clearFailures(clientIP(r), req.CommunityID)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]bool{"loaded": true})
+}
+
+// handleVoiceTranscribeRelease records that this member's call has ended.
+// The audio model stays loaded for eight minutes so the transcript can still be requested.
+func (s *Server) handleVoiceTranscribeRelease(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.voiceTranscribeEnabled() {
+		http.Error(w, "voice transcription unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !s.allowNamed(&s.transcribeLimit, "release-ip|"+clientIP(r), 1.0/8.0, 2) {
+		http.Error(w, "rate limit", http.StatusTooManyRequests)
+		return
+	}
+	var req voiceTranscribeLoadRequest
+	if err := decodeCappedJSON(r, maxVoiceTranscribeLoadBody, &req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	if !protocol.ValidCommunityID(req.CommunityID) || !protocol.ValidPeerIDHash(req.From) {
+		http.Error(w, "invalid transcription request", http.StatusBadRequest)
+		return
+	}
+	if !s.checkAuthAllowed(w, r, req.CommunityID) {
+		return
+	}
+	pub, sig, ok := parsePeerKey(req.PublicKey, req.Signature)
+	if !ok || !signedPeer(pub, req.CommunityID, req.From, req.Timestamp, []byte(voiceTranscribeReleasePayload()), sig) {
+		s.rejectSig(w, r, req.CommunityID)
+		return
+	}
+	c := s.existingCommunity(req.CommunityID)
+	if !s.admit(w, c, req.From) {
+		return
+	}
+	if !s.allowNamed(&s.transcribeLimit, "release|"+req.From+"|"+req.CommunityID, 1.0/float64(voiceTranscribeLoadGapSeconds), 2) {
+		http.Error(w, "rate limit", http.StatusTooManyRequests)
+		return
+	}
+	s.releaseTranscribeHold(req.From, req.CommunityID)
+	s.clearFailures(clientIP(r), req.CommunityID)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]bool{"released": true})
+}
+
+// loadTranscribeModel loads the speech model and refreshes its keep-alive.
+// The configured window is sent with the load when the administrator set one.
+func (s *Server) loadTranscribeModel() error {
+	s.transcribeLoadMu.Lock()
+	defer s.transcribeLoadMu.Unlock()
+	if s.ollamaTranscribe == nil || !s.ollamaTranscribe.Enabled() {
+		return errString("voice transcription unavailable")
+	}
+	s.cancelTranscribeUnloadLocked()
+	err := s.ollamaTranscribe.Load()
+	if errors.Is(err, bot.ErrGenerateUnsupported) {
+		err = s.ollamaTranscribe.LoadDecision()
+	}
+	if err == nil {
+		s.transcribeResident = true
+	}
+	return err
+}
+
+// holdTranscribeModel remembers that this member still needs the audio model.
+func (s *Server) holdTranscribeModel(peerID, communityID string) {
+	s.transcribeLoadMu.Lock()
+	defer s.transcribeLoadMu.Unlock()
+	if s.transcribeHolds == nil {
+		s.transcribeHolds = make(map[string]time.Time)
+	}
+	s.transcribeHolds[peerID+"|"+communityID] = time.Now()
+	s.cancelTranscribeUnloadLocked()
+}
+
+// releaseTranscribeHold drops one member. The last release starts the unload delay.
+func (s *Server) releaseTranscribeHold(peerID, communityID string) {
+	s.transcribeLoadMu.Lock()
+	defer s.transcribeLoadMu.Unlock()
+	delete(s.transcribeHolds, peerID+"|"+communityID)
+	if len(s.transcribeHolds) == 0 {
+		s.scheduleTranscribeUnloadLocked()
+	}
+}
+
+// cancelTranscribeUnloadLocked stops a pending unload. The caller holds transcribeLoadMu.
+func (s *Server) cancelTranscribeUnloadLocked() {
+	s.transcribeUnloadGen++
+	if s.transcribeUnloadTimer != nil {
+		s.transcribeUnloadTimer.Stop()
+		s.transcribeUnloadTimer = nil
+	}
+}
+
+// scheduleTranscribeUnloadLocked unloads the audio model after the post-call delay.
+// The caller holds transcribeLoadMu.
+func (s *Server) scheduleTranscribeUnloadLocked() {
+	if !s.transcribeResident {
+		return
+	}
+	s.cancelTranscribeUnloadLocked()
+	gen := s.transcribeUnloadGen
+	s.transcribeUnloadTimer = time.AfterFunc(voiceTranscribeUnloadDelay, func() {
+		s.unloadTranscribeIfIdle(gen)
+	})
+}
+
+// unloadTranscribeIfIdle drops the audio model when no call still holds it
+// and no transcription is running.
+func (s *Server) unloadTranscribeIfIdle(gen uint64) {
+	s.transcribeLoadMu.Lock()
+	defer s.transcribeLoadMu.Unlock()
+	if gen != s.transcribeUnloadGen || len(s.transcribeHolds) > 0 || !s.transcribeResident {
+		return
+	}
+	if s.transcribeRunning() {
+		s.scheduleTranscribeUnloadLocked()
+		return
+	}
+	if s.ollamaTranscribe == nil || !s.ollamaTranscribe.Enabled() {
+		s.transcribeResident = false
+		return
+	}
+	if err := s.ollamaTranscribe.Unload(); err != nil {
+		log.Printf("voice transcription model: unload failed")
+		s.scheduleTranscribeUnloadLocked()
+		return
+	}
+	s.transcribeResident = false
+	log.Printf("voice transcription model unloaded")
+}
+
+// transcribeRunning reports whether a recording is being transcribed.
+func (s *Server) transcribeRunning() bool {
+	s.transcribeMu.Lock()
+	defer s.transcribeMu.Unlock()
+	return len(s.transcribeBusy) > 0
+}
+
+// watchTranscribeUnload drops holds whose client never reported the end of the call.
+// The two-hour cap matches the longest recording the server accepts.
+func (s *Server) watchTranscribeUnload(stop <-chan struct{}) {
+	ticker := time.NewTicker(voiceTranscribeWatchInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			s.expireTranscribeHolds(time.Now())
+		}
+	}
+}
+
+// expireTranscribeHolds removes holds older than the longest planned call
+// and unloads the audio model when none remain.
+func (s *Server) expireTranscribeHolds(now time.Time) {
+	s.transcribeLoadMu.Lock()
+	defer s.transcribeLoadMu.Unlock()
+	for key, held := range s.transcribeHolds {
+		if now.Sub(held) > voiceTranscribeHoldMax {
+			delete(s.transcribeHolds, key)
+		}
+	}
+	if len(s.transcribeHolds) == 0 && s.transcribeResident && !s.transcribeRunning() {
+		s.scheduleTranscribeUnloadLocked()
+	}
+}
+
+// finishTranscribeUse refreshes the audio-model keep-alive after one transcription
+// and starts the unload delay when no call still holds the model.
+func (s *Server) finishTranscribeUse() {
+	_ = s.loadTranscribeModel()
+	s.transcribeLoadMu.Lock()
+	defer s.transcribeLoadMu.Unlock()
+	if len(s.transcribeHolds) == 0 {
+		s.scheduleTranscribeUnloadLocked()
+	}
 }
 
 // handleVoiceTranscribe accepts one signed WAV from a present member, asks the
@@ -159,7 +435,11 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 	case <-r.Context().Done():
 		return
 	}
+	s.transcribeLoadMu.Lock()
+	s.cancelTranscribeUnloadLocked()
+	s.transcribeLoadMu.Unlock()
 	text, err := s.ollamaTranscribe.Transcribe(wav, language)
+	s.finishTranscribeUse()
 	if err != nil {
 		http.Error(w, "transcription failed", http.StatusBadGateway)
 		return

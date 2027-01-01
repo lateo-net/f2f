@@ -50,6 +50,8 @@ La blocklist combine les bogons embarqués, un fichier local, et des listes dist
 
 Les variables surchargent le fichier. Les principales sont `F2F_LISTEN`, `F2F_DB`, `F2F_MOD`, `F2F_MOD_PROMPT`, `F2F_ALLOW_CREATE`, `F2F_BLOCKLIST`, `F2F_IP_WHITELIST`, `F2F_PROXY_TOKEN`, `F2F_ALLOW_LOOPBACK`, `F2F_MAX_CLIENTS`, `F2F_INDEX_TTL_HOURS`, `F2F_METRICS_INTERVAL_MINUTES`, `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_EXPERT_MODEL` et `OLLAMA_TRANSCRIBE_MODEL`.
 
+`ollama_url` et `OLLAMA_URL` désignent l’endpoint compatible Ollama. En local, l’exemple est `http://127.0.0.1:11434`. Sur Internet, l’exemple est `https://ollama.example`.
+
 `F2F_PROXY_TOKEN` vide : aucun en-tête d’adresse visiteur n’est lu. Le jeton n’est pas journalisé.
 
 ## Lecture

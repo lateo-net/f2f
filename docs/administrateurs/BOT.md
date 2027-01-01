@@ -2,7 +2,7 @@
 
 > **Pages liées :** [guide administrateur](ADMIN-GUIDE.md) · [configuration](CONFIG.md) · [modération du mur](../moderateurs/WALL-MODERATION.md)
 
-Sans `ollama_url`, le bot garde ses commandes et ne génère pas de réponse. L’endpoint peut être local (serveur f2f) ou distant (endpoint dédié).
+Sans `ollama_url`, le bot garde ses commandes et ne génère pas de réponse. L’endpoint peut être local (serveur f2f) ou distant (endpoint dédié). En local, l’exemple est `http://127.0.0.1:11434`. Sur Internet, l’exemple est `https://ollama.example`.
 
 ## Modèles
 
@@ -13,7 +13,7 @@ Sans `ollama_url`, le bot garde ses commandes et ne génère pas de réponse. L�
 - `ollama_num_ctx`, `ollama_expert_num_ctx` et `ollama_transcribe_num_ctx` : `0` laisse l’endpoint choisir. Une valeur de 256 à 1048576 est répétée à chaque appel de ce modèle. `ollama_decision_num_ctx` est conservé, mais la route décisionnelle n’applique pas `num_ctx`.
 - `ollama_decision_model` : (paramètre expérimental, inutilisé) chargé s’il est configuré. Les évaluations YES/NO restent sur le modèle standard.
 
-Le serveur vérifie les modèles au démarrage, puis chaque minute. `/info llm` indique l’état, sans l’adresse de l’endpoint.
+Au démarrage, le serveur charge le modèle standard, y compris lorsque `ollama_num_ctx` vaut `0`. Le profil expert est chargé lorsqu’un membre le sollicite. Le modèle audio est chargé lorsqu’un participant coche la case de transcription sur la page vocale. Il reste chargé pendant l’appel, puis il est déchargé 8 minutes après que le dernier participant concerné a signalé la fin de l’appel. Si cette fin n’est pas signalée, le serveur le décharge au bout de 2 heures, durée maximale d’un enregistrement. Le serveur vérifie ensuite les modèles chaque minute. `/info llm` indique l’état, sans l’adresse de l’endpoint.
 
 Le modèle standard accepte deux générations à la fois, et une demande par membre toutes les 5 secondes. Le profil expert accepte quatre générations, et une demande par membre toutes les 4 secondes.
 

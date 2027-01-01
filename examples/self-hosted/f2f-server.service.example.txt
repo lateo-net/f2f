@@ -15,6 +15,7 @@ UMask=0077
 # Optional overrides (take precedence over the config file)
 # Environment=F2F_MOD=warn
 # Environment=OLLAMA_URL=http://127.0.0.1:11434
+# Environment=OLLAMA_URL=https://ollama.example
 
 # Hardening
 NoNewPrivileges=true

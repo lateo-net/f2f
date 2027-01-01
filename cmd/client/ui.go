@@ -1067,6 +1067,10 @@ func (c *Client) handleUI(w http.ResponseWriter, r *http.Request) {
 		c.handleVoiceRoom(w, r)
 	case "/voice/transcribe":
 		c.handleVoiceTranscribe(w, r)
+	case "/voice/transcribe-load":
+		c.handleVoiceTranscribeLoad(w, r)
+	case "/voice/transcribe-release":
+		c.handleVoiceTranscribeRelease(w, r)
 	case "/browse":
 		c.handleBrowse(w, r)
 	case "/remove-dir":

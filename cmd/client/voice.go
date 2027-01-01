@@ -331,6 +331,94 @@ func transcribeLanguage(language string) string {
 	}
 }
 
+// handleVoiceTranscribeLoad asks the community server to load the speech model.
+// The voice page calls it when the participant checks the transcription box.
+func (c *Client) handleVoiceTranscribeLoad(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		CommunityID string `json:"community_id"`
+	}
+	if err := decodeJSON(r, 2048, &req); err != nil || !protocol.ValidCommunityID(req.CommunityID) {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	c.mu.Lock()
+	comm, joined := c.communityByID(req.CommunityID)
+	if !joined || c.identity == nil {
+		c.mu.Unlock()
+		http.Error(w, "community is not joined", http.StatusNotFound)
+		return
+	}
+	server := c.config.ServerURL
+	generation := c.configGeneration
+	id := c.identity
+	enabled := c.voiceTranscribe
+	c.mu.Unlock()
+	if !enabled {
+		http.Error(w, "voice transcription unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if err := clientapi.LoadVoiceTranscribe(server, comm.ID, id); err != nil {
+		writeVoiceUpstreamError(w, err)
+		return
+	}
+	c.mu.Lock()
+	current := c.communityRequestCurrentLocked(comm, server, generation)
+	c.mu.Unlock()
+	if !current {
+		http.Error(w, "community configuration changed", http.StatusConflict)
+		return
+	}
+	writeVoiceJSON(w, http.StatusOK, map[string]bool{"loaded": true})
+}
+
+// handleVoiceTranscribeRelease tells the community server that the local call has ended.
+// The voice page calls it when the participant hangs up, leaves the room, or clears the box.
+func (c *Client) handleVoiceTranscribeRelease(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		CommunityID string `json:"community_id"`
+	}
+	if err := decodeJSON(r, 2048, &req); err != nil || !protocol.ValidCommunityID(req.CommunityID) {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	c.mu.Lock()
+	comm, joined := c.communityByID(req.CommunityID)
+	if !joined || c.identity == nil {
+		c.mu.Unlock()
+		http.Error(w, "community is not joined", http.StatusNotFound)
+		return
+	}
+	server := c.config.ServerURL
+	generation := c.configGeneration
+	id := c.identity
+	enabled := c.voiceTranscribe
+	c.mu.Unlock()
+	if !enabled {
+		http.Error(w, "voice transcription unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if err := clientapi.ReleaseVoiceTranscribe(server, comm.ID, id); err != nil {
+		writeVoiceUpstreamError(w, err)
+		return
+	}
+	c.mu.Lock()
+	current := c.communityRequestCurrentLocked(comm, server, generation)
+	c.mu.Unlock()
+	if !current {
+		http.Error(w, "community configuration changed", http.StatusConflict)
+		return
+	}
+	writeVoiceJSON(w, http.StatusOK, map[string]bool{"released": true})
+}
+
 // handleVoiceTranscribe accepts one WAV from the local voice page, signs it,
 // and asks the community server for a transcript. The browser never sees the
 // server speech-model address.

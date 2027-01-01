@@ -4,8 +4,8 @@
   "ollama_url": "http://localhost:11434",
   "ollama_model": "ministral-3:3b",
   "ollama_expert_model": "gemma4:e4b",
-  "ollama_decision_model": "d1:3b",
-  "ollama_transcribe_model": "",
+  "ollama_decision_model": "",
+  "ollama_transcribe_model": "lfm3-audio:2b",
   "ollama_num_ctx": 0,
   "ollama_expert_num_ctx": 0,
   "ollama_decision_num_ctx": 0,
@@ -49,5 +49,9 @@
     "forge": "forgejo",
     "url": "",
     "allow_http": false
-  }
+  },
+  "allow_hooks": true,
+  "allow_transcribe": true,
+  "allow_files": true,
+  "voice_room_metadata": "hybrid"
 }

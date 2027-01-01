@@ -196,6 +196,41 @@ func TestLoadAcceptsAnEmptyReply(t *testing.T) {
 	if options["num_ctx"] != float64(8192) {
 		t.Fatalf("load options %+v", got["options"])
 	}
+	if _, ok := got["keep_alive"]; ok {
+		t.Fatalf("standard load sent keep_alive %+v", got["keep_alive"])
+	}
+}
+
+// TestUnloadAsksOllamaToDropTheModel checks the documented keep_alive 0 request.
+func TestUnloadAsksOllamaToDropTheModel(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/generate" {
+			http.NotFound(w, r)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read: %v", err)
+			return
+		}
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Errorf("json: %v", err)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model":    "lfm3-audio",
+			"response": "",
+			"done":     true,
+		})
+	}))
+	t.Cleanup(srv.Close)
+	if err := New(srv.URL, "lfm3-audio").Unload(); err != nil {
+		t.Fatal(err)
+	}
+	if got["keep_alive"] != float64(0) || got["prompt"] != "" {
+		t.Fatalf("unload %+v", got)
+	}
 }
 
 // TestLoadDecisionUsesSystemOne checks that a decision model is loaded on its own route.

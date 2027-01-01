@@ -110,6 +110,11 @@ type Server struct {
 	transcribeSlots        chan struct{}
 	transcribeBusy         map[string]bool
 	transcribeMu           sync.Mutex
+	transcribeLoadMu       sync.Mutex // one audio-model load or unload at a time
+	transcribeHolds        map[string]time.Time
+	transcribeResident     bool
+	transcribeUnloadTimer  *time.Timer
+	transcribeUnloadGen    uint64
 	botMemory              map[string][]string // community ID + NUL + peer ID -> recent turns
 	botEpoch               map[string]uint64   // same key; bumps on /clear to block stale replies
 	botNotice              map[string]string   // same key; context warning for the next reply
@@ -265,6 +270,7 @@ func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, bloc
 		transcribeLimit:        make(map[string]*rate.Limiter),
 		transcribeSlots:        make(chan struct{}, voiceTranscribeConcurrency),
 		transcribeBusy:         make(map[string]bool),
+		transcribeHolds:        make(map[string]time.Time),
 		createCount:            make(map[string][]int64),
 		maxCreates:             defaultDailyCreates,
 		powChallenges:          make(map[string]time.Time),

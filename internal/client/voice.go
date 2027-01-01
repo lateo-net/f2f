@@ -345,6 +345,82 @@ func GetVoiceRoom(serverURL, communityID string, id *protocol.PeerIdentity, comm
 	return *room, nil
 }
 
+// LoadVoiceTranscribe asks the community server to load the speech model.
+// The browser calls this when the participant checks the transcription box.
+func LoadVoiceTranscribe(serverURL, communityID string, id *protocol.PeerIdentity) error {
+	if !validVoiceIdentity(communityID, id) {
+		return fmt.Errorf("invalid voice transcription request")
+	}
+	endpoint, err := voiceEndpoint(serverURL, "/v1/voice/transcribe/load")
+	if err != nil {
+		return err
+	}
+	stamp := SignStamp(communityID, "voice-transcribe-load", id)
+	body, err := json.Marshal(map[string]any{
+		"community_id": communityID,
+		"from":         id.ID,
+		"timestamp":    stamp.Timestamp,
+		"signature":    stamp.Signature,
+		"public_key":   stamp.PublicKey,
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPost, endpoint.String(), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := voiceTranscribeClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return voiceHTTPError(resp, "voice transcription load")
+	}
+	_, err = readVoiceResponse(resp, maxVoiceErrorBodyBytes)
+	return err
+}
+
+// ReleaseVoiceTranscribe tells the community server that this member's call has ended.
+// The audio model stays loaded for a short delay so the transcript can still be requested.
+func ReleaseVoiceTranscribe(serverURL, communityID string, id *protocol.PeerIdentity) error {
+	if !validVoiceIdentity(communityID, id) {
+		return fmt.Errorf("invalid voice transcription request")
+	}
+	endpoint, err := voiceEndpoint(serverURL, "/v1/voice/transcribe/release")
+	if err != nil {
+		return err
+	}
+	stamp := SignStamp(communityID, "voice-transcribe-release", id)
+	body, err := json.Marshal(map[string]any{
+		"community_id": communityID,
+		"from":         id.ID,
+		"timestamp":    stamp.Timestamp,
+		"signature":    stamp.Signature,
+		"public_key":   stamp.PublicKey,
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPost, endpoint.String(), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := voiceTranscribeClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return voiceHTTPError(resp, "voice transcription release")
+	}
+	_, err = readVoiceResponse(resp, maxVoiceErrorBodyBytes)
+	return err
+}
+
 // TranscribeVoice sends one WAV recording to the community server and returns
 // the transcript. The signature covers the recording digest. The server address
 // of the speech model is never part of this call.

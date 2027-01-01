@@ -81,6 +81,7 @@ func (c *Connector) transcribeClip(wav []byte, language string, seconds int, tim
 			"num_predict": predict,
 		}),
 	}
+	c.applyKeepAlive(payload)
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("encode transcription request: %w", err)

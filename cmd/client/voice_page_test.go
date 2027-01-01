@@ -30,7 +30,12 @@ func TestVoicePageRequiresAuthentication(t *testing.T) {
 		t.Fatalf("authenticated page: %d %s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"RTCPeerConnection", "getUserMedia", "voice_title", "download-transcript", "voice_transcript_help"} {
+	for _, want := range []string{"RTCPeerConnection", "getUserMedia", "voice_title", "download-transcript", "voice_transcript_help", "transcript-enable", "voice_transcript_enable"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("page does not contain %q", want)
+		}
+	}
+	for _, want := range []string{"function requestTranscriptLoad", "postJSON('/voice/transcribe-load'", "postJSON('/voice/transcribe-release'", "if (!voiceTranscribe || !transcriptWanted)", "$('transcript-enable').addEventListener('change'"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("page does not contain %q", want)
 		}
