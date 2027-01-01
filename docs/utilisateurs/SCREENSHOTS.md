@@ -1,19 +1,40 @@
-# Screenshots
+# Captures d’écran
 
 > **Pages liées :** [index de la documentation](../../README.md) · [guide utilisateur](USER-GUIDE.md) · [installation du client](INSTALL-CLIENT.md) · [templates](TEMPLATE-GUIDE.md)
 
-- Main page : Community Wall ![wall](../screenshots/wall.png) 
-- Bot with slash commands ![slash help](../screenshots/bot-help.png) 
-- Example slash commands ![slash cmds](../screenshots/bot-slash-cmds.png) 
-- Private messages, Chatbot ![chatbot](../screenshots/bot-chat.png) 
-- Community chat room ![chatroom](../screenshots/chat-room.png) 
-- Search, downloads, uploads ![file tranfser](../screenshots/file-transfer.png) 
-- P2P file search ![file search](../screenshots/file-search.png) 
-- Settings, check updates ![config](../screenshots/configure.png) 
-- Wall moderation via an Ollama-compatible endpoint, profile settings ![modo](../screenshots/config-mod_profile.png)
-- Server URL, language selector, skin selector ![server language skin](../screenshots/config-srv_lang_skin.png) 
-- Create and configure or join communities ![communities](../screenshots/config-communaute.png) 
-- Language selector, wall moderation via an Ollama-compatible endpoint ![LLM censor rules](../screenshots/config-mod-wall.png)
-- Shares configuration ![share files](../screenshots/config-shared-files.png) 
-- Documentation is included ![included docs](../screenshots/docs-inside.png) 
-- Server log at restart ![alt text](../screenshots/server-log.png) 
+Les captures montrent une communauté de démonstration. Chaque série utilise l’une des trois apparences fournies : Light, Dark, puis Waste.
+
+## Light
+
+- Mur de la communauté ![mur](../screenshots/wall.png)
+- Chat room ![chat room](../screenshots/chat-room.png)
+- Sondages ![sondages](../screenshots/polls.png)
+- Recherche de fichiers pair-à-pair ![recherche](../screenshots/file-search.png)
+- Paramètres, apparence ![apparence](../screenshots/settings-appearance.png)
+- Documentation intégrée ![documentation](../screenshots/docs.png)
+
+## Dark
+
+- Messages privés avec le bot ![bot](../screenshots/bot-chat.png)
+- Bot, commande `/help` ![aide du bot](../screenshots/bot-help.png)
+- Liste des commandes slash ![commandes slash](../screenshots/bot-slash-cmds.png)
+- Chat privé ![chat privé](../screenshots/chat-private.png)
+- Boîte à idées ![idées](../screenshots/ideas.png)
+- Recherche, téléchargement et transferts ![transferts](../screenshots/file-transfer.png)
+- Paramètres ![paramètres](../screenshots/settings.png)
+- Signalements du mur ![signalements](../screenshots/reports.png)
+- Page vocale ![vocal](../screenshots/voice.png)
+
+## Waste
+
+- Mur de la communauté ![mur Waste](../screenshots/wall-waste.jpg)
+- Paramètres, communautés ![communautés](../screenshots/settings-communities.jpg)
+- Paramètres, répertoires partagés ![partages](../screenshots/settings-shares.jpg)
+- Paramètres, avatar ![avatar](../screenshots/settings-avatar.jpg)
+- Paramètres, modération du mur ![modération](../screenshots/settings-moderation.jpg)
+- Conditions d’utilisation ![conditions](../screenshots/terms.jpg)
+- Page vocale ![vocal Waste](../screenshots/voice-waste.jpg)
+
+## Serveur
+
+- Journal au démarrage ![journal du serveur](../screenshots/server-log.png)
