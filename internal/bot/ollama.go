@@ -53,10 +53,19 @@ var ollamaTransport = func() *http.Transport {
 	return transport
 }()
 
+// MaxNumCtx is the largest context window f2f will ask Ollama to load.
+// It matches the declared maximum of the large models already used with this server.
+const MaxNumCtx = 1 << 20
+
+// MinNumCtx is the smallest configured window. A shorter request is refused
+// because the assistant reserve alone already needs a few hundred tokens.
+const MinNumCtx = 256
+
 // Connector talks to an optional Ollama instance.
 type Connector struct {
 	URL      string
 	Model    string
+	NumCtx   int // 0 leaves the window to Ollama; a positive value is sent on every native call
 	failures atomic.Int64
 	lastErr  atomic.Value // string
 	up       atomic.Bool  // true only after a successful probe or generation
@@ -156,8 +165,25 @@ func (c *Connector) noteOK() {
 	c.lastErr.Store("")
 }
 
+// requestOptions copies extra generation options and adds num_ctx when this
+// connector has a configured window. A later call that omitted num_ctx would
+// reload the model at the endpoint default, so every native call repeats it.
+func (c *Connector) requestOptions(extra map[string]any) map[string]any {
+	if c == nil || (c.NumCtx <= 0 && len(extra) == 0) {
+		return nil
+	}
+	options := make(map[string]any, len(extra)+1)
+	for key, value := range extra {
+		options[key] = value
+	}
+	if c.NumCtx > 0 {
+		options["num_ctx"] = c.NumCtx
+	}
+	return options
+}
+
 // Generate sends a prompt and returns the model response.
-// The context window is left to Ollama. The prompt is not silently truncated.
+// A zero NumCtx leaves the window to Ollama. The prompt is not silently truncated.
 func (c *Connector) Generate(prompt string) (string, error) {
 	gen, err := c.GenerateReply(prompt)
 	return gen.Text, err
@@ -169,7 +195,7 @@ func (c *Connector) GenerateReply(prompt string) (Generation, error) {
 }
 
 // GenerateLong allows time for an administrator-configured large model to load.
-// The context window is left to Ollama, matching Generate.
+// The context window follows NumCtx, matching Generate.
 func (c *Connector) GenerateLong(prompt string) (string, error) {
 	gen, err := c.GenerateLongReply(prompt)
 	return gen.Text, err
@@ -202,7 +228,7 @@ func (c *Connector) GenerateLongStream(prompt string, onChunk func(string) error
 }
 
 // GenerateLongStreamContext streams a long completion with caller cancellation and an eight-minute cap.
-// The context window is left to Ollama, matching GenerateLong.
+// The context window follows NumCtx, matching GenerateLong.
 func (c *Connector) GenerateLongStreamContext(parent context.Context, prompt string, onChunk func(string) error) (string, error) {
 	gen, err := c.GenerateLongStreamReply(parent, prompt, onChunk)
 	return gen.Text, err
@@ -237,7 +263,7 @@ func (c *Connector) generate(prompt string, options map[string]any, timeout time
 		"truncate": false,
 		"shift":    false,
 	}
-	if len(options) > 0 {
+	if options = c.requestOptions(options); len(options) > 0 {
 		body["options"] = options
 	}
 	b, err := json.Marshal(body)
@@ -341,7 +367,7 @@ func (c *Connector) generateStream(parent context.Context, prompt string, option
 		"truncate": false,
 		"shift":    false,
 	}
-	if len(options) > 0 {
+	if options = c.requestOptions(options); len(options) > 0 {
 		payload["options"] = options
 	}
 	body, err := json.Marshal(payload)
@@ -437,12 +463,17 @@ func (c *Connector) generateStream(parent context.Context, prompt string, option
 	return gen, nil
 }
 
-// Transcribe sends one WAV recording to the OpenAI-compatible transcription route.
+// Transcribe sends one WAV recording to the speech model.
 // language is an optional ISO 639-1 tag such as fr. The audio and the transcript
 // are not logged. An empty transcript is treated as a failure.
+// A configured NumCtx uses the native chat route, because the transcription
+// route cannot repeat num_ctx and would reload the model at the endpoint default.
 func (c *Connector) Transcribe(wav []byte, language string) (string, error) {
 	if !c.Enabled() {
 		return "", fmt.Errorf("ollama is not configured")
+	}
+	if c.NumCtx > 0 {
+		return c.transcribeWithContext(wav, language)
 	}
 	if len(wav) == 0 {
 		return "", fmt.Errorf("empty audio")

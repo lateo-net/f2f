@@ -95,12 +95,14 @@ button.avatar-pick img { background: #1e2228; }
 .llm.on { background: transparent; }
 .incompat { color: #f0b27a; }
 .incompat i { background: #e67e22; }
+.incompat.dirty { color: #c5cde0; }
+.incompat.dirty i { background: #9aa6c2; }
 .bot-wait { color: #e8eaed; }
 .spin { border-color: #4a5260; border-top-color: #8ab4f8; }
-.wall-sync, .delivery-status { background: #6b7280; }
-.wall-sync.ok, .delivery-status.ok { background: #81c995; }
-.wall-sync.wait, .delivery-status.wait { background: #fdd663; }
-.wall-sync.off, .delivery-status.off { background: #f28b82; }
+.wall-sync, .delivery-status, .sync-dot { background: #6b7280; }
+.wall-sync.ok, .delivery-status.ok, .sync-dot.ok { background: #81c995; }
+.wall-sync.wait, .delivery-status.wait, .sync-dot.wait { background: #fdd663; }
+.wall-sync.off, .delivery-status.off, .sync-dot.off { background: #f28b82; }
 #cmd-pop { background: #262a31; color: #e8eaed; border-color: #4a5260; }
 #cmd-pop button.on { background: #1e3a5f; }
 #cmd-pop span { color: #b8c0cc; }

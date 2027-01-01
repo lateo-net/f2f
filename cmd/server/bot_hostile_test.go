@@ -18,7 +18,7 @@ func TestBotPeersSanitizesHostileNickname(t *testing.T) {
 		}},
 	}}
 	got := s.botPeers("cid")
-	if !strings.Contains(got, strings.Repeat("x", 16)+" [Potentiellement hostile]") {
+	if !strings.Contains(got, strings.Repeat("x", 16)+" [profil ajusté]") {
 		t.Fatalf("sanitized name or warning missing: %q", got)
 	}
 	if strings.Contains(got, strings.Repeat("x", 17)) {

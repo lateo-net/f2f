@@ -256,7 +256,7 @@ Le serveur détaché survit à l’arrêt de l’application Python. `update app
 
 Entre l’arrêt et `apply`, une visite ou le cron peut relancer l’ancien binaire. `apply` refuse alors avec `arrête le serveur avant de remplacer le binaire`. Arrête-le à nouveau et réapplique tout de suite.
 
-Sauvegarde la base avant `apply` : les migrations s’appliquent au démarrage, et un ancien binaire peut refuser une base déjà migrée. Pour revenir en arrière, arrête le serveur, lance `update rollback`, puis restaure `f2f.db.bak` si le nouveau binaire a déjà migré la base. `rollback` remet `.prev` seulement si le schéma n’a pas changé. Le détail est dans le [guide administrateur](../administrateurs/ADMIN-GUIDE.md#mise-à-jour-du-serveur).
+Sauvegarde la base avant `apply` : les migrations s’appliquent au démarrage, et un ancien binaire peut refuser une base déjà migrée. Pour revenir en arrière, arrête le serveur, lance `update rollback`, puis restaure `f2f.db.bak` si le nouveau binaire a déjà migré la base. `rollback` remet `.prev` seulement si le schéma n’a pas changé. Le détail est dans [Mises à jour](../administrateurs/UPDATES.md).
 
 ## 5. Vérifier le déploiement
 
@@ -303,7 +303,7 @@ Après l’arrêt, la prochaine requête doit démarrer le binaire avec le jeton
 Deux processus ne peuvent pas utiliser la même socket ou le même port. Ne lancez
 pas non plus deux instances actives avec le même `db` : la présence et les
 limites d’admission sont propres à chaque processus (voir
-[INSTALL-SERVER.md](../administrateurs/INSTALL-SERVER.md#une-instance-active-par-base)).
+[INSTALL-SERVER.md](../administrateurs/INSTALL-SERVER.md#une-instance)).
 
 ### Comportement derrière le proxy
 

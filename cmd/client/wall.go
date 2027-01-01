@@ -412,6 +412,56 @@ func (c *Client) reportWallMessage(communityID string, ts int64) error {
 	return nil
 }
 
+// reportWarnedWall queues a bot-signed report for the post just published
+// after a warn verdict. The moderator sees it in the report list once the
+// chain is folded. A missing ticket, a left community, or a full queue
+// leaves the published post unchanged.
+func (c *Client) reportWarnedWall(comm CommunityConfig, server string, generation uint64, text, ticket string) {
+	if ticket == "" || c.identity == nil {
+		return
+	}
+	text = imageutil.SanitizeMessage(text)
+	if err := c.lockWallEdit(comm.ID); err != nil {
+		log.Printf("bot report %s: %v", shortID(comm.ID), err)
+		return
+	}
+	defer c.wallFlush.Unlock()
+	c.mu.Lock()
+	if !c.communityRequestCurrentLocked(comm, server, generation) {
+		c.mu.Unlock()
+		return
+	}
+	var ts int64
+	msgs := c.wall[comm.ID]
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].From == c.identity.ID && msgs[i].Text == text {
+			ts = msgs[i].TS
+			break
+		}
+	}
+	if ts == 0 {
+		c.mu.Unlock()
+		return
+	}
+	plain, _ := json.Marshal(struct {
+		TS int64 `json:"ts"`
+	}{ts})
+	rev := c.wallRev[comm.ID] + 1
+	queued := c.enqueueWallJob(comm.ID, wallJob{Kind: "report", Plain: plain, Rev: rev, Bot: true, Ticket: ticket})
+	if queued {
+		c.bumpWallRev(comm.ID)
+	}
+	secret := comm.Secret
+	c.mu.Unlock()
+	if !queued {
+		log.Printf("bot report %s: wall queue full", shortID(comm.ID))
+		return
+	}
+	if secret != "" {
+		c.pushWallHeld(comm.ID, secret)
+	}
+}
+
 // botReviewReported asks the assistant to review one reported wall line.
 func (c *Client) botReviewReported(communityID, secret string, ts int64) {
 	c.mu.RLock()
@@ -431,7 +481,7 @@ func (c *Client) botReviewReported(communityID, secret string, ts int64) {
 	if !joined || text == "" || secret != comm.Secret {
 		return
 	}
-	action, err := c.askWallReview(server, comm.ID, wallProse(text), "report")
+	action, _, err := c.askWallReview(server, comm.ID, wallProse(text), "report")
 	if err != nil {
 		log.Printf("LLM review failed: %v", err)
 		return

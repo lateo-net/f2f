@@ -274,8 +274,8 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		"community_items":       !s.communityItemsDisabled,
 		"review_reported":       s.reviewReported,
 		"filter_words":          s.filterWords,
-		"ollama":                s.ollama.Enabled(),
-		"ollama_up":             s.ollama.Up(),
+		"ollama":                s.ollama != nil && s.ollama.Enabled(),
+		"ollama_up":             s.ollama != nil && s.ollama.Up(),
 		"ollama_expert":         s.ollamaExpert != nil && s.ollamaExpert.Enabled(),
 		"terms_sha256":          s.termsHash,
 		"client_ports":          s.clientPorts.Pairs(),
@@ -292,6 +292,11 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		"max_wall_records":      s.wallCountLimit(),
 		"version":               version.Current(),
 		"compat":                protocol.Compat,
+	}
+	// The bot peer id is public so a report signed by the bot can show its
+	// name and avatar. The private key stays on the server.
+	if botPeer := s.botPeerID(); botPeer != "" {
+		info["bot_peer"] = botPeer
 	}
 	q := r.URL.Query()
 	authFields := []string{"community_id", "peer_id", "timestamp", "signature", "public_key", "community_signature"}

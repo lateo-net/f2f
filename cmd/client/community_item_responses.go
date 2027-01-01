@@ -159,7 +159,7 @@ func (c *Client) voteCommunityItem(comm CommunityConfig, server string, generati
 	if !protocol.ValidCommunityItemID(pollID) || vote < -1 || vote >= protocol.MaxCommunityItemPollOptions {
 		return errors.New("invalid poll vote")
 	}
-	return c.withCommunityItemMutation(comm, server, generation, func() error {
+	return c.withCommunityItemMutation(comm, server, generation, protocol.CommunityItemPoll, func() error {
 		blob, err := index.EncryptWall(comm.Secret, communityItemVotePlain{Vote: vote})
 		if err != nil {
 			return err
@@ -190,7 +190,7 @@ func (c *Client) reactCommunityItem(comm CommunityConfig, server string, generat
 	if !protocol.ValidCommunityItemID(ideaID) || !wallEmojiOK(emoji) {
 		return errors.New("invalid idea reaction")
 	}
-	return c.withCommunityItemMutation(comm, server, generation, func() error {
+	return c.withCommunityItemMutation(comm, server, generation, protocol.CommunityItemIdea, func() error {
 		blob, err := index.EncryptWall(comm.Secret, communityItemReactionPlain{Emoji: emoji, On: on})
 		if err != nil {
 			return err

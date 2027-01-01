@@ -16,21 +16,45 @@ const maxMatchRunes = 500
 // The administrator guide stays out of the prompt: it describes the machine.
 var memberGuides = []string{
 	"docs/utilisateurs/USER-GUIDE.md",
+	"docs/utilisateurs/COMMUNITIES.md",
+	"docs/utilisateurs/FILES.md",
+	"docs/utilisateurs/CHAT.md",
+	"docs/utilisateurs/VOICE.md",
 	"docs/utilisateurs/COMMUNITY-ITEMS.md",
 	"docs/utilisateurs/INSTALL-CLIENT.md",
 	"docs/moderateurs/WEBHOOKS.md",
 }
 
-// moderatorGuide is added only when the asker moderates the community.
-const moderatorGuide = "docs/moderateurs/MODERATOR-GUIDE.md"
+// moderatorGuides are added only when the asker moderates the community.
+var moderatorGuides = []string{
+	"docs/moderateurs/MODERATOR-GUIDE.md",
+	"docs/moderateurs/REPORTS.md",
+	"docs/moderateurs/WALL-MODERATION.md",
+}
 
 // guideLabel is the name shown above an excerpt. It is not a file path.
 var guideLabel = map[string]string{
 	"docs/utilisateurs/USER-GUIDE.md":      "Guide utilisateur",
+	"docs/utilisateurs/COMMUNITIES.md":     "Communautés",
+	"docs/utilisateurs/FILES.md":           "Fichiers",
+	"docs/utilisateurs/CHAT.md":            "Chat et mur",
+	"docs/utilisateurs/VOICE.md":           "Appels vocaux",
 	"docs/utilisateurs/COMMUNITY-ITEMS.md": "Community items",
 	"docs/utilisateurs/INSTALL-CLIENT.md":  "Installation du client",
 	"docs/moderateurs/WEBHOOKS.md":         "Webhooks",
 	"docs/moderateurs/MODERATOR-GUIDE.md":  "Guide du modérateur",
+	"docs/moderateurs/REPORTS.md":          "Signalements",
+	"docs/moderateurs/WALL-MODERATION.md":  "Modération du mur",
+}
+
+// isModeratorGuide reports whether id is reserved for a community moderator.
+func isModeratorGuide(id string) bool {
+	for _, guide := range moderatorGuides {
+		if guide == id {
+			return true
+		}
+	}
+	return false
 }
 
 // section is one heading and the text that follows it, up to the next heading.
@@ -49,7 +73,7 @@ type guideHit struct {
 }
 
 // Excerpt returns up to two whole documentation sections that share words with question.
-// moderator adds the moderator guide. An empty result means nothing matched.
+// moderator adds the moderator guides. An empty result means nothing matched.
 // The question and the excerpt are not logged.
 func Excerpt(question string, moderator bool) string {
 	query := queryWords(question)
@@ -58,7 +82,7 @@ func Excerpt(question string, moderator bool) string {
 	}
 	ids := memberGuides
 	if moderator {
-		ids = append(append([]string{}, memberGuides...), moderatorGuide)
+		ids = append(append([]string{}, memberGuides...), moderatorGuides...)
 	}
 	var hits []guideHit
 	index := 0
@@ -75,7 +99,7 @@ func Excerpt(question string, moderator bool) string {
 			score := sectionScore(query, sec)
 			if score > 0 {
 				hits = append(hits, guideHit{
-					label: label, section: sec, fromMod: id == moderatorGuide,
+					label: label, section: sec, fromMod: isModeratorGuide(id),
 					score: score, index: index,
 				})
 			}

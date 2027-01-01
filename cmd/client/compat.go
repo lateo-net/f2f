@@ -2,6 +2,7 @@ package main
 
 import (
 	"strconv"
+	"strings"
 
 	"f2f/internal/protocol"
 	"f2f/internal/version"
@@ -48,6 +49,13 @@ func peerClaim(versionText string, compat *int) (string, int, bool) {
 // A server that omitted the claim leaves CompatKnown false.
 func (p PeerView) incompatible() bool {
 	return p.CompatKnown && p.Compat != protocol.Compat
+}
+
+// versionDirty reports a published version whose last field is dirty.
+// The claim is unsigned. A clean, unknown, or incomplete version is not marked.
+func versionDirty(versionText string) bool {
+	fields := strings.Fields(versionText)
+	return len(fields) == 3 && fields[2] == "dirty"
 }
 
 // peerClaimKey identifies the compatibility claim a remembered handshake stop

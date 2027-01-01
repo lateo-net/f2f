@@ -22,7 +22,11 @@ type Config struct {
 	OllamaModel            string         `json:"ollama_model"`
 	OllamaExpertModel      string         `json:"ollama_expert_model,omitempty"`
 	OllamaDecisionModel    string         `json:"ollama_decision_model,omitempty"`
-	OllamaTranscribeModel  string         `json:"ollama_transcribe_model"` // speech model; omitted or empty disables transcription
+	OllamaTranscribeModel  string         `json:"ollama_transcribe_model"`   // speech model; omitted or empty disables transcription
+	OllamaNumCtx           int            `json:"ollama_num_ctx"`            // standard window; 0 leaves the choice to the endpoint
+	OllamaExpertNumCtx     int            `json:"ollama_expert_num_ctx"`     // expert window; 0 leaves the choice to the endpoint
+	OllamaDecisionNumCtx   int            `json:"ollama_decision_num_ctx"`   // recorded decision window; the System One route does not apply it
+	OllamaTranscribeNumCtx int            `json:"ollama_transcribe_num_ctx"` // speech window; 0 leaves the choice to the endpoint
 	ModLevel               string         `json:"mod_level"`
 	ModPrompt              string         `json:"mod_prompt"`
 	IndexTTLHours          int            `json:"index_ttl_hours"`
@@ -79,6 +83,7 @@ func loadConfig(path string) Config {
 	}
 	if path == "" {
 		cfg.OllamaTranscribeModel = normalizeTranscribeModel(cfg.OllamaTranscribeModel)
+		normalizeOllamaNumCtx(&cfg)
 		normalizeSizeLimits(&cfg)
 		return cfg
 	}
@@ -86,6 +91,7 @@ func loadConfig(path string) Config {
 	if err != nil {
 		log.Printf("config %s: %v (using defaults)", path, err)
 		cfg.OllamaTranscribeModel = normalizeTranscribeModel(cfg.OllamaTranscribeModel)
+		normalizeOllamaNumCtx(&cfg)
 		normalizeSizeLimits(&cfg)
 		return cfg
 	}
@@ -95,6 +101,7 @@ func loadConfig(path string) Config {
 		// Unmarshal can apply fields before returning a type error. Return the
 		// original defaults rather than a partially parsed configuration.
 		defaults.OllamaTranscribeModel = normalizeTranscribeModel(defaults.OllamaTranscribeModel)
+		normalizeOllamaNumCtx(&defaults)
 		normalizeSizeLimits(&defaults)
 		return defaults
 	}
@@ -107,6 +114,7 @@ func loadConfig(path string) Config {
 	}
 	expandConfigPaths(&cfg)
 	cfg.OllamaTranscribeModel = normalizeTranscribeModel(cfg.OllamaTranscribeModel)
+	normalizeOllamaNumCtx(&cfg)
 	cfg.MetricsIntervalMinutes = normalizeMetricsIntervalMinutes(cfg.MetricsIntervalMinutes)
 	normalizeSizeLimits(&cfg)
 	log.Printf("loaded config from %s", path)
@@ -143,6 +151,28 @@ func normalizeTranscribeModel(model string) string {
 		}
 	}
 	return model
+}
+
+// normalizeOllamaNumCtx keeps each configured window inside the accepted range.
+// Zero, the omitted value, leaves that model's window to the endpoint.
+// 1024000 is accepted: it is an administrator choice, not a rounded default.
+func normalizeOllamaNumCtx(cfg *Config) {
+	cfg.OllamaNumCtx = normalizeNumCtx("ollama_num_ctx", cfg.OllamaNumCtx)
+	cfg.OllamaExpertNumCtx = normalizeNumCtx("ollama_expert_num_ctx", cfg.OllamaExpertNumCtx)
+	cfg.OllamaDecisionNumCtx = normalizeNumCtx("ollama_decision_num_ctx", cfg.OllamaDecisionNumCtx)
+	cfg.OllamaTranscribeNumCtx = normalizeNumCtx("ollama_transcribe_num_ctx", cfg.OllamaTranscribeNumCtx)
+}
+
+// normalizeNumCtx returns a usable context window, or 0 when the endpoint should choose.
+func normalizeNumCtx(name string, n int) int {
+	if n == 0 {
+		return 0
+	}
+	if n < bot.MinNumCtx || n > bot.MaxNumCtx {
+		log.Printf("%s %d ignored: use 0 or %d to %d", name, n, bot.MinNumCtx, bot.MaxNumCtx)
+		return 0
+	}
+	return n
 }
 
 // normalizeMetricsIntervalMinutes keeps a positive multiple of 8.
@@ -322,6 +352,24 @@ func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, 
 	default:
 		log.Printf("[config] voice transcription model %s", transcribeModel)
 	}
+	decisionModel := strings.TrimSpace(cfg.OllamaDecisionModel)
+	switch {
+	case decisionModel == "":
+		log.Printf("[config] ollama decision model disabled")
+	case c == nil || !c.Enabled():
+		log.Printf("[config] ollama decision model configured but ollama is disabled (%s)", decisionModel)
+	default:
+		log.Printf("[config] ollama decision model configured (%s); evaluations still use the standard model", decisionModel)
+	}
+	log.Printf("[config] ollama context standard %s, expert %s, decision %s, audio %s", formatNumCtx(cfg.OllamaNumCtx), formatNumCtx(cfg.OllamaExpertNumCtx), formatNumCtx(cfg.OllamaDecisionNumCtx), formatNumCtx(cfg.OllamaTranscribeNumCtx))
 	log.Println(strings.Repeat("=", len(configBanner)))
 	return up
+}
+
+// formatNumCtx describes one configured window for the startup block.
+func formatNumCtx(n int) string {
+	if n <= 0 {
+		return "endpoint"
+	}
+	return fmt.Sprintf("%d", n)
 }

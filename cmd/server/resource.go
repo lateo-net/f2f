@@ -114,6 +114,18 @@ func (s *Server) readOllamaStatus() string {
 			lines = append(lines, fmt.Sprintf("Contexte expert : %d jetons", n))
 		}
 	}
+	if s.ollamaDecision != nil && s.ollamaDecision.Enabled() {
+		lines = append(lines, "Modèle décisionnel : "+s.ollamaDecision.Model+" (évaluations encore sur le modèle standard)")
+		if n := s.ollamaDecision.LoadedContext(); n > 0 {
+			lines = append(lines, fmt.Sprintf("Contexte décisionnel : %d jetons", n))
+		}
+	}
+	if s.ollamaTranscribe != nil && s.ollamaTranscribe.Enabled() {
+		lines = append(lines, "Modèle audio : "+s.ollamaTranscribe.Model)
+		if n := s.ollamaTranscribe.LoadedContext(); n > 0 {
+			lines = append(lines, fmt.Sprintf("Contexte audio : %d jetons", n))
+		}
+	}
 	if s.ollama.Up() {
 		used, models, ok := s.ollama.LoadedGPUUsage(context.Background())
 		detail := "indisponible"

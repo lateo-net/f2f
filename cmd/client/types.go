@@ -283,10 +283,11 @@ type Client struct {
 	serverLink             string // server address of the last /v1/info probe, for the link log
 	serverLatency          time.Duration
 	reviewReported         bool
-	ollamaOn               bool // server has an Ollama-compatible endpoint configured
-	ollamaUp               bool // that endpoint has answered
-	ollamaExpert           bool // server administrator configured an optional expert profile
-	voiceTranscribe        bool // server accepts a session recording for transcription
+	ollamaOn               bool   // server has an Ollama-compatible endpoint configured
+	ollamaUp               bool   // that endpoint has answered
+	botPeer                string // server bot identity; reports it signs use this peer id
+	ollamaExpert           bool   // server administrator configured an optional expert profile
+	voiceTranscribe        bool   // server accepts a session recording for transcription
 	moderator              bool
 	themeModerator         bool // administrator listed this peer in theme_moderators
 	creatorOf              map[string]bool
@@ -343,6 +344,9 @@ type Client struct {
 	communityItemReactions     map[communityItemScope][]communityItemReactionUI
 	communityItemReports       map[communityItemScope][]protocol.CommunityItemReport
 	communityItemArchiveLoaded map[communityItemScope]bool
+	communityItemSyncN         map[communityItemScope]int  // exchanges still in flight
+	communityItemSyncSeen      map[communityItemScope]bool // an exchange has finished at least once
+	communityItemSyncUp        map[communityItemScope]bool // last finished exchange succeeded
 	communityItemRefreshMu     sync.Mutex
 	communityItemEditMu        sync.Mutex
 	communityItemRefreshTail   chan struct{} // last queued refresh completion; guarded by communityItemEditMu

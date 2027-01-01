@@ -15,6 +15,18 @@ func TestEmbeddedGuidesMatchTheProject(t *testing.T) {
 	if _, ok := Read("../docs/utilisateurs/USER-GUIDE.md"); ok {
 		t.Fatal("parent path was accepted")
 	}
+	voice, err := Files.ReadFile("docs/utilisateurs/VOICE.md")
+	if err != nil || !strings.Contains(string(voice), "# Appels vocaux") {
+		t.Fatalf("embedded voice guide: %v", err)
+	}
+	files, err := Files.ReadFile("docs/utilisateurs/FILES.md")
+	if err != nil || !strings.Contains(string(files), "## Partager des fichiers") {
+		t.Fatalf("embedded files guide: %v", err)
+	}
+	config, err := Files.ReadFile("docs/administrateurs/CONFIG.md")
+	if err != nil || !strings.Contains(string(config), "# Configuration du serveur") {
+		t.Fatalf("embedded config guide: %v", err)
+	}
 	ids := IDs()
 	found := false
 	for _, id := range ids {
@@ -32,15 +44,19 @@ func TestEmbeddedGuidesMatchTheProject(t *testing.T) {
 	}
 }
 
-// TestExcerptUsesMemberGuides checks that a share question hits the user guide,
+// TestExcerptUsesMemberGuides checks that a share question hits the files guide,
 // a moderator question stays out of a member excerpt, and the admin guide is never quoted.
 func TestExcerptUsesMemberGuides(t *testing.T) {
 	share := Excerpt("comment partager un dossier", false)
-	if !strings.Contains(share, "Partager des fichiers") || !strings.Contains(share, "Guide utilisateur") {
+	if !strings.Contains(share, "Partager des fichiers") || !strings.Contains(share, "Fichiers") {
 		t.Fatalf("share excerpt: %q", share)
 	}
-	if !strings.Contains(share, "Ne plus partager") || !strings.Contains(share, "huit sources") {
+	if !strings.Contains(share, "Ne plus partager") {
 		t.Fatal("the share section should be sent whole")
+	}
+	search := Excerpt("combien de sources pour un téléchargement", false)
+	if !strings.Contains(search, "huit sources") {
+		t.Fatalf("search excerpt: %q", search)
 	}
 	if strings.Contains(share, "Guide administrateur") || strings.Contains(share, "cert_t") {
 		t.Fatalf("admin text leaked into a member excerpt: %q", share)

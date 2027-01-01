@@ -124,7 +124,7 @@ func (c *Client) postReviewedWall(communityID, text string) (bool, error) {
 	if c.isWallBanned(comm.ID) {
 		return false, errWallBanned
 	}
-	action, err := c.judgeWall(comm.ID, text)
+	action, ticket, err := c.judgeWall(comm.ID, text)
 	if err != nil {
 		return false, err
 	}
@@ -142,6 +142,9 @@ func (c *Client) postReviewedWall(communityID, text string) (bool, error) {
 		if err := c.postWallForConfig(comm, server, generation, text); err != nil {
 			return false, err
 		}
+		// The post is already published. A missing ticket, or a report that
+		// cannot be queued, still leaves the author's warning in place.
+		c.reportWarnedWall(comm, server, generation, text, ticket)
 		return true, nil
 	}
 	return false, c.postWallForConfig(comm, server, generation, text)
@@ -150,28 +153,28 @@ func (c *Client) postReviewedWall(communityID, text string) (bool, error) {
 // judgeWall asks the server to classify the prose.
 // When an endpoint is configured, the server decides whether the community policy can run.
 // An empty prose (image only) is allow. The text is not logged.
-func (c *Client) judgeWall(communityID, text string) (string, error) {
+func (c *Client) judgeWall(communityID, text string) (string, string, error) {
 	c.mu.RLock()
 	configured := c.ollamaOn
 	server := c.config.ServerURL
 	c.mu.RUnlock()
 	if !configured || server == "" {
-		return "allow", nil
+		return "allow", "", nil
 	}
 	prose := wallProse(text)
 	if prose == "" {
-		return "allow", nil
+		return "allow", "", nil
 	}
-	action, err := c.askWallReview(server, communityID, prose, "post")
+	action, ticket, err := c.askWallReview(server, communityID, prose, "post")
 	if err != nil {
 		short := communityID
 		if len(short) > 8 {
 			short = short[:8]
 		}
 		log.Printf("wall review %s: %v", short, err)
-		return "", errWallReviewDown
+		return "", "", errWallReviewDown
 	}
-	return action, nil
+	return action, ticket, nil
 }
 
 // wallReviewTimeout is how long the client waits for a short wall review.
@@ -180,17 +183,17 @@ const wallReviewTimeout = 136 * time.Second
 
 // askWallReview signs the hash of the prose and reads the action.
 // The call can wait on the model, so it uses its own timeout, longer than the usual server client.
-func (c *Client) askWallReview(server, communityID, prose, purpose string) (string, error) {
+func (c *Client) askWallReview(server, communityID, prose, purpose string) (string, string, error) {
 	c.mu.RLock()
 	comm, joined := c.communityByID(communityID)
 	c.mu.RUnlock()
 	if !joined || comm.Secret == "" || c.identity == nil {
-		return "", errWallReviewDown
+		return "", "", errWallReviewDown
 	}
 	payload := protocol.ModeratePurposePayload(prose, purpose)
 	st, err := f2fclient.SignStampWithCommunity(communityID, payload, c.identity, comm.Secret)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	body := map[string]any{
 		"text":                prose,
@@ -204,32 +207,33 @@ func (c *Client) askWallReview(server, communityID, prose, purpose string) (stri
 	}
 	b, err := json.Marshal(body)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), wallReviewTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server+"/v1/moderate-text", bytes.NewReader(b))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	hc := &http.Client{Timeout: wallReviewTimeout, Transport: f2fclient.WrapRejoinTransport(http.DefaultTransport)}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer resp.Body.Close()
 	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode != http.StatusOK {
-		return "", errors.New(strings.TrimSpace(string(msg)))
+		return "", "", errors.New(strings.TrimSpace(string(msg)))
 	}
 	var out struct {
 		Action string `json:"action"`
+		Ticket string `json:"ticket"`
 	}
 	if json.Unmarshal(msg, &out) != nil || out.Action == "" {
-		return "", errors.New("bad review")
+		return "", "", errors.New("bad review")
 	}
-	return out.Action, nil
+	return out.Action, out.Ticket, nil
 }
 
 // writePlain sends a short token the page maps to a translated notice.

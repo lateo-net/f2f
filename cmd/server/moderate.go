@@ -372,14 +372,24 @@ func (s *Server) handleModerateText(w http.ResponseWriter, r *http.Request) {
 	if action != "allow" && len(cid) >= 8 {
 		log.Printf("moderate %s action=%s", shortID(cid), action)
 	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{
+	out := map[string]string{
 		"action":    action,
 		"reason":    reason,
 		"level":     effective,
 		"admin":     s.modLevel,
 		"community": commLevel,
-	})
+	}
+	// A warn publishes the post. The ticket lets that same member ask the
+	// server to append a report signed by the bot. Censor and ban do not
+	// publish, so they do not open a report. A keyword fallback is not a
+	// model judgement and does not receive a ticket.
+	if action == "warn" && req.Purpose == "post" && s.ollama != nil && s.ollama.Enabled() && s.ollama.Up() {
+		if ticket := s.issueBotTicket(cid, req.PeerID); ticket != "" {
+			out["ticket"] = ticket
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(out)
 }
 
 // containsBad reports a prototype keyword hit.

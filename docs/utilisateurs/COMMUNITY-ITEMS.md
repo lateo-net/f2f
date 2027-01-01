@@ -1,8 +1,10 @@
 # Community items : sondages et boîte à idées
 
-> **Pages liées :** [index de la documentation](../../README.md) · [guide utilisateur](USER-GUIDE.md) · [protocole](../architecture/PROTOCOL.md) · [guide du modérateur](../moderateurs/MODERATOR-GUIDE.md)
+> **Pages liées :** [index de la documentation](../../README.md) · [guide utilisateur](USER-GUIDE.md) · [protocole](../architecture/WALL.md) · [signalements](../moderateurs/REPORTS.md)
 
 Les community items sont des sondages et des idées attachés à une communauté. Leur corps est chiffré par le client avec la clé de communauté ; le serveur stocke le ciphertext et les métadonnées nécessaires, sans déchiffrer ni journaliser le texte. Les articles affichent l’avatar du posteur lorsqu’il est connu, comme les posts du Wall. Les idées anonymes conservent un avatar générique et ne révèlent pas leur auteur.
+
+Une pastille à côté du titre de **Sondages** et de **Boîte à idées** dit si la liste affichée correspond au dernier échange avec le serveur : verte s’il correspond, ambre pendant l’échange ou si une modification locale n’est pas encore confirmée, rouge si le dernier échange a échoué, grise tant qu’aucune comparaison n’a eu lieu. Le survol précise l’état.
 
 ## Sondages
 

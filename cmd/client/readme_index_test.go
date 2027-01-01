@@ -17,7 +17,7 @@ func TestReadmeIndexUsesDocumentationLinks(t *testing.T) {
 	if strings.Contains(html, `href="examples/self-hosted/f2f-server.json"`) {
 		t.Fatalf("README still links to an unserved JSON file: %s", html)
 	}
-	for _, want := range []string{`data-doc="docs/administrateurs/ADMIN-GUIDE.md"`, `data-doc="docs/utilisateurs/COMMUNITY-ITEMS.md"`} {
+	for _, want := range []string{`data-doc="docs/administrateurs/ADMIN-GUIDE.md"`, `data-doc="docs/administrateurs/CONFIG.md"`, `data-doc="docs/utilisateurs/COMMUNITY-ITEMS.md"`, `data-doc="docs/utilisateurs/VOICE.md"`, `data-doc="docs/utilisateurs/FILES.md"`} {
 		if !strings.Contains(html, want) {
 			t.Errorf("README link %q was not rewritten: %s", want, html)
 		}

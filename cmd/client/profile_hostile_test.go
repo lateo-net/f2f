@@ -154,7 +154,7 @@ func TestProfileSettingsAndHostileBadgeAreInThePage(t *testing.T) {
 		`maxlength="16"`,
 		`rows="2" maxlength="32"`,
 		`function hostileMark`,
-		`Potentiellement hostile`,
+		`profil ajusté`,
 		`hostileMark(p, p.peer_id, currentCommunity())`,
 	} {
 		if !strings.Contains(homePage, want) {

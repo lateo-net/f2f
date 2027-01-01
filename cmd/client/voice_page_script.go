@@ -86,7 +86,7 @@ function imageSrc(url) {
 // community: the local avatar, the bot drawing, or a received profile.
 function avatarSrc(id) {
   if (!appState) return '';
-  if (id === 'bot') return imageSrc(appState.bot_avatar);
+  if (id === 'bot' || (appState.bot_peer && id === appState.bot_peer)) return imageSrc(appState.bot_avatar);
   if (id === appState.self) return imageSrc(appState.avatar);
   const profiles = (appState.profiles && appState.profiles[currentCommunity]) || {};
   return profiles[id] ? imageSrc(profiles[id].avatar) : '';

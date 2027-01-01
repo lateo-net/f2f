@@ -56,6 +56,19 @@ func (s *Server) setTranscribeModel(url, model string) {
 	s.ollamaTranscribe = bot.New(url, model)
 }
 
+// setDecisionModel prepares the decision connector when both the endpoint and
+// the tag are set. The model can be loaded, but moderation still asks the standard model.
+func (s *Server) setDecisionModel(url, model string) {
+	model = strings.TrimSpace(model)
+	url = strings.TrimSpace(url)
+	s.ollamaDecisionModel = model
+	if url == "" || model == "" {
+		s.ollamaDecision = nil
+		return
+	}
+	s.ollamaDecision = bot.New(url, model)
+}
+
 // voiceTranscribeEnabled reports whether participants may send a recording.
 // The model name and the Ollama address stay off the public info response.
 func (s *Server) voiceTranscribeEnabled() bool {

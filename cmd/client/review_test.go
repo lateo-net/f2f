@@ -146,10 +146,89 @@ func TestWallReviewWhenTheModelIsUp(t *testing.T) {
 	if err != nil || !warn || c.wall[cid][len(c.wall[cid])-1].Text != "attention" {
 		t.Fatalf("warn: %v %v %+v", warn, err, c.wall[cid])
 	}
+	if len(c.wallQueue[cid]) != 0 {
+		for _, job := range c.wallQueue[cid] {
+			if job.Bot {
+				t.Fatal("a warn without a ticket must not queue a bot report")
+			}
+		}
+	}
 	if _, err := c.postReviewedWall(cid, "mode muet"); err != errWallReviewDown || len(c.wall[cid]) != 3 {
 		t.Fatalf("down: %v wall=%d", err, len(c.wall[cid]))
 	}
 	if strings.Contains(saw, "[[img:") {
 		t.Fatal(saw)
+	}
+}
+
+// TestWarnTicketQueuesABotReport checks that a warn ticket becomes a queued
+// report marked for the bot, aimed at the post that was just published.
+func TestWarnTicketQueuesABotReport(t *testing.T) {
+	t.Setenv("F2F_CLIENT_DIR", t.TempDir())
+	c, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secret = "review-test-secret-with-24ch"
+	cid := protocol.CommunityID("community", secret)
+	c.config.Communities = []CommunityConfig{{ID: cid, Name: "community", Secret: secret}}
+	if c.identity == nil {
+		id, err := protocol.NewPeerIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.identity = id
+	}
+	const ticket = "0123456789abcdef0123456789abcdef"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/moderate-text":
+			json.NewEncoder(w).Encode(map[string]string{"action": "warn", "ticket": ticket})
+		case "/v1/presence":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			// The upload may fail in this test. The queued job is what matters.
+			http.Error(w, "no wall", http.StatusServiceUnavailable)
+		}
+	}))
+	defer srv.Close()
+	c.config.ServerURL = srv.URL
+	c.ollamaOn = true
+	warn, err := c.postReviewedWall(cid, "attention")
+	if err != nil || !warn {
+		t.Fatalf("warn: %v %v", warn, err)
+	}
+	if len(c.wall[cid]) != 1 || c.wall[cid][0].Text != "attention" {
+		t.Fatalf("wall: %+v", c.wall[cid])
+	}
+	var found bool
+	for _, job := range c.wallQueue[cid] {
+		if job.Bot && job.Ticket == ticket && job.Kind == "report" {
+			found = true
+			var op struct {
+				TS int64 `json:"ts"`
+			}
+			if json.Unmarshal(job.Plain, &op) != nil || op.TS != c.wall[cid][0].TS {
+				t.Fatalf("report target: %s", job.Plain)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("bot report was not queued: %+v", c.wallQueue[cid])
+	}
+}
+
+// TestBotReportUsesTheBotAvatar checks that a report signed by the server bot
+// is shown with the bot name and the bot picture.
+func TestBotReportUsesTheBotAvatar(t *testing.T) {
+	for _, want := range []string{
+		"function isBotPeer(id)",
+		"state.bot_peer && id === state.bot_peer",
+		"if (isBotPeer(peer)) return T.bot",
+		"if (isBotPeer(id)) src = imageSrc(state && state.bot_avatar)",
+	} {
+		if !strings.Contains(homePage, want) {
+			t.Fatalf("missing %s", want)
+		}
 	}
 }

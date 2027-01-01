@@ -195,7 +195,17 @@ func (s *Server) infoLLM() string {
 	decision := strings.TrimSpace(s.ollamaDecisionModel)
 	decisionValue := "non configuré (prévu)"
 	if decision != "" {
-		decisionValue = infoModelTag(decision) + " (prévu, inactif pour le moment)"
+		decisionValue = infoModelTag(decision)
+		switch {
+		case s.ollama == nil || !s.ollama.Enabled():
+			decisionValue += " (endpoint LLM désactivé)"
+		case s.ollamaDecision == nil || !s.ollamaDecision.Enabled():
+			decisionValue += " (chargement prévu, évaluations encore sur le modèle standard)"
+		case s.ollamaDecision.LoadedContext() > 0:
+			decisionValue += " (chargé, évaluations encore sur le modèle standard)"
+		default:
+			decisionValue += " (chargement prévu, évaluations encore sur le modèle standard)"
+		}
 	}
 
 	return markdown.Table([]string{"Indicateur", "Valeur"}, [][]string{
@@ -220,6 +230,8 @@ func (s *Server) infoAudioModel() string {
 	value := infoModelTag(model)
 	if !s.voiceTranscribeEnabled() {
 		value += " (endpoint LLM désactivé)"
+	} else if n := s.ollamaTranscribe.LoadedContext(); n > 0 {
+		value += fmt.Sprintf(" (chargé, %d jetons)", n)
 	}
 	return value
 }

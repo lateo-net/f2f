@@ -487,11 +487,20 @@ func (c *Client) refreshCommunityItems(comm CommunityConfig, server string, gene
 			}
 			continue
 		}
-		if err := c.refreshCommunityItemKind(comm, server, generation, kind, false); err != nil && firstErr == nil {
-			firstErr = err
+		c.beginCommunityItemSync(comm.ID, kind)
+		var kindErr error
+		if err := c.refreshCommunityItemKind(comm, server, generation, kind, false); err != nil {
+			kindErr = err
 		}
-		if err := c.refreshCommunityItemResponses(comm, server, generation, kind, false); err != nil && firstErr == nil && !errors.Is(err, errCommunityItemConfigChanged) {
-			firstErr = err
+		if err := c.refreshCommunityItemResponses(comm, server, generation, kind, false); err != nil && kindErr == nil {
+			kindErr = err
+		}
+		// The dot follows the list and its votes or reactions. A moderator
+		// report read can fail while that list is still the last good copy.
+		c.noteCommunityItemSync(comm.ID, kind, kindErr)
+		c.endCommunityItemSync(comm.ID, kind)
+		if kindErr != nil && firstErr == nil {
+			firstErr = kindErr
 		}
 		if err := c.refreshCommunityItemReports(comm, server, generation, kind); err != nil && firstErr == nil && !errors.Is(err, errCommunityItemConfigChanged) {
 			firstErr = err
@@ -538,7 +547,9 @@ func (c *Client) communityItemInitialRefresh() {
 // lock is released before waiting for the previous refresh. Thus a slow refresh
 // cannot block another send, and two refreshes cannot overwrite each other out
 // of order. Generation checks still reject stale configuration responses.
-func (c *Client) withCommunityItemMutation(comm CommunityConfig, server string, generation uint64, send func() error, refresh func() error) error {
+func (c *Client) withCommunityItemMutation(comm CommunityConfig, server string, generation uint64, kind string, send func() error, refresh func() error) error {
+	c.beginCommunityItemSync(comm.ID, kind)
+	defer c.endCommunityItemSync(comm.ID, kind)
 	var previous, done chan struct{}
 	if err := func() error {
 		c.communityItemEditMu.Lock()
@@ -559,6 +570,7 @@ func (c *Client) withCommunityItemMutation(comm CommunityConfig, server string, 
 		c.communityItemRefreshTail = done
 		return nil
 	}(); err != nil {
+		c.noteCommunityItemSync(comm.ID, kind, err)
 		return err
 	}
 	if previous != nil {
@@ -589,7 +601,7 @@ func (c *Client) createCommunityItem(comm CommunityConfig, server string, genera
 	if err != nil {
 		return err
 	}
-	return c.withCommunityItemMutation(comm, server, generation, func() error {
+	return c.withCommunityItemMutation(comm, server, generation, kind, func() error {
 		blob, err := index.EncryptWall(comm.Secret, communityItemPlain{Text: text, Title: title, Options: options})
 		if err != nil {
 			return err
@@ -622,7 +634,7 @@ func (c *Client) communityItemAction(comm CommunityConfig, server string, genera
 	if !protocol.ValidCommunityItemKind(kind) || !protocol.ValidCommunityItemID(id) || !protocol.ValidCommunityItemAction(action) {
 		return errors.New("invalid community item action")
 	}
-	return c.withCommunityItemMutation(comm, server, generation, func() error {
+	return c.withCommunityItemMutation(comm, server, generation, kind, func() error {
 		payload := protocol.CommunityItemActionPayload(kind, id, action)
 		status, response, err := c.communityItemRequest(comm, server, http.MethodPost, "/v1/community/"+kind+"/action", payload,
 			map[string]any{"id": id, "action": action})
@@ -654,7 +666,7 @@ func (c *Client) reportCommunityItem(comm CommunityConfig, server string, genera
 	if !protocol.ValidCommunityItemKind(kind) || !protocol.ValidCommunityItemID(id) {
 		return errors.New("invalid community item report")
 	}
-	return c.withCommunityItemMutation(comm, server, generation, func() error {
+	return c.withCommunityItemMutation(comm, server, generation, kind, func() error {
 		payload := protocol.CommunityItemReportPayload(kind, id)
 		status, response, err := c.communityItemRequest(comm, server, http.MethodPost, "/v1/community/"+kind+"/report", payload, map[string]any{"id": id})
 		if err != nil {
@@ -678,7 +690,7 @@ func (c *Client) ignoreCommunityItemReports(comm CommunityConfig, server string,
 	if !protocol.ValidCommunityItemKind(kind) || !protocol.ValidCommunityItemID(id) {
 		return errors.New("invalid community item report action")
 	}
-	return c.withCommunityItemMutation(comm, server, generation, func() error {
+	return c.withCommunityItemMutation(comm, server, generation, kind, func() error {
 		c.mu.RLock()
 		moderator := c.creatorOf[comm.ID]
 		c.mu.RUnlock()
@@ -707,10 +719,14 @@ func (c *Client) ignoreCommunityItemReports(comm CommunityConfig, server string,
 func (c *Client) refreshCommunityItemArchives(comm CommunityConfig, server string, generation uint64, kind string) error {
 	c.communityItemRefreshMu.Lock()
 	defer c.communityItemRefreshMu.Unlock()
-	if err := c.refreshCommunityItemKind(comm, server, generation, kind, true); err != nil {
-		return err
+	c.beginCommunityItemSync(comm.ID, kind)
+	defer c.endCommunityItemSync(comm.ID, kind)
+	err := c.refreshCommunityItemKind(comm, server, generation, kind, true)
+	if err == nil {
+		err = c.refreshCommunityItemResponses(comm, server, generation, kind, true)
 	}
-	return c.refreshCommunityItemResponses(comm, server, generation, kind, true)
+	c.noteCommunityItemSync(comm.ID, kind, err)
+	return err
 }
 
 // refreshCommunityItemsForKey is the local UI entry point for an active refresh.

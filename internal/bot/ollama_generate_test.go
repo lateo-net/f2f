@@ -47,8 +47,8 @@ func assistantOllama(t *testing.T, got *map[string]any, window int) *httptest.Se
 	}))
 }
 
-// TestAssistantGenerateLeavesContextToOllama checks that neither profile sends
-// num_ctx, and that both refuse a silent truncation.
+// TestAssistantGenerateLeavesContextToOllama checks that an unset window sends
+// no num_ctx, and that both profiles refuse a silent truncation.
 func TestAssistantGenerateLeavesContextToOllama(t *testing.T) {
 	var got map[string]any
 	srv := assistantOllama(t, &got, 4096)
@@ -121,5 +121,103 @@ func TestGenerateReportsAContextRefusal(t *testing.T) {
 	_, err := New(srv.URL, "standard").Generate("hello")
 	if err != ErrContextExceeded {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// TestGenerateSendsConfiguredContext checks that a chosen window is repeated
+// on a normal call, a short review, and a stream.
+func TestGenerateSendsConfiguredContext(t *testing.T) {
+	var got map[string]any
+	srv := assistantOllama(t, &got, 4096)
+	t.Cleanup(srv.Close)
+
+	model := New(srv.URL, "standard")
+	model.NumCtx = 2048
+	if _, err := model.Generate("hello"); err != nil {
+		t.Fatal(err)
+	}
+	options, _ := got["options"].(map[string]any)
+	if options["num_ctx"] != float64(2048) {
+		t.Fatalf("generate options %+v", got["options"])
+	}
+
+	if _, err := model.GenerateShort("hello"); err != nil {
+		t.Fatal(err)
+	}
+	options, _ = got["options"].(map[string]any)
+	if options["num_ctx"] != float64(2048) || options["num_predict"] != float64(8) {
+		t.Fatalf("short options %+v", got["options"])
+	}
+
+	if _, err := model.GenerateStreamReply(nil, "hello", nil); err != nil {
+		t.Fatal(err)
+	}
+	options, _ = got["options"].(map[string]any)
+	if options["num_ctx"] != float64(2048) {
+		t.Fatalf("stream options %+v", got["options"])
+	}
+}
+
+// TestLoadAcceptsAnEmptyReply checks the documented load request.
+func TestLoadAcceptsAnEmptyReply(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/generate" {
+			http.NotFound(w, r)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read: %v", err)
+			return
+		}
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Errorf("json: %v", err)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model":       "lfm3-audio",
+			"response":    "",
+			"done":        true,
+			"done_reason": "load",
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	model := New(srv.URL, "lfm3-audio")
+	model.NumCtx = 8192
+	if err := model.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if got["prompt"] != "" {
+		t.Fatalf("prompt %+v", got["prompt"])
+	}
+	options, _ := got["options"].(map[string]any)
+	if options["num_ctx"] != float64(8192) {
+		t.Fatalf("load options %+v", got["options"])
+	}
+}
+
+// TestLoadDecisionUsesSystemOne checks that a decision model is loaded on its own route.
+func TestLoadDecisionUsesSystemOne(t *testing.T) {
+	var path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		if r.URL.Path != "/v1/systemone" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model":   "d1:3b",
+			"answers": map[string]any{"ready": map[string]any{"noul": 0.9}},
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	if err := New(srv.URL, "d1:3b").LoadDecision(); err != nil {
+		t.Fatal(err)
+	}
+	if path != "/v1/systemone" {
+		t.Fatalf("path %s", path)
 	}
 }

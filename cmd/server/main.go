@@ -102,7 +102,8 @@ type Server struct {
 	ollama                 *bot.Connector
 	ollamaExpert           *bot.Connector // optional, administrator-selected model for explicit expert requests
 	ollamaExpertModel      string         // configured expert tag, including when it matches the standard model
-	ollamaDecisionModel    string         // reserved model tag; decision-model behavior is not implemented yet
+	ollamaDecision         *bot.Connector // optional decision model; loaded, but YES/NO still uses the standard model
+	ollamaDecisionModel    string         // configured decision tag, kept even when the endpoint is missing
 	ollamaTranscribe       *bot.Connector // optional speech model; nil when transcription is disabled
 	ollamaTranscribeModel  string         // configured speech tag, kept even when the endpoint is missing
 	transcribeLimit        map[string]*rate.Limiter
@@ -185,6 +186,9 @@ type Server struct {
 	metricsInterval        time.Duration          // sample and resource-log period; a multiple of 8 minutes
 	prevGoTicks            int64                  // previous server CPU ticks, or -1 before the first sample
 	prevUsageAt            time.Time              // time of the previous process reading
+	botMu                  sync.Mutex             // bot identity and warn tickets
+	botID                  *protocol.PeerIdentity // server-held key that signs warn reports
+	botTickets             map[string]botTicket   // one-time warn tickets, keyed by the ticket itself
 }
 
 // NewServer creates a server with the given configuration.
@@ -267,6 +271,7 @@ func NewServer(ollamaURL, ollamaModel, ollamaExpertModel, dbPath, modLevel, bloc
 		allowLoopback:          allowLoopback,
 	}
 	s.reloadBlocklists(blockFile, extraLists, autoLevel1, allowPrivate, allowLoopback)
+	s.ensureBotIdentity()
 	s.ensureBuiltinTemplates()
 	go s.previewLoop()
 	go s.cleanup()

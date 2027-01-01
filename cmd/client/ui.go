@@ -17,6 +17,7 @@ import (
 	"f2f/internal/client"
 	"f2f/internal/i18n"
 	"f2f/internal/imageutil"
+	"f2f/internal/protocol"
 	"f2f/internal/update"
 )
 
@@ -55,6 +56,7 @@ func (c *Client) probeServer() {
 				ReviewReported    bool            `json:"review_reported"`
 				Ollama            bool            `json:"ollama"`
 				OllamaUp          bool            `json:"ollama_up"`
+				BotPeer           string          `json:"bot_peer"`
 				OllamaExpert      bool            `json:"ollama_expert"`
 				VoiceTranscribe   bool            `json:"voice_transcribe"`
 				TermsSHA256       string          `json:"terms_sha256"`
@@ -80,6 +82,10 @@ func (c *Client) probeServer() {
 			c.mu.Lock()
 			c.ollamaOn = info.Ollama
 			c.ollamaUp = info.OllamaUp
+			c.botPeer = ""
+			if protocol.ValidPeerIDHash(info.BotPeer) {
+				c.botPeer = info.BotPeer
+			}
 			c.ollamaExpert = info.OllamaExpert
 			c.voiceTranscribe = info.VoiceTranscribe
 			c.filterWords = words
@@ -492,6 +498,7 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 				"name":            p.Name,
 				"hostile":         p.NameHostile,
 				"version":         p.Version,
+				"dirty":           versionDirty(p.Version),
 				"incompatible":    c.peerIncompatibleLocked(p.PeerID, cid),
 			})
 		}
@@ -551,6 +558,7 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"profiles":                c.profilesForUI(),
 		"profile_rev":             c.profileRev,
 		"bot_avatar":              defaultAvatar(),
+		"bot_peer":                c.botPeer,
 		"moderator":               c.moderator,
 		"theme_moderator":         c.themeModerator,
 		"ollama":                  c.ollamaOn,
@@ -585,6 +593,7 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"wall":                    wall,
 		"community_items":         c.communityItemState(),
 		"community_items_enabled": !c.communityItemsDisabled,
+		"community_item_sync":     c.communityItemLinkState(),
 		"wall_loading":            c.wallLoading,
 		"wall_sync":               c.wallLinkState(),
 		"wall_older":              c.wallOlderState(),

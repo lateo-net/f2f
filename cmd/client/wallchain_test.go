@@ -61,6 +61,15 @@ func TestFoldWallReplaysOnce(t *testing.T) {
 	if reports[0].Author != author || reports[0].Name != "Ada" || reports[1].Author != author || reports[1].Name != "Ada" {
 		t.Fatalf("report authors: %+v", reports)
 	}
+	const bot = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	add(bot, "report", reportBlob)
+	got, reports = foldWallChain([]string{secret}, mod, nil, page.Records)
+	if len(reports) != 3 || reports[2].Peer != bot || reports[2].Author != author || reports[2].Text != "salut" {
+		t.Fatalf("bot report: %+v", reports)
+	}
+	if got[0].Reports != 3 {
+		t.Fatalf("bot report count %d", got[0].Reports)
+	}
 	add(mod, "delete", deleteBlob)
 	got, reports = foldWallChain([]string{secret}, mod, nil, page.Records)
 	if len(got) != 0 {

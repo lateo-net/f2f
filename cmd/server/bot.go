@@ -757,7 +757,7 @@ func (s *Server) botPeers(cid string) string {
 			name = "—"
 		}
 		if !conforming {
-			name += " [Potentiellement hostile]"
+			name += " [profil ajusté]"
 		}
 		rows = append(rows, []string{
 			name,

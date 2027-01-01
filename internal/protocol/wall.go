@@ -19,6 +19,14 @@ func WallDropPayload(hash string) []byte {
 	return []byte("wall-drop|" + hash)
 }
 
+// BotReportPayload is the member signature for asking the server to append
+// one wall report under the bot identity. The ticket is the one-time proof
+// that this member's post was just judged at the warn level. The stored
+// record itself is signed by the bot, not by this payload.
+func BotReportPayload(prev, bodyB64, ticket string) []byte {
+	return []byte("bot-report|" + prev + "|" + bodyB64 + "|" + ticket)
+}
+
 // WallRecordHash is the chain identity of one opaque record.
 // A zero byte separates the fields so a value cannot slide into the next one.
 // The server recomputes this; it does not trust a hash sent by the client.

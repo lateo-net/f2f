@@ -52,9 +52,14 @@ Before real production use:
 The [documentation index](README.md) contains all the guides. The main pages are:
 
 - [User guide](docs/utilisateurs/USER-GUIDE.md)
+- [Communities](docs/utilisateurs/COMMUNITIES.md)
+- [Files](docs/utilisateurs/FILES.md)
+- [Chat and wall](docs/utilisateurs/CHAT.md)
+- [Voice calls](docs/utilisateurs/VOICE.md)
 - [Client installation](docs/utilisateurs/INSTALL-CLIENT.md)
 - [Server installation](docs/administrateurs/INSTALL-SERVER.md)
 - [Administrator guide](docs/administrateurs/ADMIN-GUIDE.md)
+- [Server configuration](docs/administrateurs/CONFIG.md)
 - [Build and CI](docs/developpement/BUILD.md)
 - [TODO](docs/developpement/TODO.md)
 

@@ -551,6 +551,7 @@ func (c *Client) forgetCommunity(id, name string) {
 			delete(c.communityItemArchiveLoaded, scope)
 		}
 	}
+	c.clearCommunityItemSyncLocked(id)
 	c.sawWallRev = len(c.wallAnnounced) > 0
 	c.sawSignalHint = len(c.signalWait) > 0
 	keptDeliveries := c.chatOutbox[:0]

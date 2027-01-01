@@ -191,6 +191,8 @@ button.person { display: flex; align-items: center; gap: .55rem; }
 .llm.on i { background: #1b8a3e; }
 .incompat { display: inline-flex; align-items: center; gap: .28rem; margin-left: .35rem; font-style: normal; font-size: .68rem; font-weight: 700; letter-spacing: .03em; color: #9a3412; vertical-align: middle; }
 .incompat i { width: .55rem; height: .55rem; border-radius: 50%; background: #c2410c; display: inline-block; }
+.incompat.dirty { color: #3f4c6b; }
+.incompat.dirty i { background: #5c6b8a; }
 .wall-sync, .delivery-status, .sync-dot { width: .7rem; height: .7rem; border-radius: 50%; display: inline-block; vertical-align: middle; flex: none; margin: 0 .15rem; background: #9aa0a6; }
 .wall-sync.ok, .delivery-status.ok, .sync-dot.ok { background: #1b8a3e; }
 .wall-sync.wait, .delivery-status.wait, .sync-dot.wait { background: #e6a100; }
@@ -280,6 +282,9 @@ button.copy-code { position: absolute; top: .3rem; right: .3rem; }
 .doc img[src$="f2f_alt.png"] { width: 8rem; height: auto; }
 .doc a { text-decoration: underline; }
 #docs-pick { width: min(100%, 32rem); }
+/* The documentation panel scrolls with the window. The button stays in reach
+   after a long guide has been scrolled. */
+#docs-top { position: fixed; right: 1rem; bottom: 1rem; z-index: 40; }
 .bar { height: 8px; background: #e6e8ec; border-radius: 99px; margin: .25rem 0; }
 .bar span { display: block; height: 100%; background: #0b57d0; border-radius: 99px; }
 .meta { color: #555; font-size: .85rem; }
@@ -793,6 +798,7 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
     <article id="docs-body" class="doc"></article>
   </section>
 </section>
+<button type="button" class="action-button action-secondary" id="docs-top" hidden data-t="docs_top" data-tip-key="docs_top_help"></button>
 
 <div id="emoji-pop" hidden></div>
 <div id="cmd-pop" hidden></div>
@@ -816,7 +822,8 @@ let browseParent = '';
 const tabs = ['wall','pm','room','polls','ideas','transfers','settings'];
 var communityItemArchiveVisible = {poll: false, idea: false};
 var communityItemBusy = {};
-var communityItemSync = {poll: {}, idea: {}};
+var communityItemBusyCommunity = {};
+var communityItemRefreshWait = {poll: false, idea: false};
 var communityItemArchiveCommunity = '';
 
 function esc(s) {
@@ -1012,9 +1019,27 @@ function showTab(name) {
   document.body.classList.toggle('chat-view', name === 'pm' || name === 'room');
   fitChatPanels();
   if (name === 'settings' && !browsePath) loadBrowse('');
-  if (name === 'docs') loadDocs();
+  if (name === 'docs') {
+    loadDocs();
+    scrollDocsTop();
+  } else {
+    paintDocsTop();
+  }
   if ((name === 'polls' || name === 'ideas') && currentCommunity() && communityItemsEnabled()) {
-    postJSON('/community-items-refresh', {community: currentCommunity()}).then(function () { tick(); }).catch(function (e) { notice(e.message); });
+    communityItemRefreshWait.poll = true;
+    communityItemRefreshWait.idea = true;
+    paintCommunityItemSync('poll');
+    paintCommunityItemSync('idea');
+    postJSON('/community-items-refresh', {community: currentCommunity()}).then(function () {
+      communityItemRefreshWait.poll = false;
+      communityItemRefreshWait.idea = false;
+      return tick();
+    }).catch(function (e) {
+      communityItemRefreshWait.poll = false;
+      communityItemRefreshWait.idea = false;
+      notice(e.message);
+      tick();
+    });
   }
 }
 // fitChatPanels gives the chat card the viewport space left under the shared header and tabs.
@@ -1239,9 +1264,12 @@ function profileDescription(id, community) {
   var prof = profileOf(id, community);
   return prof && prof.description ? prof.description : '';
 }
+function isBotPeer(id) {
+  return id === 'bot' || !!(state && state.bot_peer && id === state.bot_peer);
+}
 function authorName(id, stored, community) {
   if (!state) return short(id);
-  if (id === 'bot') return T.bot;
+  if (isBotPeer(id)) return T.bot;
   if (stored) return stored;
   if (id === state.self) return state.nickname || T.you;
   var prof = profileOf(id, community);
@@ -1268,7 +1296,7 @@ function imageSrc(url) {
 }
 function avatarMarkup(id, stored, community) {
   var src = '';
-  if (id === 'bot') src = imageSrc(state && state.bot_avatar);
+  if (isBotPeer(id)) src = imageSrc(state && state.bot_avatar);
   else if (state && id === state.self) src = imageSrc(state.avatar);
   else {
     var prof = profileOf(id, community);
@@ -2077,16 +2105,9 @@ function paintCommunityItemSync(kind) {
   if (!dot) return;
   var cid = currentCommunity();
   if (!cid) { dot.hidden = true; return; }
-  var info = communityItemSync[kind];
-  if (!info.community) {
-    info.community = cid;
-    info.status = 'idle';
-  } else if (info.community !== cid && !communityItemBusy[kind]) {
-    info.community = cid;
-    info.status = 'idle';
-  }
-  if (info.community !== cid) { dot.hidden = true; return; }
-  var st = communityItemBusy[kind] ? 'wait' : (info.status || 'idle');
+  var byCommunity = (state && state.community_item_sync && state.community_item_sync[cid]) || {};
+  var st = byCommunity[kind] || 'idle';
+  if (communityItemBusy[kind] || communityItemRefreshWait[kind]) st = 'wait';
   var tip = T['community_item_sync_' + st] || '';
   dot.hidden = false;
   dot.className = 'sync-dot' + (st === 'idle' ? '' : ' ' + st);
@@ -2111,14 +2132,22 @@ function incompatMark(p) {
   }
   return '<span class="incompat" data-tip="' + esc(tip) + '" role="img" aria-label="' + esc(tip) + '"><i></i>' + esc(T.peer_incompatible_badge || '') + '</span>';
 }
+// dirtyMark signals a peer whose announced version ends in dirty.
+// The claim is unsigned: the badge explains the announcement and does not
+// treat it as a proof of which program is running.
+function dirtyMark(p) {
+  if (!p || !p.dirty) return '';
+  var tip = T.peer_dirty || '';
+  return '<span class="incompat dirty" data-tip="' + esc(tip) + '" role="img" aria-label="' + esc(tip) + '"><i></i>' + esc(T.peer_dirty_badge || 'dirty') + '</span>';
+}
 // hostileMark signals profile text that needed reception sanitization. The
 // server and PROFILE paths carry the flag locally; it is never trusted as a
 // reason to skip sanitizing the text itself.
 function hostileMark(p, id, community, storedHostile) {
   var prof = profileOf(id, community);
   if (!storedHostile && !(p && p.hostile) && !(prof && prof.hostile)) return '';
-  var tip = T.peer_hostile || 'Potentiellement hostile';
-  var badge = T.peer_hostile_badge || 'Potentiellement hostile';
+  var tip = T.peer_hostile || 'profil ajusté';
+  var badge = T.peer_hostile_badge || 'profil ajusté';
   return '<span class="incompat hostile" data-tip="' + esc(tip) + '" role="img" aria-label="' + esc(tip) + '"><i></i>' + esc(badge) + '</span>';
 }
 function peopleHTML(list, selected, showModelToggle) {
@@ -2138,14 +2167,14 @@ function peopleHTML(list, selected, showModelToggle) {
     var id = esc(p.peer_id);
     var label = authorName(p.peer_id, '', currentCommunity());
     var description = profileDescription(p.peer_id, currentCommunity());
-    h += '<div class="person' + (selected === p.peer_id ? ' active' : '') + '" data-peer="' + id + '"><button type="button" class="pick" data-peer="' + id + '">' + avatarMarkup(p.peer_id) + '<span><strong>' + esc(label) + '</strong>' + incompatMark(p) + hostileMark(p, p.peer_id, currentCommunity()) + '<small>' + esc(p.endpoint || '') + (p.relay ? ' · ' + esc(T.relay_badge) : '') + '</small>' + (description ? '<small class="profile-description">' + esc(description) + '</small>' : '') + '</span></button></div>';
+    h += '<div class="person' + (selected === p.peer_id ? ' active' : '') + '" data-peer="' + id + '"><button type="button" class="pick" data-peer="' + id + '">' + avatarMarkup(p.peer_id) + '<span><strong>' + esc(label) + '</strong>' + incompatMark(p) + dirtyMark(p) + hostileMark(p, p.peer_id, currentCommunity()) + '<small>' + esc(p.endpoint || '') + (p.relay ? ' · ' + esc(T.relay_badge) : '') + '</small>' + (description ? '<small class="profile-description">' + esc(description) + '</small>' : '') + '</span></button></div>';
   });
   if (offline.length) {
     h += '<h3>' + esc(T.known_peers) + '</h3>';
     offline.forEach(function (p) {
       var offLabel = authorName(p.peer_id, '', currentCommunity());
       var description = profileDescription(p.peer_id, currentCommunity());
-      h += '<div class="person known">' + avatarMarkup(p.peer_id) + '<strong>' + esc(offLabel) + '</strong>' + incompatMark(p) + hostileMark(p, p.peer_id, currentCommunity()) + '<small>' + esc(p.endpoint || '') + '</small>' + (description ? '<small class="profile-description">' + esc(description) + '</small>' : '') + (p.incompatible ? '' : '<button type="button" class="action-button action-secondary" data-act="connect" data-peer="' + esc(p.peer_id) + '">' + esc(T.connect_peer) + '</button>') + '</div>';
+      h += '<div class="person known">' + avatarMarkup(p.peer_id) + '<strong>' + esc(offLabel) + '</strong>' + incompatMark(p) + dirtyMark(p) + hostileMark(p, p.peer_id, currentCommunity()) + '<small>' + esc(p.endpoint || '') + '</small>' + (description ? '<small class="profile-description">' + esc(description) + '</small>' : '') + (p.incompatible ? '' : '<button type="button" class="action-button action-secondary" data-act="connect" data-peer="' + esc(p.peer_id) + '">' + esc(T.connect_peer) + '</button>') + '</div>';
     });
   }
   return h;
@@ -2826,6 +2855,7 @@ function resetReportWindow() {
 // A missing nickname leaves the short id alone. stored is the name kept with the post.
 // community is explicit for reports so a peer's profile cannot cross communities.
 function reportWho(peer, stored, community) {
+  if (isBotPeer(peer)) return T.bot || 'Bot';
   var id = short(peer);
   var name = authorName(peer, stored, community);
   if (name && name !== id) return name + ' (' + id + ')';
@@ -3286,7 +3316,7 @@ function paintCommunityItems() {
     }
     var list = document.getElementById(panel + '-list');
     var listCommunity = list.dataset.community || '';
-    var pendingHere = communityItemBusy[kind] > 0 && communityItemSync[kind].community === cid;
+    var pendingHere = communityItemBusy[kind] > 0 && communityItemBusyCommunity[kind] === cid;
     if (!pendingHere || listCommunity !== cid) {
       if (list.innerHTML !== html) list.innerHTML = html;
       list.dataset.community = cid;
@@ -3476,13 +3506,35 @@ document.getElementById('panel-settings').addEventListener('toggle', function (e
 }, true);
 restoreSettingsOpen();
 let docsReady = false;
+// docsTopAfter is the window scroll, in pixels, that reveals the back-to-top button.
+var docsTopAfter = 128;
+// docsPanelOpen reports whether the documentation panel is the visible page.
+function docsPanelOpen() {
+  var panel = document.getElementById('panel-docs');
+  return !!(panel && !panel.hidden);
+}
+// scrollDocsTop returns the documentation view to the top of the window.
+// The article itself is not a scroll container, so resetting its scrollTop does nothing.
+function scrollDocsTop() {
+  window.scrollTo(0, 0);
+  document.documentElement.scrollTop = 0;
+  document.body.scrollTop = 0;
+  paintDocsTop();
+}
+// paintDocsTop shows the back-to-top button only while a scrolled guide is open.
+function paintDocsTop() {
+  var btn = document.getElementById('docs-top');
+  if (!btn) return;
+  var y = window.scrollY || document.documentElement.scrollTop || 0;
+  btn.hidden = !(docsPanelOpen() && y > docsTopAfter);
+}
 async function loadDoc(id) {
   var body = document.getElementById('docs-body');
-  if (!id) { body.innerHTML = ''; return; }
+  if (!id) { body.innerHTML = ''; scrollDocsTop(); return; }
   var r = await fetch('/manual?id=' + encodeURIComponent(id));
-  if (!r.ok) { body.textContent = T.docs_missing || ''; return; }
+  if (!r.ok) { body.textContent = T.docs_missing || ''; scrollDocsTop(); return; }
   body.innerHTML = await r.text();
-  body.scrollTop = 0;
+  scrollDocsTop();
 }
 async function loadDocs() {
   if (docsReady) return;
@@ -3502,10 +3554,24 @@ async function loadDocs() {
     docsReady = true;
     missing.hidden = true;
     chooser.hidden = false;
-    sel.innerHTML = list.map(function (d) {
-      return '<option value="' + esc(d.id) + '">' + esc(d.title) + '</option>';
-    }).join('');
-    // The menu is alphabetical by title. The tab still opens on README.md.
+    // The menu follows the audience folders. Titles stay alphabetical inside a section.
+    // The tab still opens on README.md.
+    var html = '';
+    var section = '';
+    list.forEach(function (d) {
+      var group = d.group || '';
+      if (!group && section) {
+        html += '</optgroup>';
+        section = '';
+      } else if (group && group !== section) {
+        if (section) html += '</optgroup>';
+        html += '<optgroup label="' + esc(d.group_label || group) + '">';
+        section = group;
+      }
+      html += '<option value="' + esc(d.id) + '">' + esc(d.title) + '</option>';
+    });
+    if (section) html += '</optgroup>';
+    sel.innerHTML = html;
     var preferred = 'README.md';
     Array.prototype.forEach.call(sel.options, function (o) {
       if (o.value === preferred) sel.value = preferred;
@@ -3519,6 +3585,18 @@ async function loadDocs() {
 }
 document.getElementById('docs-pick').addEventListener('change', function () {
   loadDoc(this.value);
+});
+document.getElementById('docs-top').addEventListener('click', function () {
+  scrollDocsTop();
+});
+window.addEventListener('scroll', paintDocsTop, {passive: true});
+document.addEventListener('keydown', function (ev) {
+  if (ev.key !== 'Home' || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+  if (!docsPanelOpen()) return;
+  var tag = (ev.target && ev.target.tagName) || '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (ev.target && ev.target.isContentEditable)) return;
+  ev.preventDefault();
+  scrollDocsTop();
 });
 document.getElementById('docs-body').addEventListener('click', function (ev) {
   var a = ev.target.closest && ev.target.closest('a[data-doc]');
@@ -4600,15 +4678,12 @@ function communityItemPost(kind, path, body, done, button) {
     button.disabled = true;
   }
   communityItemBusy[kind] = (communityItemBusy[kind] || 0) + 1;
-  communityItemSync[kind] = {community: body.community, status: 'wait'};
+  communityItemBusyCommunity[kind] = body.community;
   paintCommunityItemSync(kind);
   var form = document.getElementById('form-' + kind);
-  var succeeded = false;
   withFormPending(form, postJSON(path, body).then(function () {
-    succeeded = true;
     if (done) done();
   }).catch(function (e) {
-    communityItemSync[kind].status = 'off';
     notice(e.message);
   })).then(function () {
     if (button && button.dataset.actionPending) {
@@ -4616,9 +4691,6 @@ function communityItemPost(kind, path, body, done, button) {
       button.disabled = false;
     }
     communityItemBusy[kind] = Math.max(0, communityItemBusy[kind] - 1);
-    if (communityItemBusy[kind] === 0 && succeeded && communityItemSync[kind].status !== 'off') {
-      communityItemSync[kind].status = 'ok';
-    }
     paintCommunityItemSync(kind);
     if (communityItemBusy[kind] === 0) return tick();
   });

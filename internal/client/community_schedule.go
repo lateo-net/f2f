@@ -172,7 +172,7 @@ var defaultCommunityScheduler = newCommunityRequestScheduler(communityRequestGap
 // These requests are driven by form submissions and immediate UI refreshes, so
 // they must bypass the background community scheduler.
 func communityItemRequestPath(path string) bool {
-	if path == "/v1/wall" {
+	if path == "/v1/wall" || path == "/v1/wall/bot-report" {
 		return true
 	}
 	for _, prefix := range []string{

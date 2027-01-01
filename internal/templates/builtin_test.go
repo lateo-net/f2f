@@ -44,8 +44,8 @@ func TestDarkCSSIsAccepted(t *testing.T) {
 	if !strings.Contains(b.CSS, ".tok-k { color: #8ab4f8; }") || !strings.Contains(b.CSS, ".tok-s { color: #81c995; }") || !strings.Contains(b.CSS, ".tok-c { color: #9aa0a6; }") {
 		t.Fatal("dark theme should keep code colors readable")
 	}
-	if !strings.Contains(b.CSS, ".wall-sync, .delivery-status") || !strings.Contains(b.CSS, ".delivery-status.wait") || !strings.Contains(b.CSS, ".delivery-status.ok") || !strings.Contains(b.CSS, ".delivery-status.off") {
-		t.Fatal("dark theme should share the delivery pills with the wall")
+	if !strings.Contains(b.CSS, ".wall-sync, .delivery-status, .sync-dot") || !strings.Contains(b.CSS, ".sync-dot.wait") || !strings.Contains(b.CSS, ".sync-dot.ok") || !strings.Contains(b.CSS, ".sync-dot.off") {
+		t.Fatal("dark theme should share the delivery pills with the wall and the community lists")
 	}
 	if !strings.Contains(b.CSS, "#notice:not([hidden]) { background: #3a2412 !important; border-color: #e0a15a !important; color: #ffe8c7 !important; }") {
 		t.Fatal("dark theme should keep the warning banner readable")

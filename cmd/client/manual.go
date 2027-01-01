@@ -29,9 +29,24 @@ const maxManualBytes = 1 << 20
 var errManualDenied = errors.New("manual denied")
 
 // manualDoc is one markdown file the Documentation tab can open.
+// Group is the menu section. GroupLabel is that section's localized name.
 type manualDoc struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
+	ID         string `json:"id"`
+	Title      string `json:"title"`
+	Group      string `json:"group"`
+	GroupLabel string `json:"group_label"`
+}
+
+// manualGroupOrder is the Documentation menu order. It follows the README index:
+// introductions, then each audience folder.
+var manualGroupOrder = []string{
+	"presentation",
+	"utilisateurs",
+	"moderateurs",
+	"administrateurs",
+	"architecture",
+	"developpement",
+	"other",
 }
 
 // readmeOrder is the repository introductions included in the documentation menu.
@@ -91,8 +106,9 @@ func manualRoot() (string, bool) {
 var f2fWord = regexp.MustCompile(`(?i)(^|[\s(])f2f([\s)]|$)`)
 
 // listManual returns the guides under root, including those in docs subdirectories,
-// sorted by the title shown in the menu.
-// lang picks the labels used when a file's heading is only the project name.
+// grouped by audience and sorted by the title shown in the menu.
+// lang picks the labels used when a file's heading is only the project name,
+// and the names of the menu sections.
 func listManual(root, lang string) ([]manualDoc, error) {
 	var out []manualDoc
 	for _, name := range readmeOrder {
@@ -136,17 +152,84 @@ func listManual(root, lang string) ([]manualDoc, error) {
 		if len(out) == 0 {
 			return nil, err
 		}
-		sortManual(out)
+		finishManual(out, lang)
 		return out, nil
 	}
-	sortManual(out)
+	finishManual(out, lang)
 	return out, nil
 }
 
-// sortManual orders the documentation menu by title.
+// finishManual assigns each guide its menu section and sorts the list.
+func finishManual(docs []manualDoc, lang string) {
+	for i := range docs {
+		docs[i].Group = manualGroup(docs[i].ID)
+		docs[i].GroupLabel = manualGroupLabel(docs[i].Group, lang)
+	}
+	sortManual(docs)
+}
+
+// manualGroup returns the menu section for a guide id.
+// Root introductions and the license share the presentation section.
+// A path outside the known audience folders goes to other.
+func manualGroup(id string) string {
+	switch id {
+	case "README.md", "README-FR.md", "README-EN.md", "LICENSE":
+		return "presentation"
+	}
+	switch {
+	case strings.HasPrefix(id, "docs/utilisateurs/"):
+		return "utilisateurs"
+	case strings.HasPrefix(id, "docs/moderateurs/"):
+		return "moderateurs"
+	case strings.HasPrefix(id, "docs/administrateurs/"):
+		return "administrateurs"
+	case strings.HasPrefix(id, "docs/architecture/"):
+		return "architecture"
+	case strings.HasPrefix(id, "docs/developpement/"):
+		return "developpement"
+	default:
+		return "other"
+	}
+}
+
+// manualGroupLabel is the localized name of a Documentation menu section.
+func manualGroupLabel(group, lang string) string {
+	switch group {
+	case "presentation":
+		return i18n.T(lang, "docs_group_presentation")
+	case "utilisateurs":
+		return i18n.T(lang, "docs_group_users")
+	case "moderateurs":
+		return i18n.T(lang, "docs_group_moderators")
+	case "administrateurs":
+		return i18n.T(lang, "docs_group_admins")
+	case "architecture":
+		return i18n.T(lang, "docs_group_architecture")
+	case "developpement":
+		return i18n.T(lang, "docs_group_development")
+	default:
+		return i18n.T(lang, "docs_group_other")
+	}
+}
+
+// manualGroupRank is the menu position of a section. An unknown section sorts last.
+func manualGroupRank(group string) int {
+	for i, name := range manualGroupOrder {
+		if name == group {
+			return i
+		}
+	}
+	return len(manualGroupOrder)
+}
+
+// sortManual orders the documentation menu by section, then by title.
 // Accents and case do not move an entry. The same title keeps a stable file order.
 func sortManual(docs []manualDoc) {
 	sort.Slice(docs, func(i, j int) bool {
+		gi, gj := manualGroupRank(docs[i].Group), manualGroupRank(docs[j].Group)
+		if gi != gj {
+			return gi < gj
+		}
 		ki, kj := manualSortKey(docs[i].Title), manualSortKey(docs[j].Title)
 		if ki != kj {
 			return ki < kj
@@ -482,7 +565,7 @@ func listEmbeddedManual(lang string) ([]manualDoc, error) {
 	if len(out) == 0 {
 		return nil, errManualDenied
 	}
-	sortManual(out)
+	finishManual(out, lang)
 	return out, nil
 }
 

@@ -277,6 +277,17 @@ func TestVersionChangeKeepsAHandshakeStop(t *testing.T) {
 	}
 }
 
+// TestVersionDirtyReadsTheAnnouncedTreeState checks that only a three-field
+// version ending in dirty is marked. A clean or incomplete claim stays clear.
+func TestVersionDirtyReadsTheAnnouncedTreeState(t *testing.T) {
+	if !versionDirty("0123456789ab 2026-12-13 dirty") {
+		t.Fatal("a dirty version should be marked")
+	}
+	if versionDirty("0123456789ab 2026-12-13 clean") || versionDirty("unknown") || versionDirty("") {
+		t.Fatal("a clean or incomplete version was marked dirty")
+	}
+}
+
 // TestHomePageHidesConnectForAnIncompatiblePeer checks the chat badge and
 // that the Connect button is omitted when the direct link cannot open.
 func TestHomePageHidesConnectForAnIncompatiblePeer(t *testing.T) {
@@ -285,6 +296,10 @@ func TestHomePageHidesConnectForAnIncompatiblePeer(t *testing.T) {
 		`p.incompatible`,
 		`T.peer_incompatible`,
 		`T.peer_incompatible_badge`,
+		`function dirtyMark`,
+		`T.peer_dirty`,
+		`T.peer_dirty_badge`,
+		`dirtyMark(p)`,
 		`class="incompat"`,
 		`(p.incompatible ? '' : '<button type="button" class="action-button action-secondary" data-act="connect"`,
 		`state.server_incompatible`,

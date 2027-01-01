@@ -7,7 +7,7 @@ Légende :
 > [ ] = à faire. \
 > [?] = peut-être. 
 
-> **Pages liées :** [index de la documentation](../../README.md) · [guide administrateur](../administrateurs/ADMIN-GUIDE.md) · [guide utilisateur](../utilisateurs/USER-GUIDE.md) · [build](BUILD.md)
+> **Pages liées :** [index de la documentation](../../README.md) · [configuration](../administrateurs/CONFIG.md) · [guide utilisateur](../utilisateurs/USER-GUIDE.md) · [build](BUILD.md)
 
 ## Fait
 
@@ -98,7 +98,7 @@ Légende :
 
 - [?] **Connecteur PostgreSQL (serveur)** : préparer un connecteur PostgreSQL pour les grosses instances, avec un grand nombre de communautés et de contenu. L’endpoint du SGBDR serait configurable par l’admin (JSON et/ou variable d’environnement). Prévoir aussi un mécanisme d’ingestion/migration des données SQLite vers PostgreSQL (commande admin ou mécanisme dédié), avec validation, traçabilité et absence de perte de données.
 - [ ] Script d'assistance à la configuration
-- [ ] Modèle décisionnel de l’endpoint compatible Ollama : accélérer les évaluations YES/NO existantes de la modération (`handleModerateText` / `GenerateShort`), sans changer leur politique ; définir l’intégration du tag réservé et mesurer le gain avant activation.
+- [~] Modèle décisionnel de l’endpoint compatible Ollama : le tag est chargé par `/v1/systemone` lorsqu’il est configuré, et `/info llm` l’indique. Les évaluations YES/NO de la modération (`handleModerateText` / `GenerateShort`) restent sur le modèle standard. Il reste à brancher ces évaluations sur le modèle décisionnel, sans changer leur politique, et à mesurer le gain avant activation. La route décisionnelle n’accepte pas `num_ctx` ; `d1:3b` se charge avec la fenêtre 16384 de son modèle.
 - [ ] Envisager l'utilisation d'un modèle type Guard/Guardian dédié à la modération (ex : `granite3-guardian:2b`) : intégration, évaluation et calibrage avant activation. On pourrait ajouter un champ `ollama_guard_model` pour cette configuration.
 
 ## À faire — Validations transverses
@@ -117,21 +117,22 @@ Légende :
 - [x] **UI client après redémarrage** : identifiant de processus exposé dans `/state`, rechargement complet en cas de changement et page HTML sans cache ; tests de cycle de vie ajoutés.
 - [~] Interface déconnectée du client : les échecs répétés de `/state` affichent désormais un bandeau explicite dans une page déjà ouverte, distinct d'un serveur distant injoignable. Une page jamais chargée alors que le client est déjà arrêté reste à traiter par un mécanisme externe à ce serveur local.
 - [~] Support IPv6 complet dans les connexions P2P : l’écoute mixte, la priorité IPv4 sur le réseau local, les zones link-local et une découverte locale signée sont implémentés ; reste à valider les cas sans adresse utilisable et l’intégration de bout en bout.
+- [ ] **Recherche dans la documentation** : recherche classique locale dans l’onglet Documentation, sur les mêmes guides que le menu, archives exclues. Un résultat indique le guide et la section, et l’ouvre. La requête, le nombre de résultats et les extraits sont bornés. Cette recherche reste sur le client, sans serveur ni modèle.
 - [?] **RAG sur bibliothèque(s) de documents locaux (client)** : évaluer une recherche augmentée par récupération sur les documents locaux du client, avec indexation incrémentale, permissions par communauté et absence de fuite du contenu vers le serveur ou le LLM.
-- [?] Packaging (deb, Homebrew, Windows installer, pkg FreeBSD)
+- [?] Packaging (rpm, deb, Windows installer, Homebrew, pkg FreeBSD)
 
 ## À faire — Communications et sondages
 
-- [~] Chat vocal (PM et chatroom) :
+- [x] Chat vocal (PM et chatroom) :
   - [x] Signalisation chiffrée, file locale bornée et roster optionnel : session directe préférée, rejeu de lecture refusé, salon limité à 8, modes client/hybrid/server distincts.
   - [~] Interface WebRTC pour les appels PM et chatroom : page `/voice` et flux simulés implémentés ; validation avec deux navigateurs réels à faire.
   - [~] Indicateur visuel lorsqu’un participant est en train de parler : analyse locale de l’audio implémentée, validation navigateur à faire.
   - [~] Coupe du son distincte pour tous les PM d’un côté et pour la chatroom de l’autre : deux flux microphone indépendants implémentés, validation navigateur à faire.
   - [x] Chatbox sur `/voice` : le chat privé et le chat de salon déjà chiffrés, sans second canal de messages, avec l’avatar de chaque auteur.
   - [x] Affichage de `/voice` : l’espace principal est réservé au partage de fenêtre et laisse voir le thème ; commandes, participants et discussion sont dans des panneaux latéraux repliables et un peu transparents. Appel privé, chatroom et participants sont repliés au départ, avec le nombre de participants visible. Les panneaux de la colonne de droite peuvent être masqués, sauf la discussion, qui prend alors toute la hauteur.
-  - [~] Transcription de session : désactivée tant que `ollama_transcribe_model` est vide ; après l’appel, le participant peut envoyer un enregistrement WAV d’au plus 256 Mio et 7200 secondes et télécharger le texte. `/info llm` indique le modèle audio au modérateur. Validation navigateur et présence du modèle sur l’endpoint à faire.
+  - [x] Transcription de session : désactivée tant que `ollama_transcribe_model` est vide ; après l’appel, le participant peut envoyer un enregistrement WAV d’au plus 256 Mio et 7200 secondes et télécharger le texte. `/info llm` indique le modèle audio au modérateur. `ollama_transcribe_num_ctx` charge ce modèle avec la fenêtre choisie. Validation navigateur et présence du modèle sur l’endpoint à faire.
 - [?] Relais de chat par un pair, si le serveur est indisponible et que le lien direct échoue. Hors du premier chantier d’annuaire : les trames resteraient chiffrées, sans droit de modération.
-- [~] Sondages de communauté :
+- [x] Sondages de communauté :
   - [x] Tous les membres peuvent proposer un sondage.
   - [x] Maximum 2 sondages actifs par membre, sans limite pour le modérateur.
   - [x] Le créateur du sondage et le modérateur peuvent le supprimer ou l’archiver.
@@ -139,14 +140,16 @@ Légende :
   - [x] Options de sondage, vote, changement ou retrait du vote et compteurs de résultats.
   - [x] Signalements, ignore modérateur et compteur d’éléments actifs dans l’onglet.
   - [x] Compteurs des onglets publiés dans la présence, sans polling `/count`.
-  - [ ] Validation de bout en bout avec un client et un serveur locaux.
-- [~] Boîte à idées de communauté :
+  - [x] Pastille de synchro avec le serveur.
+  - [x] Validation de bout en bout avec un client et un serveur locaux.
+- [x] Boîte à idées de communauté :
   - [x] Maximum 2 idées actives par membre, sans limite pour le modérateur.
   - [x] Les idées peuvent être anonymes (case à cocher).
   - [x] Champ « titre » facultatif pour les idées, avec première phrase/paragraphe comme titre de repli.
   - [x] Possibilité de réagir comme sur le Wall, avec changement ou retrait de la reaction.
   - [x] Modération et archivage identiques à ceux des sondages.
   - [x] Signalements, ignore modérateur et compteur d’éléments actifs dans l’onglet.
+  - [x] Pastille de synchro avec le serveur.
 
 ## À faire — Références documentaires
 

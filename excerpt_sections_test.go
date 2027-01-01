@@ -55,3 +55,17 @@ func TestExcerptUsesCommunityItemsGuide(t *testing.T) {
 		t.Fatalf("idea excerpt = %q", idea)
 	}
 }
+
+// TestExcerptUsesVoiceGuide checks that a voice security question selects the
+// dedicated guide instead of an unrelated chapter of the user guide.
+func TestExcerptUsesVoiceGuide(t *testing.T) {
+	got := Excerpt("que voit le serveur pendant un appel vocal", false)
+	for _, want := range []string{"Appels vocaux", "Ce que le serveur voit", "métadonnées de routage"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("voice excerpt lacks %q: %q", want, got)
+		}
+	}
+	if strings.Contains(got, "Guide administrateur") {
+		t.Fatalf("admin text leaked into a voice excerpt: %q", got)
+	}
+}

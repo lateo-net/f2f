@@ -36,11 +36,15 @@ const wallConflictTries = 4
 // wallJob is one signed append or drop waiting to be sent.
 // Plain is the JSON that will be encrypted. It is nil for a drop.
 // Rev is the local wall revision this job belongs to.
+// Bot marks a report the server must store under the bot identity.
+// Ticket is the one-time warn proof for that bot report.
 type wallJob struct {
-	Kind  string
-	Plain []byte
-	Hash  string
-	Rev   uint64
+	Kind   string
+	Plain  []byte
+	Hash   string
+	Rev    uint64
+	Bot    bool
+	Ticket string
 }
 
 // wallRec is one chain entry as GET /v1/wall lists it.
@@ -245,6 +249,7 @@ func (c *Client) sendWallJob(server, cid, secret, prev string, job wallJob) (act
 		"kind":         job.Kind,
 		"public_key":   base64.StdEncoding.EncodeToString(c.identity.PublicKey),
 	}
+	path := "/v1/wall"
 	if job.Kind == "drop" {
 		payload = protocol.WallDropPayload(job.Hash)
 		body["hash"] = job.Hash
@@ -258,9 +263,21 @@ func (c *Client) sendWallJob(server, cid, secret, prev string, job wallJob) (act
 			return "drop", "", ""
 		}
 		b64 := base64.StdEncoding.EncodeToString(blob)
-		payload = protocol.WallAppendPayload(prev, job.Kind, b64)
 		body["prev"] = prev
 		body["body"] = b64
+		if job.Bot {
+			// The member proves the warn ticket. The server stores the
+			// record under the bot identity, which this client cannot sign.
+			if job.Ticket == "" {
+				return "drop", "", ""
+			}
+			path = "/v1/wall/bot-report"
+			payload = protocol.BotReportPayload(prev, b64, job.Ticket)
+			body["ticket"] = job.Ticket
+			delete(body, "kind")
+		} else {
+			payload = protocol.WallAppendPayload(prev, job.Kind, b64)
+		}
 	}
 	st := client.SignStamp(cid, string(payload), c.identity)
 	body["timestamp"] = st.Timestamp
@@ -270,7 +287,7 @@ func (c *Client) sendWallJob(server, cid, secret, prev string, job wallJob) (act
 	if err != nil {
 		return "drop", "", ""
 	}
-	resp, err := httpClient.Post(server+"/v1/wall", "application/json", bytes.NewReader(jb))
+	resp, err := httpClient.Post(server+path, "application/json", bytes.NewReader(jb))
 	if err != nil || resp == nil {
 		return "stop", "", ""
 	}

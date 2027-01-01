@@ -220,6 +220,7 @@ func main() {
 	if v, ok := os.LookupEnv("OLLAMA_TRANSCRIBE_MODEL"); ok {
 		cfg.OllamaTranscribeModel = normalizeTranscribeModel(v)
 	}
+	applyOllamaNumCtxEnv(&cfg)
 	if v := os.Getenv("F2F_MOD"); v != "" {
 		cfg.ModLevel = v
 	}
@@ -319,8 +320,9 @@ func main() {
 	s.metricsInterval = time.Duration(cfg.MetricsIntervalMinutes) * time.Minute
 	s.cleanupIndexes(s.indexTTLHours)
 	s.ipWhitelist = ipWhitelist
-	s.ollamaDecisionModel = cfg.OllamaDecisionModel
+	s.setDecisionModel(cfg.OllamaURL, cfg.OllamaDecisionModel)
 	s.setTranscribeModel(cfg.OllamaURL, cfg.OllamaTranscribeModel)
+	s.applyOllamaContexts(cfg)
 	termsText, termsHash, termsTooLong := prepareTerms(cfg.Terms)
 	cfg.Terms = termsText
 	s.terms = termsText
@@ -360,6 +362,15 @@ func main() {
 		s.ollamaExpert.Healthy()
 		go s.watchOllamaConnector(s.ollamaExpert, nil)
 	}
+	if s.ollamaDecision != nil && s.ollamaDecision.Enabled() {
+		s.ollamaDecision.Healthy()
+		go s.watchOllamaConnector(s.ollamaDecision, nil)
+	}
+	if s.ollamaTranscribe != nil && s.ollamaTranscribe.Enabled() {
+		s.ollamaTranscribe.Healthy()
+		go s.watchOllamaConnector(s.ollamaTranscribe, nil)
+	}
+	go s.preloadOllamaModels()
 	s.reportIndexPressure(false)
 	if cfg.ModPrompt != "" {
 		s.store.SetSetting("mod_prompt", cfg.ModPrompt)
@@ -395,6 +406,7 @@ func main() {
 	mux.HandleFunc("/v1/relay", s.handleRelay)
 	mux.HandleFunc("/v1/index", s.handleIndex)
 	mux.HandleFunc("/v1/wall", s.handleWall)
+	mux.HandleFunc("/v1/wall/bot-report", s.handleBotReport)
 	mux.HandleFunc("/v1/community/hook", s.handleCommunityHook)
 	mux.HandleFunc("/v1/hook/", s.handleHookIngest)
 	mux.HandleFunc("/v1/community/challenge", s.handleCommunityChallenge)
