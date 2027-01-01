@@ -2,6 +2,11 @@
 
 > **Pages liées :** [index de la documentation](../../README.md) · [guide utilisateur](USER-GUIDE.md) · [appels vocaux](VOICE.md) · [installation du serveur](../administrateurs/INSTALL-SERVER.md)
 
+## Prérequis
+
+- Facultatif : `notify-send` sous Linux pour les notifications, et `xdg-open` pour ouvrir l’interface ou un dossier
+- Facultatif, pour le canal `dev` : `git`, et `go` si le client doit être recompilé
+
 ## Binaire signé
 
 Il est recommandé d'utiliser le binaire de la release signée. La signature Ed25519 couvre `manifest.json`. Le manifeste donne l’empreinte SHA-256 de chaque fichier.

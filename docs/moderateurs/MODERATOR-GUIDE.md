@@ -26,9 +26,9 @@ Le serveur n’accepte ces actions que du modérateur, et jamais contre lui-mêm
 
 Si les index occupent 80 % ou plus de la mémoire réservée, un bandeau te le dit. Les autres membres ne le voient pas. S’il y a des avertissements de déploiement, le bouton **Avertissements** apparaît dans la barre supérieure, à côté de **Signalements**. Tant qu’il reste des avertissements, ce bouton se distingue et pulse jusqu’à l’ouverture de la fenêtre. La fenêtre les classe en Élevé, Modéré et Faible. Elle signale notamment une écoute hors boucle locale, l’absence de proxy, un port d’écoute non bloqué, un contrôle du pare-feu impossible, `allow_loopback`, `allow_private`, une liste d’adresses vide, des ports pair-à-pair libres, la création autorisée, une transcription sans proxy, une mise à jour HTTP, un endpoint d’inférence hors de la machine, ou `review_reported`. Un réglage attendu sur un LAN fermé reste indiqué, sans être présenté comme une faute. Les autres membres ne voient pas cette fenêtre. `/status` ajoute, pour toi seul, la RAM du serveur et la place des index en mémoire. Près de la limite, le bot rappelle que l’administrateur peut activer `persist_indexes`. Les seuils sont dans [Configuration](../administrateurs/CONFIG.md).
 
-`/status` ajoute un résumé SMART si `smartctl` est disponible. Les détails par disque n’exposent ni chemin, ni numéro de série, ni modèle.
+`/status` ajoute un résumé SMART si `smartctl` est disponible, et la VRAM si `nvtop` répond. Les détails par disque n’exposent ni chemin, ni numéro de série, ni modèle.
 
-Les commandes `/info part`, `/info mem`, `/info gpu`, `/info load`, `/info temp` et `/info llm` ne sont proposées qu’à toi. `/info llm` indique aussi le modèle audio, ou « désactivé ». L’adresse de l’endpoint n’y figure pas. `/info api` reste proposé à tous les membres.
+Les commandes `/info part`, `/info mem`, `/info gpu`, `/info load`, `/info temp` et `/info llm` ne sont proposées qu’à toi. `/info part` utilise `df`, `/info mem` utilise `free`. `/info gpu` essaie `nvtop`, `nvidia-smi`, `amd-smi`, puis `gpustat`, et se rabat sur les informations du noyau. `/info temp` lit les capteurs exposés par le noyau. `/info llm` indique aussi le modèle audio, ou « désactivé ». L’adresse de l’endpoint n’y figure pas. `/info api` reste proposé à tous les membres.
 
 ## Quitter et laisser le rôle
 

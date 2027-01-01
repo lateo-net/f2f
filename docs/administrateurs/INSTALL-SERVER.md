@@ -7,7 +7,9 @@ Le serveur est prévu pour Linux.
 ## Prérequis
 
 - Linux et systemd
-- Facultatif : endpoint compatible Ollama, et `smartctl` pour `/status`
+- Facultatif : endpoint compatible Ollama
+- Facultatif, pour les lectures du modérateur : `df` (`/info part`), `free` (`/info mem`), `smartctl` (résumé SMART de `/status`), `nvtop`, `nvidia-smi`, `amd-smi` ou `gpustat` (`/info gpu` ; `nvtop` sert aussi à la VRAM de `/status`)
+- Facultatif, pour le contrôle du pare-feu : `firewall-cmd`, `nft`, `iptables` ou `ip6tables`
 - Go 1.26.0 ou plus récent, seulement pour une compilation locale
 
 ## Binaire signé
@@ -68,11 +70,15 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now f2f-server
 ```
 
-Vérifie avec `systemctl status f2f-server` et `curl http://127.0.0.1:8080/health`.
-
-L’unité d’exemple restreint le processus. Elle lit `/etc/f2f` et n’écrit que dans `/var/lib/f2f`. Si le fichier de configuration n’est pas accessible en écriture, lance `config sync` à part.
-
 Adapte `/etc/f2f/server.json` avant le premier démarrage exposé. Les clés sont dans [Configuration](CONFIG.md). `-debug` ou `F2F_DEBUG=1` journalise méthode, chemin, statut et durée. Les jetons de webhook sont masqués.
+
+L’unité d’exemple restreint le processus. Elle lit `/etc/f2f` et n’écrit que dans `/var/lib/f2f`. Si le fichier de configuration n’est pas accessible en écriture, lance `f2f-server config sync` à part.
+
+Différents outils comme `smartctl`, `nvtop`, `nvidia-smi`, `amd-smi` et `gpustat` ouvrent les disques ou les GPU. Dans l’unité d’exemple, `PrivateDevices=true` est en commentaire. Décommenter cette ligne cache ces périphériques au processus : le résumé SMART et la VRAM de `/status`, ainsi que `/info gpu`, indiquent alors que l’information manque. `/info temp` lit les capteurs exposés par le noyau.
+
+> Le serveur fonctionne sans ces outils facultatifs. La commande concernée indique alors que l’information manque.
+
+Vérifie avec `systemctl status f2f-server` et `curl http://127.0.0.1:8080/health`.
 
 ## Compilation locale
 
@@ -108,4 +114,4 @@ Arrête le service, sauvegarde la base, applique, puis redémarre. Le détail es
 
 ## Hébergement mutualisé
 
-Une preuve de concept est archivée dans `docs/archives/SHARED-HOSTING.md`. Elle fonctionne, mais elle n’est pas applicable : exécuter `f2f-server` ne respecte pas les conditions de la plupart des hébergements mutualisés : pour une installation sur internet, un VPS ou le self-hosting est requis.
+Une preuve de concept est archivée dans `docs/archives/SHARED-HOSTING.md`. Elle fonctionne, mais elle n’est pas applicable : exécuter `f2f-server` ne respecte pas les conditions de la plupart des hébergements mutualisés : pour une installation sur internet, un VPS ou le self-hosting s'imposent.
