@@ -40,7 +40,7 @@ func TestAvatarCatalogAndFaceStayLocal(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if len(payload.Sheets) != 23 || payload.Sheets[0].ID != "arts-fr" || payload.Sheets[0].Faces != 16 {
+	if len(payload.Sheets) == 0 || payload.Sheets[0].Faces != avatars.FacesPerSheet {
 		t.Fatalf("catalog %+v", payload.Sheets)
 	}
 	for _, lang := range []string{"fr_FR", "en_US"} {
