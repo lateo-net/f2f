@@ -11,7 +11,7 @@
 - [Fichiers](docs/utilisateurs/FILES.md) — partager, chercher, télécharger.
 - [Chat et mur](docs/utilisateurs/CHAT.md) — profil, salon, messages privés, mur.
 - [Appels vocaux](docs/utilisateurs/VOICE.md) — appels privés, chatroom, transcription et sécurité.
-- [Installation du client](docs/utilisateurs/INSTALL-CLIENT.md) — compilation, lancement et configuration du client.
+- [Installation du client](docs/utilisateurs/INSTALL-CLIENT.md) — binaire signé, lancement et configuration du client.
 - [Community items : sondages et boîte à idées](docs/utilisateurs/COMMUNITY-ITEMS.md) — création, vote, archives et confidentialité.
 - [Templates d’interface](docs/utilisateurs/TEMPLATE-GUIDE.md) — création et envoi des templates.
 - [Limites des templates](docs/utilisateurs/TEMPLATE-LIMITS.md) — tailles, noms et règles d’ingestion.
@@ -26,7 +26,7 @@
 
 ## Administrateurs
 
-- [Installation du serveur](docs/administrateurs/INSTALL-SERVER.md) — déploiement du serveur sur Linux.
+- [Installation du serveur](docs/administrateurs/INSTALL-SERVER.md) — binaire signé et déploiement du serveur sur Linux.
 - [Guide administrateur](docs/administrateurs/ADMIN-GUIDE.md) — commandes, journaux, sauvegarde.
 - [Configuration du serveur](docs/administrateurs/CONFIG.md) — clés, variables et synchronisation.
 - [Mises à jour](docs/administrateurs/UPDATES.md) — clients et serveur.

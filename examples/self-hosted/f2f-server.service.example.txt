@@ -10,6 +10,7 @@ Group=f2f
 ExecStart=/usr/local/bin/f2f-server -config /etc/f2f/server.json
 Restart=on-failure
 RestartSec=5s
+UMask=0077
 
 # Optional overrides (take precedence over the config file)
 # Environment=F2F_MOD=warn
@@ -33,9 +34,12 @@ RestrictSUIDSGID=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
 SystemCallArchitectures=native
-RestrictAddressFamilies=AF_INET AF_INET6
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 CapabilityBoundingSet=
 AmbientCapabilities=
+ProtectProc=invisible
+RemoveIPC=true
+KeyringMode=private
 
 # Writable paths
 ReadWritePaths=/var/lib/f2f
