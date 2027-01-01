@@ -308,6 +308,10 @@ type Client struct {
 	hookPulling            atomic.Bool
 	indexMemory            string
 	indexMemoryPct         int
+	exposure               []client.ExposureItem // moderator-only deployment warnings from the server
+	exposurePort           int                   // listen port named by the exposure warning
+	hooksDisabled          bool                  // administrator turned forge webhooks off
+	filesDisabled          bool                  // administrator turned file search and sharing off
 	// indexIncomplete is true when the current in-memory index is not known to
 	// be a complete, validated snapshot. Publication fails closed until a full
 	// or incremental pass completes successfully.

@@ -39,6 +39,13 @@ func (c *Client) pullWorkflowHooks() {
 	if c == nil || !c.serverWorkAllowed() || !c.hookPulling.CompareAndSwap(false, true) {
 		return
 	}
+	c.mu.RLock()
+	hooksOff := c.hooksDisabled
+	c.mu.RUnlock()
+	if hooksOff {
+		c.hookPulling.Store(false)
+		return
+	}
 	defer c.hookPulling.Store(false)
 	c.mu.RLock()
 	comms := append([]CommunityConfig(nil), c.config.Communities...)

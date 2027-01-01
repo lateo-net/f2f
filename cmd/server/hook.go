@@ -59,6 +59,18 @@ func (s *Server) handleCommunityHook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "hook store unavailable", http.StatusInternalServerError)
 		return
 	}
+	// The administrator switch refuses new addresses and new notices.
+	// Status and disable stay available so a moderator can clear a leftover address.
+	if s.hooksDisabled && action != "disable" && action != "status" && action != "pull" {
+		c.mu.Unlock()
+		http.Error(w, "hooks disabled", http.StatusForbidden)
+		return
+	}
+	if s.hooksDisabled && (action == "status" || action == "pull") {
+		c.mu.Unlock()
+		writeHookJSON(w, map[string]any{"enabled": false, "events": []any{}})
+		return
+	}
 	switch action {
 	case "enable", "rotate":
 		token, hash, err := newHookToken()
@@ -126,6 +138,10 @@ func (s *Server) handleHookIngest(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.store == nil {
 		http.Error(w, "hook store unavailable", http.StatusInternalServerError)
+		return
+	}
+	if s.hooksDisabled {
+		http.NotFound(w, r)
 		return
 	}
 	token := strings.TrimPrefix(r.URL.Path, "/v1/hook/")

@@ -742,6 +742,9 @@ func (c *Client) requestBackup(path, community string) error {
 // symlink back into a refused tree. A root can have only one scope: duplicate
 // roots would make the wire-format relative names ambiguous and abort indexing.
 func (c *Client) addSharedDir(path, community string, confirm bool) error {
+	if !c.filesAllowed() {
+		return fmt.Errorf("recherche et partage de fichiers désactivés")
+	}
 	clean, err := classifyShare(path)
 	if err != nil && (!errors.Is(err, errShareConfirm) || !confirm) {
 		return err

@@ -65,6 +65,8 @@ func (c *Client) probeServer() {
 				ThemesRev         string          `json:"themes_rev"`
 				PeerEventsHold    bool            `json:"peer_events_hold"`
 				CommunityItems    *bool           `json:"community_items"`
+				Hooks             *bool           `json:"hooks"`
+				Files             *bool           `json:"files"`
 				ClientUpdates     json.RawMessage `json:"client_updates"`
 				VoiceRoomMetadata string          `json:"voice_room_metadata"`
 				Version           string          `json:"version"`
@@ -91,6 +93,14 @@ func (c *Client) probeServer() {
 			c.filterWords = words
 			if info.CommunityItems != nil {
 				c.communityItemsDisabled = !*info.CommunityItems
+			}
+			// A missing key is an older server: forge hooks stay available.
+			if info.Hooks != nil {
+				c.hooksDisabled = !*info.Hooks
+			}
+			// A missing key is an older server: file search and sharing stay available.
+			if info.Files != nil {
+				c.filesDisabled = !*info.Files
 			}
 			c.mu.Unlock()
 			// A body that did not decode leaves the previous port ranges in place.
@@ -234,6 +244,8 @@ func (c *Client) refreshModerator() {
 	memoryLevel := ""
 	memoryPct := 0
 	memoryFound := false
+	var exposure []client.ExposureItem
+	exposurePort := 0
 	for _, comm := range comms {
 		if comm.ID == "" {
 			continue
@@ -243,9 +255,11 @@ func (c *Client) refreshModerator() {
 			creators[comm.ID] = true
 			mod = true
 			if !memoryFound {
-				level, pct, memoryErr := client.GetIndexMemory(server, comm.ID, c.identity, comm.Secret)
-				if memoryErr == nil && level != "" {
-					memoryLevel, memoryPct = level, pct
+				info, memoryErr := client.GetCreatorInfo(server, comm.ID, c.identity, comm.Secret)
+				if memoryErr == nil {
+					memoryLevel, memoryPct = info.Level, info.Percent
+					exposure = append([]client.ExposureItem(nil), info.Exposure...)
+					exposurePort = info.ExposurePort
 					memoryFound = true
 				}
 			}
@@ -262,6 +276,8 @@ func (c *Client) refreshModerator() {
 	c.creatorOf = creators
 	c.indexMemory = memoryLevel
 	c.indexMemoryPct = memoryPct
+	c.exposure = exposure
+	c.exposurePort = exposurePort
 	c.mu.Unlock()
 }
 
@@ -566,6 +582,10 @@ func (c *Client) handleState(w http.ResponseWriter, r *http.Request) {
 		"ollama_expert":           c.ollamaExpert,
 		"index_memory":            c.indexMemory,
 		"index_memory_percent":    c.indexMemoryPct,
+		"exposure":                append([]client.ExposureItem(nil), c.exposure...),
+		"exposure_port":           c.exposurePort,
+		"hooks_allowed":           !c.hooksDisabled,
+		"files_allowed":           !c.filesDisabled,
 		"listen":                  c.config.ListenAddr,
 		"self":                    c.identity.ID,
 		"language":                c.config.Language,

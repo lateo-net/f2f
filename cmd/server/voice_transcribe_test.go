@@ -46,6 +46,26 @@ func TestLoadConfigTranscribeDefault(t *testing.T) {
 	if got := loadConfig(path).OllamaTranscribeModel; got != "lfm3-audio" {
 		t.Fatalf("configured = %q", got)
 	}
+	if !loadConfig("").AllowTranscribe || !loadConfig("").AllowHooks || !loadConfig("").AllowFiles {
+		t.Fatal("omitted admin switches should stay on")
+	}
+	if err := os.WriteFile(path, []byte(`{"allow_transcribe":false,"allow_hooks":false,"allow_files":false}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := loadConfig(path)
+	if cfg.AllowTranscribe || cfg.AllowHooks || cfg.AllowFiles {
+		t.Fatalf("explicit off: transcribe=%v hooks=%v files=%v", cfg.AllowTranscribe, cfg.AllowHooks, cfg.AllowFiles)
+	}
+}
+
+// TestTranscribeSwitchOverridesTheModel checks that allow_transcribe false
+// keeps the route closed even when a speech model is configured.
+func TestTranscribeSwitchOverridesTheModel(t *testing.T) {
+	s := &Server{transcribeDisabled: true}
+	s.setTranscribeModel("http://127.0.0.1:9", "lfm3-audio")
+	if s.voiceTranscribeEnabled() {
+		t.Fatal("transcription stayed open after the administrator switch")
+	}
 }
 
 // TestTranscribeStaysOffWithoutModel checks that an endpoint alone does not

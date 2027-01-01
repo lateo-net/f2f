@@ -71,7 +71,7 @@ func indexRefreshWait(kind string) time.Duration {
 // repeat the same ask cannot turn it into a loop. Each kind has its own clock.
 // Presence was just accepted on the heartbeat, so this send does not announce it again.
 func (c *Client) noteIndexRefresh(server string, generation uint64, cid, kind string) {
-	if cid == "" || (kind != "1" && kind != "2") {
+	if cid == "" || (kind != "1" && kind != "2") || !c.filesAllowed() {
 		return
 	}
 	// The throttle belongs to one server/configuration snapshot. A receipt or

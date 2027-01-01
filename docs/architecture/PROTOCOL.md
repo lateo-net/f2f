@@ -34,7 +34,7 @@ Après 8 échecs de signature, l’adresse est verrouillée progressivement, de 
 | GET/POST | `/v1/community/wall-rekey` | Relecture et réécriture du mur par le modérateur après un renouvellement |
 | GET/POST | `/v1/community/item-rekey` | Relecture et réécriture des sondages, idées et réponses par le modérateur après un renouvellement |
 | GET | `/v1/role` | Rôle du pair dans la communauté. Signature `role` ; l’identifiant annoncé doit être l’empreinte de la clé |
-| GET/POST | `/v1/index` | Lecture et stockage d’index chiffrés |
+| GET/POST | `/v1/index` | Lecture et stockage d’index chiffrés. `allow_files` à faux répond `403` |
 | GET/POST | `/v1/wall` | Lecture et ajouts au mur chiffré |
 | POST | `/v1/community/poll`, `/v1/community/idea` | Création d’un sondage ou d’une idée chiffrée |
 | GET | `/v1/community/polls`, `/v1/community/ideas` | Liste active et compteur d’éléments |

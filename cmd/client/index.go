@@ -1103,6 +1103,9 @@ type indexPushJob struct {
 // forced startup send. A different fingerprint is uploaded.
 // The caller has already announced presence, or does so itself.
 func (c *Client) pushIndexesFrom(force bool, only string, held map[string]bool) {
+	if !c.filesAllowed() {
+		return
+	}
 	if !c.serverWorkAllowed() {
 		c.mu.Lock()
 		c.indexPushPending = true
@@ -1399,6 +1402,10 @@ func (c *Client) handleReindex(w http.ResponseWriter, r *http.Request) {
 	}
 	if !req.Confirm {
 		http.Error(w, "confirm", http.StatusBadRequest)
+		return
+	}
+	if !c.filesAllowed() {
+		http.Error(w, "recherche et partage de fichiers désactivés", http.StatusForbidden)
 		return
 	}
 	if c.indexPaused.Load() {

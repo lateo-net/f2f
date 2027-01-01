@@ -378,6 +378,10 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	// POST stores an encrypted file index, GET returns the community's blobs.
 	// Search queries are not sent here; this only bounds the stored accelerator.
 	// Uploads have their own budget so a fetch flood and an upload flood do not share it.
+	if s.filesDisabled {
+		http.Error(w, "file sharing disabled", http.StatusForbidden)
+		return
+	}
 	if r.Method == http.MethodPost {
 		if !s.allowIndexPost(clientIP(r)) {
 			debugHTTPf("POST /v1/index refused reason=source_ip_rate_limit")

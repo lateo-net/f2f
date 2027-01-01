@@ -52,29 +52,29 @@ type Face struct {
 // knownSheets lists the grids in display order, with the locale key of each title.
 // A new PNG that is not in this list is still offered, after these sheets.
 var knownSheets = []Sheet{
-	{ID: "arts-fr", Title: "avatar_sheet_arts"},
-	{ID: "catholicism-fr", Title: "avatar_sheet_catholicism"},
-	{ID: "discoveries-fr", Title: "avatar_sheet_discoveries"},
-	{ID: "food-fr_1", Title: "avatar_sheet_food_1"},
-	{ID: "food-fr_2", Title: "avatar_sheet_food_2"},
 	{ID: "history-fr", Title: "avatar_sheet_history"},
 	{ID: "monuments-fr", Title: "avatar_sheet_monuments"},
+	{ID: "catholicism-fr", Title: "avatar_sheet_catholicism"},
 	{ID: "paintings-fr", Title: "avatar_sheet_paintings"},
 	{ID: "sports-fr", Title: "avatar_sheet_sports"},
 	{ID: "territories-fr", Title: "avatar_sheet_territories"},
+	{ID: "girls-fr", Title: "avatar_sheet_girls"},
 	{ID: "army-fr", Title: "avatar_sheet_army"},
+	{ID: "arts-fr", Title: "avatar_sheet_arts"},
+	{ID: "discoveries-fr", Title: "avatar_sheet_discoveries"},
 	{ID: "animals-fr", Title: "avatar_sheet_animals"},
 	{ID: "birds-fr", Title: "avatar_sheet_birds"},
 	{ID: "canids-fr", Title: "avatar_sheet_canids"},
 	{ID: "felinids-fr", Title: "avatar_sheet_felinids"},
-	{ID: "girls-fr", Title: "avatar_sheet_girls"},
-	{ID: "marine-fr", Title: "avatar_sheet_marine"},
 	{ID: "marsupials-fr", Title: "avatar_sheet_marsupials"},
 	{ID: "mustelids-fr", Title: "avatar_sheet_mustelids"},
-	{ID: "river-fr", Title: "avatar_sheet_river"},
 	{ID: "rodents-fr", Title: "avatar_sheet_rodents"},
+	{ID: "marine-fr", Title: "avatar_sheet_marine"},
+	{ID: "river-fr", Title: "avatar_sheet_river"},
 	{ID: "plants-fr", Title: "avatar_sheet_plants"},
 	{ID: "trees-fr", Title: "avatar_sheet_trees"},
+	{ID: "food-fr_1", Title: "avatar_sheet_food_1"},
+	{ID: "food-fr_2", Title: "avatar_sheet_food_2"},
 }
 
 var (

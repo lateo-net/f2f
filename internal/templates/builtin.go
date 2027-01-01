@@ -107,7 +107,10 @@ button.avatar-pick img { background: #1e2228; }
 #cmd-pop button.on { background: #1e3a5f; }
 #cmd-pop span { color: #b8c0cc; }
 .terms-card { background: #262a31; color: #e8eaed; }
-#terms-box, #reports-box { background: rgba(0, 0, 0, .55); }
+#terms-box, #reports-box, #exposure-box { background: rgba(0, 0, 0, .55); }
+#exposure-list li.high { border-left-color: #f28b82; }
+#exposure-list li.moderate { border-left-color: #fdd663; }
+#exposure-list li.low { border-left-color: #9aa0a6; }
 .bar { background: #3a404a; }
 .rich pre.code, .rich code, .msg-img { background: #1c1e22; color: #e8eaed; }
 .tok-k { color: #8ab4f8; }

@@ -9,6 +9,7 @@ Sans `ollama_url`, le bot garde ses commandes et ne génère pas de réponse. L�
 - `ollama_model` : modèle standard. Sans cette clé, le serveur demande `ministral-3:3b`.
 - `ollama_expert_model` : profil proposé aux membres. Vide, ou identique au modèle standard, le choix est désactivé.
 - `ollama_transcribe_model` : vide, la transcription est désactivée. Un WAV fait au plus 256 Mio et 7200 secondes.
+- `allow_transcribe` : `false` désactive la transcription même lorsqu’un modèle audio est nommé. Défaut `true`.
 - `ollama_num_ctx`, `ollama_expert_num_ctx` et `ollama_transcribe_num_ctx` : `0` laisse l’endpoint choisir. Une valeur de 256 à 1048576 est répétée à chaque appel de ce modèle. `ollama_decision_num_ctx` est conservé, mais la route décisionnelle n’applique pas `num_ctx`.
 - `ollama_decision_model` : (paramètre expérimental, inutilisé) chargé s’il est configuré. Les évaluations YES/NO restent sur le modèle standard.
 

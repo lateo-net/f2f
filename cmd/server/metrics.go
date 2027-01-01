@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"f2f/internal/markdown"
 	"f2f/internal/protocol"
 	"f2f/internal/storage"
 	"f2f/internal/version"
@@ -91,7 +90,7 @@ var metricsWindows = []struct {
 	{"Dernier mois", 30 * 24 * time.Hour},
 }
 
-// runMetricsCommand prints the metrics database as Markdown tables.
+// runMetricsCommand prints the metrics database as ASCII tables.
 // It reads the file beside the configured database and does not start the server.
 func runMetricsCommand(args []string, configPath string) error {
 	if len(args) != 0 {
@@ -149,7 +148,7 @@ func metricsSummaryTable(samples []storage.Sample) string {
 		metricText(avgSample(samples, func(s storage.Sample) int { return s.GoCPUPct })),
 		metricText(maxSample(samples, func(s storage.Sample) int { return s.GoCPUPct })),
 	}}
-	return markdown.Table(
+	return asciiTable(
 		[]string{"Échantillons", "Pairs max", "RSS serveur moy", "RSS serveur max", "CPU serveur moy", "CPU serveur max"},
 		rows,
 	)
@@ -171,7 +170,7 @@ func metricsSampleTable(samples []storage.Sample) string {
 	if len(rows) == 0 {
 		rows = append(rows, []string{"—", "—", "—", "—", "—", "—"})
 	}
-	return markdown.Table(
+	return asciiTable(
 		[]string{"Heure", "Communautés", "Pairs", "Échecs auth", "RSS serveur", "CPU serveur"},
 		rows,
 	)
@@ -274,6 +273,8 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		"community_items":       !s.communityItemsDisabled,
 		"review_reported":       s.reviewReported,
 		"filter_words":          s.filterWords,
+		"hooks":                 !s.hooksDisabled,
+		"files":                 !s.filesDisabled,
 		"ollama":                s.ollama != nil && s.ollama.Enabled(),
 		"ollama_up":             s.ollama != nil && s.ollama.Up(),
 		"ollama_expert":         s.ollamaExpert != nil && s.ollamaExpert.Enabled(),
@@ -343,6 +344,8 @@ func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
 		c.mu.RUnlock()
 		info["index_memory"] = level
 		info["index_memory_percent"] = pct
+		info["exposure"] = s.exposureCodes()
+		info["exposure_port"] = s.exposureListenPort()
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(info)

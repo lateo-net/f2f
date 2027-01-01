@@ -10,7 +10,7 @@ const homeCSS = `<!DOCTYPE html>
 <title>f2f</title>
 <link rel="icon" href="/f2f_alt.png" type="image/png">
 <style>
-:root { color-scheme: light; }
+:root { color-scheme: light; --attention: var(--bot-switch-active, #0b57d0); }
 body { font-family: system-ui, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; max-width: 1080px; margin: 1.2rem auto 3rem; padding: 0 1rem; background: #f4f5f7; color: #1c1c1c; }
 body.chat-view { margin-bottom: 1rem; }
 h1 { margin-bottom: .2rem; }
@@ -30,15 +30,23 @@ h1 { margin-bottom: .2rem; }
 .topbar-admin:has(button:not([hidden])) { margin-right: .75rem; }
 /* Voice stays its own zone, apart from Documentation and Conditions. */
 .topbar-voice { margin-right: .75rem; }
-#terms-open, #reports-open, #docs-link, #voice-link { flex: none; margin: 0; }
-#terms-box, #reports-box { position: fixed; inset: 0; z-index: 90; background: rgba(28, 28, 28, .45); display: flex; align-items: center; justify-content: center; padding: 1rem; }
+#terms-open, #reports-open, #exposure-open, #docs-link, #voice-link { flex: none; margin: 0; }
+#terms-box, #reports-box, #exposure-box { position: fixed; inset: 0; z-index: 90; background: rgba(28, 28, 28, .45); display: flex; align-items: center; justify-content: center; padding: 1rem; }
 .terms-card { background: #fff; color: #1c1c1c; width: min(100%, 40rem); max-height: min(80vh, 36rem); overflow: auto; border-radius: 10px; padding: 1rem 1.1rem; box-sizing: border-box; }
 /* The report list scrolls. The cross stays in the header, so closing does not
    require reaching the bottom of a long list. */
-#reports-box .terms-card { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
-#reports-box .dialog-bar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex: none; padding: .85rem 1rem .7rem; border-bottom: 1px solid color-mix(in srgb, currentColor 16%, transparent); }
-#reports-box .dialog-bar h2 { margin: 0; }
-#reports-box .dialog-x { flex: none; width: 2rem; height: 2rem; margin: 0; padding: 0; display: inline-flex; align-items: center; justify-content: center; font-size: 1.35rem; line-height: 1; background: transparent; color: inherit; border-color: color-mix(in srgb, currentColor 35%, transparent); }
+#reports-box .terms-card, #exposure-box .terms-card { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+#reports-box .dialog-bar, #exposure-box .dialog-bar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex: none; padding: .85rem 1rem .7rem; border-bottom: 1px solid color-mix(in srgb, currentColor 16%, transparent); }
+#reports-box .dialog-bar h2, #exposure-box .dialog-bar h2 { margin: 0; }
+#reports-box .dialog-x, #exposure-box .dialog-x { flex: none; width: 2rem; height: 2rem; margin: 0; padding: 0; display: inline-flex; align-items: center; justify-content: center; font-size: 1.35rem; line-height: 1; background: transparent; color: inherit; border-color: color-mix(in srgb, currentColor 35%, transparent); }
+#exposure-list { word-break: break-word; margin: 0; overflow: auto; min-height: 0; flex: 1 1 auto; padding: .35rem 1.1rem .9rem; }
+#exposure-list h3 { font-size: 1rem; margin: .85rem 0 .35rem; }
+#exposure-list h3:first-child { margin-top: .2rem; }
+#exposure-list ul { margin: 0; padding: 0; list-style: none; }
+#exposure-list li { border-left: .25rem solid #c5ceda; padding: .35rem .6rem; margin: .35rem 0; }
+#exposure-list li.high { border-left-color: #b42318; }
+#exposure-list li.moderate { border-left-color: #b54708; }
+#exposure-list li.low { border-left-color: #667085; }
 #terms-text { white-space: pre-wrap; word-break: break-word; margin: .4rem 0 .8rem; }
 #reports-list { word-break: break-word; margin: 0; overflow: auto; min-height: 0; flex: 1 1 auto; padding: .35rem 1.1rem .9rem; }
 #reports-list h3 { font-size: 1rem; margin: .85rem 0 .15rem; }
@@ -119,6 +127,28 @@ button.ghost, a.ghost { background: white; color: #1c1c1c; border: 1px solid #c5
 .action-button.action-report { background: #c2410c; color: #fff; border-color: #c2410c; }
 .action-button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
 .action-button:disabled { opacity: .5; cursor: not-allowed; }
+/* Reusable mark for a control that still has items to consult.
+   The border and the pulse use --attention, which follows the theme accent
+   --bot-switch-active and falls back to the light primary. A theme may set
+   --attention itself. Background and text stay with the current theme.
+   .attention-seen keeps the border and stops the pulse, for example after
+   the matching window was opened. Reduced motion keeps the border and drops
+   the animation. Theme CSS comes later, so the border uses !important: a
+   theme rule such as .action-button.action-secondary is more specific than
+   .attention. */
+.attention {
+  border-color: var(--attention) !important;
+}
+.attention:not(.attention-seen) {
+  animation: attention-pulse 2s ease-in-out infinite;
+}
+@keyframes attention-pulse {
+  0%, 100% { box-shadow: 0 1px 2px rgba(0,0,0,.08), 0 0 0 0 color-mix(in srgb, var(--attention) 64%, transparent); }
+  50% { box-shadow: 0 1px 2px rgba(0,0,0,.08), 0 0 0 .5rem transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .attention { animation: none !important; }
+}
 /* Reusable border-color-only hover treatment; it never changes layout or backgrounds. */
 .hover-border:hover,
 .hover-border:focus-visible { border-color: currentColor; }
@@ -363,6 +393,7 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
 <h1 class="brand"><img class="mark" src="/f2f_alt.png" alt="" width="53" height="53">f2f</h1>
 <div class="topbar-actions">
 <div class="topbar-admin">
+<button type="button" class="action-button action-secondary" id="exposure-open" hidden data-t="exposure_open" data-tip-key="exposure_help"></button>
 <button type="button" class="action-button action-secondary" id="reports-open" hidden data-t="reports_open" data-tip-key="reports_help"></button>
 </div>
 <div class="topbar-voice">
@@ -400,6 +431,15 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
       <button type="button" class="ghost dialog-x" id="reports-close" data-tip-key="reports_close">×</button>
     </div>
     <div id="reports-list"></div>
+  </div>
+</div>
+<div id="exposure-box" hidden>
+  <div class="terms-card" role="dialog" aria-modal="true" aria-labelledby="exposure-title">
+    <div class="dialog-bar">
+      <h2 id="exposure-title" data-t="exposure_title"></h2>
+      <button type="button" class="ghost dialog-x" id="exposure-close" data-tip-key="exposure_close">×</button>
+    </div>
+    <div id="exposure-list"></div>
   </div>
 </div>
 <p id="index-memory" class="banner wait" hidden></p>
@@ -521,6 +561,7 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
         <button type="button" class="action-button action-primary" id="browse-share" data-t="browse_share"></button>
         <button type="button" class="info" data-tip-key="share_folder_help">i</button>
       </div>
+      <p id="files-disabled-share" class="help" hidden data-t="files_disabled"></p>
       <p id="share-status" class="help"></p>
       <div class="row">
         <button type="button" class="action-button action-secondary" id="reindex-all" data-t="reindex_all"></button>
@@ -756,6 +797,7 @@ const homeHTML = `<style id="template-css">__EXTRA_CSS__</style>
 <section id="panel-transfers" class="panel" hidden>
   <section class="card">
     <h2><span data-t="search"></span> <button type="button" class="info" data-tip-key="search_help">i</button></h2>
+    <p id="files-disabled" class="help" hidden data-t="files_disabled"></p>
     <form id="form-search" class="row">
       <input name="q" data-ph="search" style="width:min(100%,320px)">
       <select id="search-kind" name="kind"></select>
@@ -937,11 +979,17 @@ document.addEventListener('focusin', function (ev) {
 document.addEventListener('focusout', function () { hideTipSoon(); });
 var termsRead = false;
 var reportsOpen = false;
+var exposureOpen = false;
 document.addEventListener('keydown', function (ev) {
   if (ev.key !== 'Escape') return;
   hideTipNow();
   var pop = document.getElementById('emoji-pop');
   if (pop) pop.hidden = true;
+  if (exposureOpen) {
+    exposureOpen = false;
+    paintExposure();
+    return;
+  }
   if (reportsOpen) {
     reportsOpen = false;
     resetReportWindow();
@@ -2356,7 +2404,25 @@ function peerCanQueue() {
 function searchDropdown(id, title, open, rows) {
   return '<details class="dropdown" id="' + id + '"' + (open ? ' open' : '') + '><summary>' + esc(title) + '</summary><div class="dropdown-body"><ul class="plain">' + rows + '</ul></div></details>';
 }
+// paintFiles hides search and new shares when the administrator turned files off.
+// An existing share can still be removed.
+function paintFiles() {
+  var off = !!(state && state.files_allowed === false);
+  var form = document.getElementById('form-search');
+  var note = document.getElementById('files-disabled');
+  var shareNote = document.getElementById('files-disabled-share');
+  var share = document.getElementById('browse-share');
+  var dlShare = document.getElementById('dl-share');
+  var results = document.getElementById('search-results');
+  if (form) form.hidden = off;
+  if (note) note.hidden = !off;
+  if (shareNote) shareNote.hidden = !off;
+  if (share) share.disabled = off;
+  if (dlShare) dlShare.disabled = off;
+  if (results) results.hidden = off;
+}
 function paintSearch() {
+  if (state && state.files_allowed === false) return;
   var hits = (state && state.search) || [];
   var box = document.getElementById('search-results');
   var key = (state && state.search_status) || '';
@@ -2588,6 +2654,9 @@ async function loadTemplates(force) {
 }
 function hookLine(c) {
   if (!c.creator) return '';
+  if (state && state.hooks_allowed === false) {
+    return '<span class="hook"><span class="meta">' + esc(T.hook_disabled || '') + '</span></span>';
+  }
   var h = (state.hooks && state.hooks[c.id]) || {};
   var bits = '<span class="hook"><button type="button" class="info" data-tip="' + esc(T.hook_help || '') + '">i</button> ';
   if (h.url) {
@@ -2772,7 +2841,7 @@ function paintIndex() {
   if (!el || !textEl || !btn) return;
   var paused = !!(state && state.index_paused);
   var running = !!(state && state.indexing);
-  if (reindexBtn) reindexBtn.disabled = paused || running || !!(state && state.index_full_pending);
+  if (reindexBtn) reindexBtn.disabled = paused || running || !!(state && state.index_full_pending) || !!(state && state.files_allowed === false);
   if (!paused && !running) {
     el.hidden = true;
     return;
@@ -2821,6 +2890,70 @@ function paintIndexMemory() {
   el.className = level === 'full' ? 'banner bad' : 'banner wait';
   el.hidden = false;
   if (el.textContent !== text) el.textContent = text;
+}
+// exposureRows normalizes the moderator warnings. An older reply may still
+// send a bare code; that warning stays visible at moderate severity.
+function exposureRows() {
+  var raw = (state && state.exposure) || [];
+  var rows = [];
+  for (var i = 0; i < raw.length; i++) {
+    var item = raw[i];
+    var code = '';
+    var severity = 'moderate';
+    var port = 0;
+    if (typeof item === 'string') {
+      code = item;
+    } else if (item && item.code) {
+      code = String(item.code);
+      if (item.severity === 'high' || item.severity === 'low' || item.severity === 'moderate') severity = item.severity;
+      port = Number(item.port) || 0;
+    }
+    if (!code || !T['exposure_' + code]) continue;
+    rows.push({ code: code, severity: severity, port: port });
+  }
+  return rows;
+}
+// paintAttention adds the reusable .attention class while items remain
+// to consult. .attention-seen keeps the fill and stops the pulse, for
+// example once the matching window is open. An empty list removes both.
+function paintAttention(button, pending, seen) {
+  if (!button) return;
+  button.classList.toggle('attention', !!pending);
+  button.classList.toggle('attention-seen', !!pending && !!seen);
+}
+// paintExposure shows the moderator button only when the server sent warnings.
+// The window groups those warnings by severity. A closed LAN setting stays listed.
+function paintExposure() {
+  var open = document.getElementById('exposure-open');
+  var box = document.getElementById('exposure-box');
+  var list = document.getElementById('exposure-list');
+  if (!open || !box || !list) return;
+  var rows = exposureRows();
+  var show = !!(state && state.server_ok && state.moderator && rows.length);
+  open.hidden = !show;
+  if (!show) exposureOpen = false;
+  paintAttention(open, show, exposureOpen);
+  box.hidden = !exposureOpen;
+  if (!exposureOpen) return;
+  var groups = [
+    ['high', T.exposure_high || ''],
+    ['moderate', T.exposure_moderate || ''],
+    ['low', T.exposure_low || '']
+  ];
+  var fallbackPort = String((state && state.exposure_port) || 8080);
+  var html = '';
+  for (var g = 0; g < groups.length; g++) {
+    var items = '';
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].severity !== groups[g][0]) continue;
+      var text = String(T['exposure_' + rows[i].code] || '');
+      var port = rows[i].port > 0 ? String(rows[i].port) : fallbackPort;
+      items += '<li class="' + groups[g][0] + '">' + esc(text.replace('{port}', port)) + '</li>';
+    }
+    if (!items) continue;
+    html += '<h3>' + esc(groups[g][1]) + '</h3><ul>' + items + '</ul>';
+  }
+  if (list.innerHTML !== html) list.innerHTML = html;
 }
 function paintTerms() {
   var open = document.getElementById('terms-open');
@@ -3059,16 +3192,18 @@ function paintReports() {
   var themeMod = !!(state && state.theme_moderator);
   open.hidden = !(mod || themeMod);
   if (!(mod || themeMod)) reportsOpen = false;
+  var rows = (mod && state && state.reports) || [];
+  var themes = (themeMod && templateThemeReports) || [];
+  var polls = (mod && communityItemReportRows('poll')) || [];
+  var ideas = (mod && communityItemReportRows('idea')) || [];
+  var pending = !!(rows.length || themes.length || polls.length || ideas.length);
+  paintAttention(open, pending, reportsOpen);
   box.hidden = !reportsOpen;
   if (!reportsOpen) return;
   list.querySelectorAll('details[open][data-key]').forEach(function (d) {
     reportsUnfolded[d.getAttribute('data-key')] = true;
   });
-  var rows = (state && state.reports) || [];
-  var themes = (themeMod && templateThemeReports) || [];
-  var polls = communityItemReportRows('poll');
-  var ideas = communityItemReportRows('idea');
-  if (!rows.length && !themes.length && !polls.length && !ideas.length) {
+  if (!pending) {
     list.textContent = T.reports_empty || '';
     return;
   }
@@ -3339,7 +3474,9 @@ function paint() {
   paintBanner();
   fillSearchKinds();
   paintIndex();
+  paintFiles();
   paintIndexMemory();
+  paintExposure();
   paintSettings();
   paintChats();
   paintCommunityItems();
@@ -3428,19 +3565,35 @@ async function tick() {
 document.getElementById('terms-open').addEventListener('click', function () {
   termsRead = true;
   reportsOpen = false;
+  exposureOpen = false;
   paintTerms();
   paintReports();
+  paintExposure();
 });
 document.getElementById('reports-open').addEventListener('click', function () {
   reportsOpen = true;
   termsRead = false;
+  exposureOpen = false;
   paintTerms();
   paintReports();
+  paintExposure();
+});
+document.getElementById('exposure-open').addEventListener('click', function () {
+  exposureOpen = true;
+  reportsOpen = false;
+  termsRead = false;
+  paintTerms();
+  paintReports();
+  paintExposure();
 });
 document.getElementById('reports-close').addEventListener('click', function () {
   reportsOpen = false;
   resetReportWindow();
   paintReports();
+});
+document.getElementById('exposure-close').addEventListener('click', function () {
+  exposureOpen = false;
+  paintExposure();
 });
 document.getElementById('terms-close').addEventListener('click', function () {
   termsRead = false;

@@ -24,6 +24,12 @@ func TestStatusRowSharesTheTopLine(t *testing.T) {
 	if strings.Contains(row, `id="index-memory"`) {
 		t.Fatal("index memory warning should stay on its own line")
 	}
+	if strings.Contains(row, `id="exposure"`) || strings.Contains(homePage, `<p id="exposure"`) {
+		t.Fatal("exposure warnings should not stay on a banner line")
+	}
+	if !strings.Contains(homePage, `id="exposure-open"`) || !strings.Contains(homePage, `id="exposure-box"`) || !strings.Contains(homePage, "function paintExposure") {
+		t.Fatal("exposure warnings should open from the top bar")
+	}
 	if !strings.Contains(homePage, `min-width: min(100%, 14rem)`) || !strings.Contains(homePage, `text-overflow: ellipsis`) {
 		t.Fatal("narrow windows should wrap, and long text should ellipsize")
 	}

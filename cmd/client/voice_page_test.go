@@ -178,6 +178,9 @@ func TestVoicePageKeepsTheStageForWindowShare(t *testing.T) {
 	if !strings.Contains(voicePageHTML, `id="share-videos"`) || !strings.Contains(voicePageHTML, `data-t="voice_share_idle"`) {
 		t.Fatal("share stage is missing its reserved video area")
 	}
+	if !strings.Contains(voicePageHTML, `<section class="share-empty card" id="share-empty">`) || strings.Contains(voicePageHTML, `<div class="share-empty card"`) {
+		t.Fatal("the window-share notice should be a section.card so a dark theme can recolor it")
+	}
 	if !strings.Contains(voicePageJS, "function toggleFold") || !strings.Contains(voicePageHTML, `data-fold="chat-panel"`) {
 		t.Fatal("side panels cannot be folded")
 	}
@@ -224,8 +227,8 @@ func TestVoicePageKeepsTheStageForWindowShare(t *testing.T) {
 	if strings.Contains(voicePageHTML, ".voice-dock .float-panel { background:") {
 		t.Fatal("side panels must keep the appearance card color")
 	}
-	if !strings.Contains(voicePageJS, "function softenDockPanels") || !strings.Contains(voicePageJS, "const alpha = 0.75;") {
-		t.Fatal("side panels should keep the theme color with a little transparency")
+	if !strings.Contains(voicePageJS, "function softenDockPanels") || !strings.Contains(voicePageJS, "const alpha = 0.75;") || !strings.Contains(voicePageJS, `.voice-dock .float-panel, #share-empty`) {
+		t.Fatal("side panels and the window-share notice should keep the theme color with a little transparency")
 	}
 }
 

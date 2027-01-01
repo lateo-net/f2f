@@ -1027,14 +1027,15 @@ function translucentColor(raw, alpha) {
   if (!(current > 0)) return '';
   return 'rgba(' + match[1] + ', ' + match[2] + ', ' + match[3] + ', ' + alpha + ')';
 }
-// softenDockPanels lets a little of the theme show through the side panels.
-// It reads the color the appearance already painted, including an uploaded
-// theme, and only lowers that opacity. A page rule must not replace the
-// theme fill first: .voice-dock .float-panel would beat section.card.
-// The share-stage notice stays on its own card and is left unchanged.
+// softenDockPanels lets a little of the theme show through the side panels
+// and the window-share notice. It reads the color the appearance already
+// painted, including an uploaded theme, and only lowers that opacity. A page
+// rule must not replace the theme fill first: .voice-dock .float-panel would
+// beat section.card. The notice sits above #share-videos, so this opacity
+// does not cover a later shared window.
 function softenDockPanels() {
   const alpha = 0.75;
-  document.querySelectorAll('.voice-dock .float-panel').forEach(function (panel) {
+  document.querySelectorAll('.voice-dock .float-panel, #share-empty').forEach(function (panel) {
     const next = translucentColor(getComputedStyle(panel).backgroundColor, alpha);
     if (next) panel.style.backgroundColor = next;
   });

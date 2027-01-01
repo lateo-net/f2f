@@ -8,7 +8,7 @@ La page **`/voice`** sert aux appels privés et à l’appel de chatroom. Ce gui
 
 Le lien **Vocal** est dans la barre supérieure de l’interface. La page reprend l’apparence choisie dans **Paramètres**. Si le client redémarre alors que cette page est ouverte, elle se recharge comme le reste de l’interface.
 
-Le navigateur demande l’accès au microphone seulement lorsque tu commences ou rejoins un appel. L’espace principal est réservé au partage de fenêtre et laisse voir le thème. Les commandes, les participants et la discussion sont dans des panneaux sur le côté, qui laissent un peu voir le thème. **Replier** en ferme un, et **Déplier** le rouvre. **Appel privé**, **Appel chatroom** et **Participants à l’appel** sont repliés au départ. Le nombre de participants reste visible sur ce dernier panneau, même replié. **Masquer les panneaux** cache les autres panneaux de la colonne de droite et laisse la discussion visible, sur toute la hauteur de la colonne. **Afficher les panneaux** les ramène.
+Le navigateur demande l’accès au microphone seulement lorsque tu commences ou rejoins un appel. L’espace principal est réservé au partage de fenêtre et laisse voir le thème. La notice de cet espace, comme les panneaux sur le côté, laisse un peu voir le thème. Les commandes, les participants et la discussion sont dans ces panneaux. **Replier** en ferme un, et **Déplier** le rouvre. **Appel privé**, **Appel chatroom** et **Participants à l’appel** sont repliés au départ. Le nombre de participants reste visible sur ce dernier panneau, même replié. **Masquer les panneaux** cache les autres panneaux de la colonne de droite et laisse la discussion visible, sur toute la hauteur de la colonne. **Afficher les panneaux** les ramène.
 
 ## Appel privé et chatroom
 
@@ -22,7 +22,7 @@ L’indicateur de parole est calculé dans ton navigateur, à partir de l’audi
 
 ## Transcription
 
-La transcription est désactivée tant que l’administrateur n’a pas choisi un modèle audio. `GET /v1/info` indique seulement si elle est proposée.
+La transcription est désactivée tant que l’administrateur n’a pas choisi un modèle audio, ou tant que `allow_transcribe` vaut `false`. `GET /v1/info` indique seulement si elle est proposée.
 
 Quand elle est proposée, la page enregistre l’appel dans le navigateur dès que l’appel est actif, jusqu’à 7200 secondes. Cet enregistrement mélange ton microphone et l’audio des autres participants. Il reste dans le navigateur. Rien n’est envoyé tant que tu ne cliques pas sur **Télécharger la transcription**, après avoir raccroché ou quitté l’appel. Les autres participants ne reçoivent pas d’avis de cet enregistrement.
 
@@ -78,4 +78,4 @@ Les écritures de signalisation sont limitées à 4 par seconde et par adresse, 
 
 ## Limites encore ouvertes
 
-L’analyse de risque du dépôt ne couvre pas encore le vocal. La validation d’un appel entre deux navigateurs réels, et celle de la transcription dans le navigateur, restent à faire. Ce guide décrit le code et le protocole.
+La validation d’un appel entre deux navigateurs réels, et celle de la transcription dans le navigateur, restent à faire. Ce guide décrit le code et le protocole.

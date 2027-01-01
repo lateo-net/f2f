@@ -70,22 +70,26 @@ func TestTopbarActionZones(t *testing.T) {
 	userAt := strings.Index(head, `class="topbar-user"`)
 	termsAt := strings.Index(head, `id="terms-open"`)
 	reportsAt := strings.Index(head, `id="reports-open"`)
+	exposureAt := strings.Index(head, `id="exposure-open"`)
 	docsAt := strings.Index(head, `id="docs-link"`)
-	if adminAt < 0 || voiceAt < adminAt || userAt < voiceAt || reportsAt < adminAt || reportsAt > voiceAt || docsAt < userAt || termsAt < docsAt {
+	if adminAt < 0 || voiceAt < adminAt || userAt < voiceAt || exposureAt < adminAt || reportsAt < exposureAt || reportsAt > voiceAt || docsAt < userAt || termsAt < docsAt {
 		t.Fatalf("topbar zones are out of order: %s", head)
 	}
 	adminZone := head[adminAt:voiceAt]
 	voiceZone := head[voiceAt:userAt]
 	userZone := head[userAt:]
-	if !strings.Contains(adminZone, `id="reports-open"`) || !strings.Contains(voiceZone, `href="/voice"`) ||
+	if !strings.Contains(adminZone, `id="exposure-open"`) || !strings.Contains(adminZone, `id="reports-open"`) || !strings.Contains(voiceZone, `href="/voice"`) ||
 		!strings.Contains(userZone, `id="docs-link"`) || !strings.Contains(userZone, `id="terms-open"`) {
 		t.Fatalf("buttons are not in their logical zones: %s", head)
 	}
-	if strings.Contains(adminZone, `id="docs-link"`) || strings.Contains(userZone, `id="reports-open"`) {
+	if strings.Contains(adminZone, `id="docs-link"`) || strings.Contains(userZone, `id="reports-open"`) || strings.Contains(userZone, `id="exposure-open"`) {
 		t.Fatal("moderation and user buttons must stay in separate zones")
 	}
-	if !strings.Contains(head, `id="reports-open" hidden`) {
-		t.Fatal("reports button should start hidden")
+	if !strings.Contains(head, `id="reports-open" hidden`) || !strings.Contains(head, `id="exposure-open" hidden`) {
+		t.Fatal("moderator buttons should start hidden")
+	}
+	if !strings.Contains(homePage, `id="exposure-box"`) || !strings.Contains(homePage, "function paintExposure()") || !strings.Contains(homePage, `T.exposure_high`) {
+		t.Fatal("exposure dialog missing")
 	}
 	if !strings.Contains(homePage, `id="reports-box"`) || !strings.Contains(homePage, "function paintReports()") {
 		t.Fatal("reports dialog missing")
@@ -97,6 +101,20 @@ func TestTopbarActionZones(t *testing.T) {
 	}
 	if !strings.Contains(homePage, "state.moderator") || !strings.Contains(homePage, "state.theme_moderator") || !strings.Contains(homePage, "open.hidden = !(mod || themeMod)") {
 		t.Fatal("reports button should stay hidden unless this peer moderates a community or the themes")
+	}
+	if !strings.Contains(homePage, "function paintAttention") || !strings.Contains(homePage, "paintAttention(open, pending, reportsOpen)") || !strings.Contains(homePage, "paintAttention(open, show, exposureOpen)") {
+		t.Fatal("reports and warnings buttons should stand out while items remain")
+	}
+	attentionAt := strings.Index(homePage, "paintAttention(open, pending, reportsOpen)")
+	closedAt := strings.Index(homePage, "if (!reportsOpen) return;")
+	if attentionAt < 0 || closedAt < attentionAt {
+		t.Fatal("the reports button should be marked even while the window is closed")
+	}
+	if !strings.Contains(homePage, "--attention: var(--bot-switch-active, #0b57d0)") || !strings.Contains(homePage, ".attention {\n  border-color: var(--attention) !important;\n}") || !strings.Contains(homePage, ".attention:not(.attention-seen)") || !strings.Contains(homePage, "@keyframes attention-pulse") || !strings.Contains(homePage, "color-mix(in srgb, var(--attention) 64%, transparent)") || !strings.Contains(homePage, "prefers-reduced-motion: reduce") {
+		t.Fatal("the reusable attention class should follow the theme accent and pulse, and reduced motion should keep the border")
+	}
+	if strings.Contains(homePage, ".attention {\n  background:") || strings.Contains(homePage, "border-color: #c2410c !important") || strings.Contains(homePage, "#reports-open.attention") || strings.Contains(homePage, "#exposure-open.attention") {
+		t.Fatal("attention styling should stay on the reusable class and leave the theme background")
 	}
 	for _, needle := range []string{
 		`data-report="ignore"`,

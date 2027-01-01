@@ -70,7 +70,7 @@ func (c *Client) handleSearchRespForSession(from, communityID string, payload []
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.searchQuery == "" || time.Now().After(c.searchUntil) || !c.peerAdmittedLocked(from, communityID) || !c.directFrameAllowedLocked(from, communityID, sec) {
+	if c.filesDisabled || c.searchQuery == "" || time.Now().After(c.searchUntil) || !c.peerAdmittedLocked(from, communityID) || !c.directFrameAllowedLocked(from, communityID, sec) {
 		return
 	}
 	generation, requested := c.searchPeerGeneration[communityID+"\x00"+from]
@@ -664,6 +664,17 @@ func searchHitsForUI(hits []SearchHit) []SearchHit {
 	return out
 }
 
+// filesAllowed reports whether the administrator still allows file search and sharing.
+// A missing server flag leaves the feature on. The caller must not hold c.mu.
+func (c *Client) filesAllowed() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return !c.filesDisabled
+}
+
 // handleSearch answers one peer search with the files visible in communityID.
 // The session does not name a second community, and a folder limited to
 // another community must not appear in this answer.
@@ -674,6 +685,9 @@ func (c *Client) handleSearch(from, communityID string, payload []byte) {
 // handleSearchForSession answers a search only on the direct session that
 // carried the request, including after any rate-limit or index work.
 func (c *Client) handleSearchForSession(from, communityID string, payload []byte, sec *session.SecureConn) {
+	if !c.filesAllowed() {
+		return
+	}
 	var req files.SearchReq
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return
@@ -731,6 +745,9 @@ func (c *Client) handleGet(from, communityID string, payload []byte) {
 // handleGetForSession queues an upload only for the direct session that carried
 // the GET. The upload admission itself rechecks that exact session.
 func (c *Client) handleGetForSession(from, communityID string, payload []byte, sec *session.SecureConn) {
+	if !c.filesAllowed() {
+		return
+	}
 	var req files.GetReq
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return
@@ -1250,7 +1267,7 @@ func (c *Client) writeSearchTarget(target searchTarget, payload []byte) {
 // direct write; the connection and community admission are checked under c.mu.
 func (c *Client) writeSearchTargetForConfig(target searchTarget, payload []byte, comms []CommunityConfig, server string, configGeneration uint64) {
 	c.mu.RLock()
-	if !c.communitySnapshotCurrentLocked(comms, server, configGeneration) {
+	if c.filesDisabled || !c.communitySnapshotCurrentLocked(comms, server, configGeneration) {
 		c.mu.RUnlock()
 		return
 	}
@@ -1265,6 +1282,10 @@ func (c *Client) writeSearchTargetForConfig(target searchTarget, payload []byte,
 func (c *Client) handleSearchUI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	if !c.filesAllowed() {
+		http.Error(w, "recherche et partage de fichiers désactivés", http.StatusForbidden)
 		return
 	}
 	var req struct {
@@ -1502,6 +1523,10 @@ func (c *Client) resolveDownloadCommunityLocked(peer string, peers []string, nam
 func (c *Client) handleDownloadUI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	if !c.filesAllowed() {
+		http.Error(w, "recherche et partage de fichiers désactivés", http.StatusForbidden)
 		return
 	}
 	var req struct {

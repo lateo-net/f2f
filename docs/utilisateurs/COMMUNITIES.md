@@ -29,7 +29,7 @@ Pour créer, saisis le nom et le secret : l’identifiant est dérivé. Après u
 
 ## Inviter
 
-Dans **Paramètres**, **Créer une invitation** télécharge un fichier `.f2finvite`. Il contient le nom, le secret masqué, l’identifiant de communauté et l’adresse du serveur. Un ancien fichier dont le secret est encore en clair reste importable.
+Dans **Paramètres**, **Créer une invitation** télécharge un fichier `.f2finvite`. Le nom, le secret, l’identifiant de communauté, l’adresse du serveur et la somme de contrôle y sont masqués. Un ancien fichier, y compris un fichier dont le secret est encore en clair, reste importable.
 
 Le masquage n’est pas un chiffrement. Envoie le fichier seulement à des personnes de confiance.
 

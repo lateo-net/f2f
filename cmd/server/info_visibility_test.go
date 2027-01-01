@@ -55,6 +55,9 @@ func TestServerInfoIndexMemoryIsCreatorOnly(t *testing.T) {
 	if _, ok := publicBody["index_memory_percent"]; ok {
 		t.Fatal("public info disclosed index memory percentage")
 	}
+	if _, ok := publicBody["exposure"]; ok {
+		t.Fatal("public info disclosed exposure warnings")
+	}
 
 	creatorRec := readInfo(creator)
 	if creatorRec.Code != http.StatusOK {
@@ -66,6 +69,9 @@ func TestServerInfoIndexMemoryIsCreatorOnly(t *testing.T) {
 	}
 	if _, ok := creatorBody["index_memory"]; !ok {
 		t.Fatal("creator did not receive index memory")
+	}
+	if _, ok := creatorBody["exposure"]; !ok {
+		t.Fatal("creator did not receive exposure warnings")
 	}
 
 	member, err := protocol.NewPeerIdentity()

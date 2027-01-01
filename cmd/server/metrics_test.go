@@ -149,4 +149,7 @@ func TestMetricsReportPrintsTheFourWindows(t *testing.T) {
 			t.Fatalf("missing %q in %s", want, text)
 		}
 	}
+	if !strings.Contains(text, "+") || strings.Contains(text, "| --- |") {
+		t.Fatalf("metrics tables are not ASCII: %s", text)
+	}
 }

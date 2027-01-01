@@ -43,6 +43,8 @@ Au moment de l’envoi, `fond.png` devient une adresse `data:`. Un SVG, une adre
 
 Les boutons d’action utilisent `action-button` avec `action-secondary`, `action-primary`, `action-danger` ou `action-report`. Les groupes utilisent `action-row`.
 
+La classe `attention` marque un contrôle qui a encore des éléments à consulter. Le bord et le pulse suivent `--attention`. Sans cette variable, ils suivent `--bot-switch-active`, puis le bleu de Light. Le fond et le texte restent ceux du thème.
+
 ## Bonnes pratiques
 
 - Préférer le CSS.

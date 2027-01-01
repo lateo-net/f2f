@@ -4,6 +4,8 @@
 
 ## Partager des fichiers
 
+L’administrateur peut désactiver la recherche et le partage avec `allow_files`. Le client livré l’indique alors, et un dossier déjà partagé peut encore être retiré.
+
 Dans **Paramètres**, parcours les dossiers avec la liste et **Dossier parent**.
 
 - Sans communauté choisie, le dossier est partagé dans toutes tes communautés. Avec un choix, il n’est visible que dans celle-ci. Une recherche ou un téléchargement demandé par un autre membre ne montre et n’envoie que les fichiers visibles dans la communauté de ce lien.

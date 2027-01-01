@@ -36,6 +36,24 @@ func syncConfigAtStartup(path string) {
 	logConfigSync(result)
 }
 
+// runConfigCommand dispatches the local configuration commands.
+// sync writes missing keys. show and safety only read the effective values.
+func runConfigCommand(args []string, configPath string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage : config sync | config show | config safety")
+	}
+	switch args[0] {
+	case "sync":
+		return runConfigSync(args, configPath)
+	case "show":
+		return runConfigShow(configPath)
+	case "safety":
+		return runConfigSafety(configPath)
+	default:
+		return fmt.Errorf("usage : config sync | config show | config safety")
+	}
+}
+
 // runConfigSync is the admin command that writes missing keys when the file is writable.
 func runConfigSync(args []string, configPath string) error {
 	if len(args) != 1 || args[0] != "sync" {
@@ -224,6 +242,9 @@ func configFileDefaults(lan bool) *orderedObject {
 	obj.set("filter_words", cfg.FilterWords)
 	obj.set("allow_private", cfg.AllowPrivate)
 	obj.set("allow_loopback", cfg.AllowLoopback)
+	obj.set("allow_hooks", cfg.AllowHooks)
+	obj.set("allow_transcribe", cfg.AllowTranscribe)
+	obj.set("allow_files", cfg.AllowFiles)
 	obj.set("persist_indexes", cfg.PersistIndexes)
 	obj.set("blocklist", cfg.Blocklist)
 	obj.set("auto_bluetack_level1", cfg.AutoBluetackL1)

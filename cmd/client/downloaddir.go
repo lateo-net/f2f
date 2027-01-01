@@ -44,6 +44,9 @@ func (c *Client) setDownloadDir(dir string, share bool) error {
 		return err
 	}
 	if share {
+		if !c.filesAllowed() {
+			return fmt.Errorf("recherche et partage de fichiers désactivés")
+		}
 		if _, err := classifyShare(clean); err != nil {
 			return fmt.Errorf("dossier refusé")
 		}

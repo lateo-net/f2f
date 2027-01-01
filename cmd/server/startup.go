@@ -12,7 +12,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -206,87 +205,8 @@ func main() {
 
 	syncConfigAtStartup(*configPath)
 	cfg := loadConfig(*configPath)
-
-	// Environment overrides (useful in systemd)
-	if v := os.Getenv("OLLAMA_URL"); v != "" {
-		cfg.OllamaURL = v
-	}
-	if v := os.Getenv("OLLAMA_MODEL"); v != "" {
-		cfg.OllamaModel = v
-	}
-	if v := os.Getenv("OLLAMA_EXPERT_MODEL"); v != "" {
-		cfg.OllamaExpertModel = v
-	}
-	if v, ok := os.LookupEnv("OLLAMA_TRANSCRIBE_MODEL"); ok {
-		cfg.OllamaTranscribeModel = normalizeTranscribeModel(v)
-	}
-	applyOllamaNumCtxEnv(&cfg)
-	if v := os.Getenv("F2F_MOD"); v != "" {
-		cfg.ModLevel = v
-	}
-	if v := os.Getenv("F2F_BLOCKLIST"); v != "" {
-		cfg.Blocklist = v
-	}
-	if v, ok := os.LookupEnv("F2F_IP_WHITELIST"); ok {
-		cfg.IPWhitelist = nil
-		if strings.TrimSpace(v) != "" && !strings.EqualFold(strings.TrimSpace(v), "none") {
-			for _, cidr := range strings.Split(v, ",") {
-				cfg.IPWhitelist = append(cfg.IPWhitelist, strings.TrimSpace(cidr))
-			}
-		}
-	}
-	if v := os.Getenv("F2F_DB"); v != "" {
-		cfg.DB = v
-	}
-	if v := os.Getenv("F2F_LISTEN"); v != "" {
-		cfg.Listen = v
-	}
-	if v := os.Getenv("F2F_PROXY_TOKEN"); v != "" {
-		cfg.ProxyToken = strings.TrimSpace(v)
-	}
-	if v := os.Getenv("F2F_MOD_PROMPT"); v != "" {
-		cfg.ModPrompt = v
-	}
-	if v := os.Getenv("F2F_AUTO_BLUETACK"); v == "1" || v == "true" {
-		cfg.AutoBluetackL1 = true
-	}
-	if v, ok := os.LookupEnv("F2F_ALLOW_LOOPBACK"); ok {
-		enabled, err := strconv.ParseBool(v)
-		if err != nil {
-			log.Fatalf("invalid F2F_ALLOW_LOOPBACK %q: %v", v, err)
-		}
-		// Loopback is opt-in; an explicit false also overrides a JSON true.
-		cfg.AllowLoopback = enabled
-	}
-	if err := applyCommunityItemsEnv(&cfg); err != nil {
-		log.Fatalf("%v", err)
-	}
-	if err := applySilenceEnv(&cfg); err != nil {
-		log.Fatalf("%v", err)
-	}
-	if cfg.SilenceMinutes <= 0 {
-		cfg.SilenceMinutes = 30
-	}
-	if v := os.Getenv("F2F_MAX_CLIENTS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			cfg.MaxClients = n
-		}
-	}
-	if v := os.Getenv("F2F_INDEX_TTL_HOURS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			cfg.IndexTTLHours = n
-		}
-	}
-	if v := os.Getenv("F2F_METRICS_INTERVAL_MINUTES"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil {
-			log.Printf("metrics interval %q ignored: use a positive multiple of 8", v)
-			cfg.MetricsIntervalMinutes = defaultMetricsIntervalMinutes
-		} else {
-			cfg.MetricsIntervalMinutes = normalizeMetricsIntervalMinutes(n)
-		}
-	} else {
-		cfg.MetricsIntervalMinutes = normalizeMetricsIntervalMinutes(cfg.MetricsIntervalMinutes)
+	if err := applyRuntimeOverrides(&cfg); err != nil {
+		log.Fatal(err)
 	}
 	expandConfigPaths(&cfg)
 	cfg.ProxyToken = strings.TrimSpace(cfg.ProxyToken)
@@ -329,6 +249,11 @@ func main() {
 	s.termsHash = termsHash
 	s.reviewReported = cfg.ReviewReported
 	s.filterWords = cfg.FilterWords
+	s.hooksDisabled = !cfg.AllowHooks
+	s.transcribeDisabled = !cfg.AllowTranscribe
+	s.filesDisabled = !cfg.AllowFiles
+	s.listenAddr = cfg.Listen
+	s.proxyConfigured = strings.TrimSpace(cfg.ProxyToken) != ""
 	s.themeModerators = themeModeratorSet(cfg.ThemeModerators)
 	ranges, skipped := protocol.ParsePortRanges(cfg.ClientPorts)
 	for _, entry := range skipped {
@@ -338,6 +263,7 @@ func main() {
 	cfg.publishedUpdates = prepareClientUpdates(&cfg)
 	s.clientUpdates = cfg.publishedUpdates
 	cfg.publishedServerUpdates = prepareServerUpdates(&cfg)
+	s.serverAllowHTTP = cfg.publishedServerUpdates.AllowHTTP
 	// A proxy token means this process is reached only through a local front.
 	// Hangup from that front must not stop the server.
 	s.proxyFront = cfg.ProxyToken != ""
@@ -354,6 +280,7 @@ func main() {
 	// Metrics run even when no LLM connector is configured. The same loop
 	// asks the connector about auth failures only when that connector exists.
 	go s.monitorLoop()
+	go s.watchExposure()
 	if s.ollama.Enabled() {
 		s.ollamaWatched.Store(true)
 		go s.watchOllama(nil)

@@ -26,6 +26,8 @@ const adminHelp = `Commandes admin :
   update apply       Télécharger et remplacer ce binaire, sans redémarrer
   update rollback    Revenir au binaire .prev
   config sync        Ajouter les paramètres manquants au fichier JSON
+  config show        Afficher les valeurs actives de la configuration
+  config safety      Indiquer la sûreté de la configuration
   metrics            Afficher les métriques de la dernière heure, 24 h, semaine et mois
   help               Afficher cette aide
 
@@ -50,7 +52,7 @@ func runAdminCommand(args []string, configPath string) (bool, error) {
 		return true, runServerUpdate(args[1:], configPath)
 	}
 	if command == "config" {
-		return true, runConfigSync(args[1:], configPath)
+		return true, runConfigCommand(args[1:], configPath)
 	}
 	if command == "metrics" {
 		return true, runMetricsCommand(args[1:], configPath)

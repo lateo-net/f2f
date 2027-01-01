@@ -72,7 +72,7 @@ func (s *Server) setDecisionModel(url, model string) {
 // voiceTranscribeEnabled reports whether participants may send a recording.
 // The model name and the Ollama address stay off the public info response.
 func (s *Server) voiceTranscribeEnabled() bool {
-	return s.ollamaTranscribe != nil && s.ollamaTranscribe.Enabled()
+	return !s.transcribeDisabled && s.ollamaTranscribe != nil && s.ollamaTranscribe.Enabled()
 }
 
 // voiceTranscribePayload is the signed text for one recording.

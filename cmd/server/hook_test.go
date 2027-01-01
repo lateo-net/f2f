@@ -229,6 +229,39 @@ func TestHookMissBudget(t *testing.T) {
 	}
 }
 
+// TestHooksDisabledRefusesIngestAndEnable checks the administrator switch.
+// A public notice receives 404, and the moderator cannot create a new address.
+func TestHooksDisabledRefusesIngestAndEnable(t *testing.T) {
+	st, err := storage.Open(filepath.Join(t.TempDir(), "f2f.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mod, err := protocol.NewPeerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cid := testCommunityID()
+	if err := st.CreateCommunity(cid, mod.ID, base64.StdEncoding.EncodeToString(testCommunityKey(cid).PublicKey)); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{store: st, communities: map[string]*Community{}, hooksDisabled: true}
+	announcePresence(t, s, cid, mod)
+	req := httptest.NewRequest(http.MethodPost, "/v1/hook/"+strings.Repeat("ab", 32), strings.NewReader(`{"text":"x"}`))
+	rec := httptest.NewRecorder()
+	s.handleHookIngest(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("ingest: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := postHook(s, cid, mod, "hook|enable"); rec.Code != http.StatusForbidden {
+		t.Fatalf("enable: %d %s", rec.Code, rec.Body.String())
+	}
+	status := postHook(s, cid, mod, "hook|status")
+	if status.Code != http.StatusOK || !strings.Contains(status.Body.String(), `"enabled":false`) {
+		t.Fatalf("status: %d %s", status.Code, status.Body.String())
+	}
+}
+
 // postHook sends one signed moderator hook action.
 func postHook(s *Server, cid string, id *protocol.PeerIdentity, payload string) *httptest.ResponseRecorder {
 	ts := time.Now().Unix()

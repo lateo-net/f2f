@@ -27,8 +27,12 @@ f2f-server update check
 f2f-server update apply
 f2f-server update rollback
 f2f-server config sync
+f2f-server config show
+f2f-server config safety
 f2f-server metrics
 ```
+
+`config show` affiche les valeurs actives dans un tableau ASCII, après le fichier, les variables et les normalisations. Le jeton de proxy y figure seulement comme défini ou absent. `config safety` reprend, dans un tableau ASCII, les avertissements de déploiement montrés au modérateur. `metrics` imprime aussi des tableaux ASCII. Ces commandes ne démarrent pas le serveur. `config show`, `config safety` et `metrics` n’écrivent pas le JSON.
 
 `rm` exige `--yes`, et `--force` si des membres sont actifs. Le point d’administration écoute seulement en boucle locale, avec un jeton dans un fichier `0600` à côté de la base. Ce jeton n’est pas journalisé.
 
@@ -41,6 +45,7 @@ f2f-server metrics
 - Un avis de forge en attente reste lisible jusqu’à sa publication. Voir [Webhooks](../moderateurs/WEBHOOKS.md).
 - `ip_whitelist` limite les adresses sources. Derrière un proxy local, `F2F_PROXY_TOKEN` autorise la lecture de `X-F2F-Client-IP`.
 - Place le serveur derrière un proxy TLS. Le détail est dans [Proxy](PROXY.md).
+- `allow_hooks`, `allow_transcribe` et `allow_files` coupent les webhooks de forge, la transcription, et la recherche avec le partage de fichiers. Le modérateur ouvre **Avertissements** dans la barre supérieure : tant qu’il reste des avertissements, le bouton se distingue et pulse jusqu’à l’ouverture de la fenêtre. La fenêtre classe par gravité l’écoute, le proxy, le pare-feu, les adresses, les ports, la création, la transcription, les mises à jour, l’endpoint d’inférence et `review_reported`.
 
 ## Journaux
 

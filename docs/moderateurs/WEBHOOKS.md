@@ -1,6 +1,6 @@
 # Webhooks de forge
 
-GitHub et Forgejo peuvent publier une ligne sur le mur d’une communauté. Le secret de la communauté ne part pas dans le workflow. Seul le modérateur active l’adresse.
+GitHub et Forgejo peuvent publier une ligne sur le mur d’une communauté. Le secret de la communauté ne part pas dans le workflow. Seul le modérateur active l’adresse. L’administrateur peut couper ces webhooks avec `allow_hooks`. Les boutons disparaissent alors, et une adresse déjà créée cesse de recevoir des avis.
 
 > **Pages liées :** [index de la documentation](../../README.md) · [guide du modérateur](MODERATOR-GUIDE.md) · [protocole](../architecture/WALL.md)
 

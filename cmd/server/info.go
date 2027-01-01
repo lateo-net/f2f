@@ -220,6 +220,9 @@ func (s *Server) infoLLM() string {
 // infoAudioModel reports the configured speech-model tag for the moderator.
 // An empty tag means transcription is off. The endpoint URL stays hidden.
 func (s *Server) infoAudioModel() string {
+	if s.transcribeDisabled {
+		return "désactivé par l'administrateur"
+	}
 	model := strings.TrimSpace(s.ollamaTranscribeModel)
 	if model == "" && s.ollamaTranscribe != nil {
 		model = strings.TrimSpace(s.ollamaTranscribe.Model)

@@ -8,7 +8,7 @@
 
 Quand la modération du mur est au niveau **Avertir** et que le bot juge une publication problématique, il crée lui-même un signalement. La ligne indique le bot, avec son avatar. Le détail du niveau est dans [Modération du mur](WALL-MODERATION.md).
 
-**Signalements** est à gauche de **Conditions**. Il apparaît pour le modérateur, et aussi pour un pair inscrit dans `theme_moderators`.
+**Signalements** est à gauche de **Conditions**. Il apparaît pour le modérateur, et aussi pour un pair inscrit dans `theme_moderators`. Tant qu’il reste des signalements, le bouton se distingue et pulse jusqu’à l’ouverture de la fenêtre.
 
 - La fenêtre a quatre parties : **Mur**, **Sondages**, **Boîte à idées** et **Thèmes**.
 - Une ligne repliée nomme l’auteur, la personne qui a signalé et la date. Une idée anonyme ne révèle pas son créateur.

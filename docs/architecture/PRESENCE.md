@@ -10,7 +10,7 @@ La signature pair couvre `endpoint|public_endpoint|public_key`, plus le pseudony
 
 `GET /v1/peers` et `GET /v1/peer-events` renvoient `version` et `compat`. Un pair incompatible n’est pas recomposé tant que ce numéro n’a pas changé ou que le pair n’a pas quitté. `GET /v1/peer-events` attend jusqu’à 16 secondes. Un pair tient une attente par communauté. Une adresse en tient au plus 16.
 
-Le client attend jusqu’à 16 secondes `GET /v1/info` et les autres lectures courtes. La réponse publique contient notamment `client_ports`, `themes_rev`, `peer_events_hold`, `version`, `compat`, les plafonds, `client_updates` et `bot_peer`. `bot_peer` est l’identifiant du bot ; la clé privée reste sur le serveur. `index_memory` n’est renvoyé qu’au créateur signé.
+Le client attend jusqu’à 16 secondes `GET /v1/info` et les autres lectures courtes. La réponse publique contient notamment `client_ports`, `themes_rev`, `peer_events_hold`, `version`, `compat`, les plafonds, `client_updates` et `bot_peer`. `bot_peer` est l’identifiant du bot ; la clé privée reste sur le serveur. `index_memory`, `exposure` et `exposure_port` ne sont renvoyés qu’au créateur signé. Chaque avertissement de `exposure` porte un code, une gravité `high`, `moderate` ou `low`, et le port seulement lorsqu’il le nomme. `hooks` indique si les webhooks de forge sont autorisés. `files` indique si la recherche et le partage de fichiers sont autorisés.
 
 `GET /v1/terms` est public, plafonné à 8 192 caractères. Le client livré bloque l’interface tant que le texte n’est pas accepté. Le serveur n’impose pas cette acceptation sur les autres routes.
 

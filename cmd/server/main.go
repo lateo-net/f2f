@@ -122,6 +122,14 @@ type Server struct {
 	blockAuto              bool            // automatic Bluetack Level1
 	allowPrivate           bool            // RFC1918 ranges stay reachable
 	allowLoopback          bool            // direct loopback clients are allowed only when explicitly enabled
+	hooksDisabled          bool            // forge webhooks refused when the administrator turns allow_hooks off
+	transcribeDisabled     bool            // transcription refused when the administrator turns allow_transcribe off
+	filesDisabled          bool            // file search and sharing refused when the administrator turns allow_files off
+	listenAddr             string          // configured listen address, used only for the moderator exposure warning
+	proxyConfigured        bool            // a reverse-proxy token is set
+	exposure               []exposureItem  // moderator-only deployment warnings
+	exposurePort           int             // TCP port named by the last firewall reading
+	serverAllowHTTP        bool            // server update policy accepts an HTTP source
 	ipWhitelist            *blocklist.List // nil disables the administrator-configured source-IP whitelist
 	lockouts               map[string]*lockout
 	ipLimiter              map[string]*rate.Limiter // GET /v1/index, per address

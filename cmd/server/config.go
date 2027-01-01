@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"f2f/internal/blocklist"
 	"f2f/internal/bot"
 	"f2f/internal/protocol"
 	"f2f/internal/update"
@@ -40,10 +41,13 @@ type Config struct {
 	CommunityItems         bool           `json:"community_items"`
 	SilenceMinutes         int            `json:"silence_minutes"`
 	ReviewReported         bool           `json:"review_reported"`
-	FilterWords            bool           `json:"filter_words"`    // chat word lists; preset true, so only an explicit false turns them off
-	AllowPrivate           bool           `json:"allow_private"`   // false by default; RFC1918 ranges require explicit opt-in
-	AllowLoopback          bool           `json:"allow_loopback"`  // direct loopback clients are allowed only when explicitly enabled
-	PersistIndexes         bool           `json:"persist_indexes"` // default false (in-memory preferred)
+	FilterWords            bool           `json:"filter_words"`     // chat word lists; preset true, so only an explicit false turns them off
+	AllowPrivate           bool           `json:"allow_private"`    // false by default; RFC1918 ranges require explicit opt-in
+	AllowLoopback          bool           `json:"allow_loopback"`   // direct loopback clients are allowed only when explicitly enabled
+	AllowHooks             bool           `json:"allow_hooks"`      // forge webhooks; preset true, so only an explicit false turns them off
+	AllowTranscribe        bool           `json:"allow_transcribe"` // session transcription; preset true, a model is still required
+	AllowFiles             bool           `json:"allow_files"`      // file search and sharing; preset true, so only an explicit false turns them off
+	PersistIndexes         bool           `json:"persist_indexes"`  // default false (in-memory preferred)
 	Blocklist              string         `json:"blocklist"`
 	Blocklists             []string       `json:"blocklists"`
 	IPWhitelist            []string       `json:"ip_whitelist,omitempty"`
@@ -79,6 +83,9 @@ func loadConfig(path string) Config {
 		AutoBluetackL1:         false, // off by default (air-gap friendly)
 		Terms:                  defaultTerms,
 		FilterWords:            true, // omitted key stays on; "filter_words": false is the off switch
+		AllowHooks:             true, // omitted key stays on; "allow_hooks": false disables forge webhooks
+		AllowTranscribe:        true, // omitted key stays on; transcription still needs a speech model
+		AllowFiles:             true, // omitted key stays on; "allow_files": false disables file search and sharing
 		VoiceRoomMetadata:      protocol.VoiceMetadataHybrid,
 	}
 	if path == "" {
@@ -119,6 +126,147 @@ func loadConfig(path string) Config {
 	normalizeSizeLimits(&cfg)
 	log.Printf("loaded config from %s", path)
 	return cfg
+}
+
+// applyRuntimeOverrides overlays the environment on a loaded configuration.
+// An absent variable leaves the JSON value. An unusable boolean or duration
+// is refused so the process does not start with a silent fallback.
+func applyRuntimeOverrides(cfg *Config) error {
+	if v := os.Getenv("OLLAMA_URL"); v != "" {
+		cfg.OllamaURL = v
+	}
+	if v := os.Getenv("OLLAMA_MODEL"); v != "" {
+		cfg.OllamaModel = v
+	}
+	if v := os.Getenv("OLLAMA_EXPERT_MODEL"); v != "" {
+		cfg.OllamaExpertModel = v
+	}
+	if v, ok := os.LookupEnv("OLLAMA_TRANSCRIBE_MODEL"); ok {
+		cfg.OllamaTranscribeModel = normalizeTranscribeModel(v)
+	}
+	applyOllamaNumCtxEnv(cfg)
+	if v := os.Getenv("F2F_MOD"); v != "" {
+		cfg.ModLevel = v
+	}
+	if v := os.Getenv("F2F_BLOCKLIST"); v != "" {
+		cfg.Blocklist = v
+	}
+	if v, ok := os.LookupEnv("F2F_IP_WHITELIST"); ok {
+		cfg.IPWhitelist = nil
+		if strings.TrimSpace(v) != "" && !strings.EqualFold(strings.TrimSpace(v), "none") {
+			for _, cidr := range strings.Split(v, ",") {
+				cfg.IPWhitelist = append(cfg.IPWhitelist, strings.TrimSpace(cidr))
+			}
+		}
+	}
+	if v := os.Getenv("F2F_DB"); v != "" {
+		cfg.DB = v
+	}
+	if v := os.Getenv("F2F_LISTEN"); v != "" {
+		cfg.Listen = v
+	}
+	if v := os.Getenv("F2F_PROXY_TOKEN"); v != "" {
+		cfg.ProxyToken = strings.TrimSpace(v)
+	}
+	if v := os.Getenv("F2F_MOD_PROMPT"); v != "" {
+		cfg.ModPrompt = v
+	}
+	if v := os.Getenv("F2F_AUTO_BLUETACK"); v == "1" || v == "true" {
+		cfg.AutoBluetackL1 = true
+	}
+	if v, ok := os.LookupEnv("F2F_ALLOW_LOOPBACK"); ok {
+		enabled, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("invalid F2F_ALLOW_LOOPBACK %q: %w", v, err)
+		}
+		// Loopback is opt-in; an explicit false also overrides a JSON true.
+		cfg.AllowLoopback = enabled
+	}
+	if err := applyCommunityItemsEnv(cfg); err != nil {
+		return err
+	}
+	if err := applySilenceEnv(cfg); err != nil {
+		return err
+	}
+	if cfg.SilenceMinutes <= 0 {
+		cfg.SilenceMinutes = 30
+	}
+	if v := os.Getenv("F2F_MAX_CLIENTS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.MaxClients = n
+		}
+	}
+	if v := os.Getenv("F2F_INDEX_TTL_HOURS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.IndexTTLHours = n
+		}
+	}
+	if v := os.Getenv("F2F_METRICS_INTERVAL_MINUTES"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			log.Printf("metrics interval %q ignored: use a positive multiple of 8", v)
+			cfg.MetricsIntervalMinutes = defaultMetricsIntervalMinutes
+		} else {
+			cfg.MetricsIntervalMinutes = normalizeMetricsIntervalMinutes(n)
+		}
+	} else {
+		cfg.MetricsIntervalMinutes = normalizeMetricsIntervalMinutes(cfg.MetricsIntervalMinutes)
+	}
+	return nil
+}
+
+// loadEffectiveConfig returns the values a process started with this file
+// would use, without opening the database or rewriting the JSON.
+// A missing or unreadable file is refused, so the table cannot silently
+// describe the built-in defaults.
+func loadEffectiveConfig(path string) (Config, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return Config{}, err
+	}
+	if info.Size() <= 0 || info.Size() > maxConfigFileBytes {
+		return Config{}, fmt.Errorf("fichier de configuration trop grand ou vide")
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(body, &probe); err != nil {
+		return Config{}, fmt.Errorf("configuration illisible")
+	}
+	cfg := loadConfig(path)
+	if err := applyRuntimeOverrides(&cfg); err != nil {
+		return Config{}, err
+	}
+	expandConfigPaths(&cfg)
+	cfg.ProxyToken = strings.TrimSpace(cfg.ProxyToken)
+	if cfg.ProxyToken != "" && !listenIsLocalOnly(cfg.Listen) {
+		return Config{}, fmt.Errorf("proxy token requires a unix socket or a loopback listen address, got %s", cfg.Listen)
+	}
+	if len(cfg.IPWhitelist) > 0 {
+		if _, err := blocklist.ParseCIDRs(cfg.IPWhitelist); err != nil {
+			return Config{}, fmt.Errorf("invalid ip_whitelist configuration: %w", err)
+		}
+	}
+	if cfg.IndexTTLHours <= 0 {
+		cfg.IndexTTLHours = defaultIndexTTLHours
+	}
+	if cfg.MaxClients <= 0 {
+		cfg.MaxClients = defaultMaxClients
+	}
+	if strings.TrimSpace(cfg.ModLevel) == "" {
+		cfg.ModLevel = "off"
+	}
+	terms, _, tooLong := prepareTerms(cfg.Terms)
+	if tooLong {
+		cfg.Terms = ""
+	} else {
+		cfg.Terms = terms
+	}
+	cfg.publishedUpdates = prepareClientUpdates(&cfg)
+	cfg.publishedServerUpdates = prepareServerUpdates(&cfg)
+	return cfg, nil
 }
 
 // sizeOrDefault keeps a startup log readable when a test builds a Config
@@ -298,6 +446,21 @@ func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, 
 	log.Printf("[config] word filter %s", words)
 	log.Printf("[config] private ranges %s", private)
 	log.Printf("[config] loopback %s", loopback)
+	hooks := "enabled"
+	if !cfg.AllowHooks {
+		hooks = "disabled"
+	}
+	log.Printf("[config] forge hooks %s", hooks)
+	transcribeSwitch := "enabled"
+	if !cfg.AllowTranscribe {
+		transcribeSwitch = "disabled"
+	}
+	log.Printf("[config] transcription switch %s", transcribeSwitch)
+	files := "enabled"
+	if !cfg.AllowFiles {
+		files = "disabled"
+	}
+	log.Printf("[config] file sharing %s", files)
 	clientPorts, _ := protocol.ParsePortRanges(cfg.ClientPorts)
 	log.Printf("[config] client ports %s", protocol.FormatPortRanges(clientPorts))
 	log.Printf("[config] file indexes %s, %d per community", indexes, maxClients)
@@ -345,6 +508,8 @@ func logStartupConfig(cfg Config, mod string, maxClients int, c *bot.Connector, 
 	}
 	transcribeModel := strings.TrimSpace(cfg.OllamaTranscribeModel)
 	switch {
+	case !cfg.AllowTranscribe:
+		log.Printf("[config] voice transcription disabled")
 	case transcribeModel == "":
 		log.Printf("[config] voice transcription disabled")
 	case c == nil || !c.Enabled():

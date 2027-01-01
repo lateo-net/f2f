@@ -214,7 +214,7 @@ func (c *Client) refreshNetworkIndexes(query, kind string, generation uint64) {
 // refreshNetworkIndexesForConfig binds every fetch, failure note, cache install,
 // and seen-hit replacement to the exact configuration snapshot that started it.
 func (c *Client) refreshNetworkIndexesForConfig(query, kind string, generation uint64, comms []CommunityConfig, server string, configGeneration uint64) {
-	if !c.serverWorkAllowed() {
+	if !c.filesAllowed() || !c.serverWorkAllowed() {
 		return
 	}
 	c.mu.RLock()

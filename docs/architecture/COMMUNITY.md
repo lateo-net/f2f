@@ -8,6 +8,6 @@
 
 `POST /v1/community/rotate` est réservé au modérateur présent, au plus tous les 32 jours. L’ancienne clé reste acceptée jusqu’au renouvellement suivant. `GET /v1/community/rekey` renvoie le blob. Le modérateur réécrit ensuite le mur, les sondages et les idées.
 
-Une invitation version 2 masque le secret. Ce masquage n’est pas un chiffrement. Une invitation version 1 en clair reste acceptée.
+Une invitation version 3 masque le nom, le secret, l’identifiant, l’adresse du serveur et la somme de contrôle. Ce masquage n’est pas un chiffrement. Une invitation version 1 en clair, et une invitation version 2 qui ne masque que le secret, restent acceptées.
 
 Un membre peut quitter, y compris s’il est banni. Si le créateur quitte, le rôle s’ouvre. Un autre membre le reprend avec `/claim`. Le créateur peut aussi transférer le rôle à un pair présent et non banni.

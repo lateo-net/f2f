@@ -86,6 +86,8 @@ body { margin: 0; background: #f4f5f7; color: #1c1c1c; display: flex; flex-direc
 .float-head .fold { margin: 0; }
 .float-count { margin-left: auto; white-space: nowrap; }
 .float-panel.collapsed .float-body { display: none; }
+/* Themes recolor section.card. A div.card would keep the light voice fill
+   while a dark theme recolors the heading and the help line. */
 .share-empty.card { margin: 0; }
 @media (max-width: 48rem) {
   .voice-shell { grid-template-columns: 1fr; }
@@ -153,10 +155,10 @@ ul { padding-left: 0; list-style: none; }
 </div>
 <div class="voice-shell">
   <section id="share-stage" class="share-stage">
-    <div class="share-empty card" id="share-empty">
+    <section class="share-empty card" id="share-empty">
       <h2 data-t="voice_share_stage"></h2>
       <p class="help" data-t="voice_share_idle"></p>
-    </div>
+    </section>
     <div id="share-videos" class="share-videos"></div>
     <div id="audio-list"></div>
   </section>
